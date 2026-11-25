@@ -224,6 +224,8 @@ public:
   bool hasIndexVar() const { return !IndexVarName.empty(); }
   ExprAST *getBody() const { return Body.get(); }
   const ExprAST *getIterable() const { return Iterable.get(); }
+  /// Where the value and index variable names are written.
+  SourceLocation ValueVarLoc, IndexVarLoc;
 
   /// Populated by the Resolver after successfully declaring the loop
   /// variable(s). Nulled by clone() semantics (fresh node, default nullptr).
@@ -236,9 +238,12 @@ public:
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitForEach(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    return std::make_unique<ForEachExprAST>(
+    auto Cloned = std::make_unique<ForEachExprAST>(
         Loc, ValueVarName, IndexVarName, CloneExprAST(Iterable.get()),
         CloneExprAST(Body.get()));
+    Cloned->ValueVarLoc = ValueVarLoc;
+    Cloned->IndexVarLoc = IndexVarLoc;
+    return Cloned;
     // Note: ResolvedValueVar/ResolvedIndexVar intentionally NOT copied. ✓
   }
 };

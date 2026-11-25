@@ -1,0 +1,22 @@
+// The shapes the parser reads as another language's lambda (`(x) => ...`,
+// `|x| ...`, `lambda x: ...`, `function(x: int) ...`) never catch a program
+// that only looks like one: a function named `function` called with a
+// value, a parenthesised expression, `||` between two values, a variable
+// named `lambda`.
+
+import test;
+
+fn function(x: int): int {
+    return x * 2;
+}
+
+fn main(): int {
+    immut lambda: int = 3;
+    mut a: bool = false;
+    mut b: bool = true;
+    test::assert(function(lambda) == 6, "a call to a function named `function`");
+    test::assert((2 + 3) * 4 == 20, "a parenthesised expression");
+    test::assert(a || b, "`||` between two values");
+    test::assert(function((lambda)) == 6, "a parenthesised argument");
+    return 0;
+}

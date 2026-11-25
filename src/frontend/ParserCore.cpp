@@ -127,6 +127,14 @@ int getNextToken() {
   return P.CurTok = contextualKeyword(Prev, P.CurTok);
 }
 
+SourceLocation MissingSemicolonLoc() {
+  const LexerState &L = Lex();
+  if (L.PrevTokEndLine > 0 && L.PrevTokEndCol > 1 && L.CurLoc.Line > L.PrevTokEndLine)
+    return SourceLocation{L.PrevTokEndLine, L.PrevTokEndCol, L.CurLoc.Filename,
+                          L.PrevTokEndLine, L.PrevTokEndCol + 1};
+  return L.CurLoc;
+}
+
 SLM::DiagnosticHints MissingSemicolonHints() {
   SLM::DiagnosticHints Hints;
   // Only an unambiguous missing ';': the next token begins a later line (the
@@ -273,8 +281,12 @@ void SkipToNextTopLevelBoundary() {
   // single bad token (e.g. an unsupported operator symbol, rejected before
   // any '(') to a whole signature and body (e.g. the unary 'operator -'
   // above, with its ': Vec2 { return a; }' tail never parsed). Skip forward,
-  // tracking nesting via g_braceDepth (kept by getNextToken()), until back at
-  // depth 0 AND on a real boundary. At least one token is always consumed.
+  // tracking nesting by the `{` count (CurlyDepth, kept by getNextToken()),
+  // until back at depth 0 AND on a real boundary. Only braces count: a `(`
+  // the failed statement left open (`apply((x) => x + 1, 2);` fails inside
+  // `apply(`) is closed by a `)` the skip walks over, and counting it would
+  // reach depth 0 inside the function body, at its next `;`. At least one
+  // token is always consumed.
   //
   // A lexer error in the skipped text is reported and skipped too: this runs
   // inside a recovery point's catch block, and letting the error propagate
@@ -285,7 +297,7 @@ void SkipToNextTopLevelBoundary() {
     } catch (const RecoverUnwind &) {
     }
   } while (Parser().CurTok != TOK_EOF &&
-           (Parser().BraceDepth > 0 || !IsTopLevelBoundaryToken(Parser().CurTok)));
+           (Parser().CurlyDepth > 0 || !IsTopLevelBoundaryToken(Parser().CurTok)));
 
   // Stopped at a top-level boundary, so by definition no `{` is open -- even
   // if the skipped text closed a `(` with a `}` and left the counters
@@ -812,8 +824,45 @@ bool isDisallowedVoidType(const TurfType *T) {
 }
 
 
+const char *const TurfLambdaExample = "`fn(x: int): int { return x + 1; }`";
+
+void ReportForeignLambda(SourceLocation At, const std::string &Shape) {
+  LogErrorAt(At, ErrCode::UnexpectedToken,
+             "I cannot read `" + Shape + "` as a function value, because Turf writes a "
+             "lambda with `fn`.\n  Hint: Write it as " + std::string(TurfLambdaExample) +
+             ": each parameter with its type, then `:` and the return type, then a block.",
+             SLM::ErrorCategory::SYNTAX_ERROR);
+}
+
+// `->` or `=>` at lookahead position @p N: the arrow of another language's lambda.
+static bool lambdaArrowAt(size_t N) {
+  const int T = peekToken(N);
+  return T == TOK_ARROW || (T == TOK_ASSIGN && peekToken(N + 1) == '>');
+}
+
 // Parse Parentheses
 static std::unique_ptr<ExprAST> ParseParenExpr() {
+  // `(x) => x + 1`, `(a, b) -> a + b`, `() -> {}`: a parenthesised list
+  // followed by an arrow is another language's lambda. Looked for before the
+  // parse, so the mistake is one error at the `(`, not a stray `=>`.
+  {
+    size_t Depth = 0, N = 0;
+    for (; N < 64; ++N) {
+      const int T = peekToken(N);
+      if (T == TOK_EOF || T == ';' || T == '{' || T == '}')
+        break;
+      if (T == '(') ++Depth;
+      if (T == ')') {
+        if (Depth == 0) break;
+        --Depth;
+      }
+    }
+    if (N < 64 && peekToken(N) == ')' && lambdaArrowAt(N + 1)) {
+      const char *Arrow = peekToken(N + 1) == TOK_ARROW ? "->" : "=>";
+      ReportForeignLambda(Lex().CurLoc, std::string(N == 0 ? "()" : "(...)") + " " + Arrow + " ...");
+      return nullptr;
+    }
+  }
   getNextToken(); // eat '('
   auto V = ParseExpression();
   if (!V)
@@ -834,7 +883,11 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
 static std::unique_ptr<ExprAST> ParsePrimaryBase() {
   switch (Parser().CurTok) {
   default:
-
+    // `|x| x + 1` and `|| 0`: another language's closure bars.
+    if (Parser().CurTok == '|' || Parser().CurTok == TOK_OR) {
+      ReportForeignLambda(Lex().CurLoc, Parser().CurTok == '|' ? "|x| ..." : "|| ...");
+      return nullptr;
+    }
     LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
                "I expected an expression here but found an unexpected token."
                        "\n  Hint: Remove the stray token, or write an expression "
@@ -851,15 +904,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
       return nullptr;
     }
     getNextToken(); // eat '('
+    SourceLocation TypeLoc = Lex().CurLoc;
     TurfTypePtr Ty = ParseType();
     if (!Ty)
       return nullptr;
+    TypeLoc.EndLine = Lex().PrevTokEndLine;
+    TypeLoc.EndCol = Lex().PrevTokEndCol;
     if (Parser().CurTok != ')') {
       LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close `sizeof`.", SLM::ErrorCategory::SYNTAX_ERROR);
       return nullptr;
     }
     getNextToken(); // eat ')'
-    return std::make_unique<SizeOfExprAST>(Loc, Ty);
+    auto SizeOf = std::make_unique<SizeOfExprAST>(Loc, Ty);
+    SizeOf->TypeLoc = TypeLoc;
+    return SizeOf;
   }
 
   case TOK_CALLER_LOCATION: {
@@ -879,6 +937,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // Snapshot the identifier, then advance so CurTok reflects what follows.
     std::string IdName = Lex().IdentifierStr;
     SourceLocation IdLoc = Lex().CurLoc;
+    // `lambda x: x + 1` (Python), and `function(x: int): int { ... }` as a
+    // value (`function` spells `fn` only where a declaration starts, SY-3):
+    // a typed first parameter, or `()` then `:`, tells it from a call to a
+    // function the program happens to name `function`.
+    if (IdName == "lambda" && (peekToken(0) == TOK_IDENTIFIER || peekToken(0) == TOK_COLON)) {
+      ReportForeignLambda(IdLoc, "lambda x: ...");
+      return nullptr;
+    }
+    if (IdName == "function" && peekToken(0) == '(' &&
+        ((peekToken(1) == TOK_IDENTIFIER && peekToken(2) == TOK_COLON) ||
+         (peekToken(1) == ')' && peekToken(2) == TOK_COLON))) {
+      ReportForeignLambda(IdLoc, "function(...)");
+      return nullptr;
+    }
     getNextToken(); // consume the identifier; CurTok now = next token
 
     // Struct brace-init (`Identifier '{' ... '}'`) is not valid syntax: a

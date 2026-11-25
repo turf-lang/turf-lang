@@ -512,11 +512,15 @@ public:
   /// TYPE-002 (S12a): lets the monomorphizer rewrite `sizeof(T)` to
   /// `sizeof(int)` (etc.) on a clone -- mirrors VarDeclExprAST::setTypePtr().
   void setTypeArg(TurfTypePtr T) { TypeArg = std::move(T); }
+  /// Where the type between the parentheses is written.
+  SourceLocation TypeLoc;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitSizeOf(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    return std::make_unique<SizeOfExprAST>(Loc, TypeArg);
+    auto Cloned = std::make_unique<SizeOfExprAST>(Loc, TypeArg);
+    Cloned->TypeLoc = TypeLoc;
+    return Cloned;
   }
 };
 

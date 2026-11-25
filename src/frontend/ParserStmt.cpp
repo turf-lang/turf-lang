@@ -216,7 +216,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // trips it for `if`/`do`), so it does not make "the ';' is missing" a
       // guess: a statement that really starts with a misspelled keyword is an
       // unresolved name once the ';' is in, and the sandbox rejects that.
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement." + Hint, SLM::ErrorCategory::SYNTAX_ERROR,
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement." + Hint, SLM::ErrorCategory::SYNTAX_ERROR,
                  MissingSemicolonHints());
       return nullptr;
     }
@@ -318,7 +318,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
 
   if (Parser().CurTok != '{') {
     LogErrorAt(
-        KeywordLoc, ErrCode::MissingOpeningDelimiter,
+        Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
         "I expected a `{` to open the body of this `do` loop."
         "\n  Hint: Wrap the body of a `do` loop in braces: `do { ... } while cond;`.", SLM::ErrorCategory::CONTROL_FLOW);
     return nullptr;
@@ -342,7 +342,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
     return nullptr;
 
   if (Parser().CurTok != ';') {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this `do ... while` loop.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+    LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this `do ... while` loop.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
     return nullptr;
   }
   getNextToken(); // eat ';'
@@ -365,8 +365,10 @@ std::unique_ptr<ExprAST> ParseForExpr() {
 
   std::string VarName;      // range-for's induction var, or for-each's value var
   std::string IndexVarName; // for-each paired form only; empty otherwise
+  SourceLocation VarLoc, IndexVarLoc;
   bool IsPairForm = false;
 
+  SourceLocation PairLoc = Lex().CurLoc; // `(index, value)`, when written
   if (Parser().CurTok == '(') {
     IsPairForm = true;
     getNextToken(); // eat '('
@@ -378,6 +380,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
       return nullptr;
     }
     IndexVarName = Lex().IdentifierStr;
+    IndexVarLoc = Lex().CurLoc;
     getNextToken();
 
     if (Parser().CurTok != ',') {
@@ -395,6 +398,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
       return nullptr;
     }
     VarName = Lex().IdentifierStr;
+    VarLoc = Lex().CurLoc;
     getNextToken();
 
     if (Parser().CurTok != ')') {
@@ -406,6 +410,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
     getNextToken(); // eat ')'
   } else if (Parser().CurTok == TOK_IDENTIFIER) {
     VarName = Lex().IdentifierStr;
+    VarLoc = Lex().CurLoc;
     getNextToken();
   } else {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
@@ -432,7 +437,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   // Range-based for: `for i in 0..10 step i += 1 { }`
   if (Parser().CurTok == TOK_RANGE) {
     if (IsPairForm) {
-      LogErrorAt(ForLoc, ErrCode::InvalidLoopForm,
+      LogErrorAt(PairLoc, ErrCode::InvalidLoopForm,
                  "I cannot use the `(index, value)` form in a range-based `for` loop."
                  "\n  Hint: Bind a single variable in a range-based `for` loop: "
                  "`for i in 0..10 step i += 1 { }`.", SLM::ErrorCategory::CONTROL_FLOW);
@@ -492,8 +497,11 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   if (!Body)
     return nullptr;
 
-  return std::make_unique<ForEachExprAST>(ForLoc, VarName, IndexVarName,
-                                          std::move(Start), std::move(Body));
+  auto Loop = std::make_unique<ForEachExprAST>(ForLoc, VarName, IndexVarName,
+                                               std::move(Start), std::move(Body));
+  Loop->ValueVarLoc = VarLoc;
+  Loop->IndexVarLoc = IndexVarLoc;
+  return Loop;
 }
 
 // ─── Patterns (LEC-003, FREEZE.md §6.17) ─────────────────────────────────────
@@ -848,7 +856,7 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
         auto E = ParseExpression();
         if (!E) return nullptr;
         if (Parser().CurTok != ';') {
-          LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `otherwise` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+          LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `otherwise` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
           return nullptr;
         }
         getNextToken(); // eat ';'
@@ -999,7 +1007,7 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       auto E = ParseExpression();
       if (!E) return nullptr;
       if (Parser().CurTok != ';') {
-        LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `matches` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+        LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `matches` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
         return nullptr;
       }
       getNextToken(); // eat ';'
@@ -1102,11 +1110,12 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
       TurfTypePtr ElemType = AT ? AT->getElementTypePtr() : Type;
 
       if (Parser().CurTok != ';') {
-        LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this array declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
+        LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this array declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
         return nullptr;
       }
       getNextToken(); // eat ';'
       auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::vector<std::unique_ptr<ExprAST>>(), nullptr, IsImmutable);
+      Decl->TypeLoc = TypeLoc;
       if (AT && AT->hasSymbolicSize())
         Decl->SizeParam = AT->getSizeParam();
       return Decl;
@@ -1122,7 +1131,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     // §11.6) against this same null-Init declaration.
     std::unique_ptr<ExprAST> Init = nullptr;
     if (Parser().CurTok != ';') {
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this variable declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this variable declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
       return nullptr;
     }
     getNextToken(); // eat ';'
@@ -1181,11 +1190,12 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
         return nullptr;
     }
     if (Parser().CurTok != ';') {
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
       return nullptr;
     }
     getNextToken(); // eat ';'
     auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::move(InitList), std::move(InitExpr), IsImmutable);
+    Decl->TypeLoc = TypeLoc;
     if (AT && AT->hasSymbolicSize())
       Decl->SizeParam = AT->getSizeParam();
     return Decl;
@@ -1195,7 +1205,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   if (!Init) return nullptr;
 
   if (Parser().CurTok != ';') {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
+    LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
     return nullptr;
   }
   getNextToken(); // eat ';'

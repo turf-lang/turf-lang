@@ -64,6 +64,15 @@ struct Annotation {
   }
 };
 
+/// The argument a validator's last complaint is about. A validator sets it
+/// before it returns a problem with one argument; the Resolver clears it
+/// before each validation and underlines it when it is set (else the `@`).
+inline SourceLocation &annotationProblemAt() {
+  static SourceLocation At;
+  return At;
+}
+
+
 /// Mixin for every declaration an annotation may precede (a function or an
 /// `extern fn`), beside VisibleDecl. Repeatable: one declaration may carry
 /// several annotations, including several of the same name.

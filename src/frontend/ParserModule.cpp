@@ -1344,6 +1344,8 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
                         ImportMode Mode = ImportMode::Bare,
                         std::vector<ImportedSymbolRef> RequestedSymbols = {},
                         bool StdlibOnly = false) {
+  // A diagnostic about the import points at the module's name.
+  const SourceLocation NameAt = NameLoc.Line > 0 ? NameLoc : Loc;
   // Every search root is examined (CollectModuleCandidates()): stdlib,
   // installed user package, the importing file's directory, the cwd. Exactly
   // one must hold the module. More than one is E090, raised at the module
@@ -1369,13 +1371,13 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
           return nullptr;
         // Genuinely absent: the hint names the three places a package build
         // looks, not single-file mode's "your current directory".
-        ModuleNotFoundError::inPackage(Loc, ModuleName, P->Name).raise();
+        ModuleNotFoundError::inPackage(NameAt, ModuleName, P->Name).raise();
         return nullptr;
       }
     }
     // Single-file mode only: in a package build the graph already decided what
     // is reachable, so a manifest somewhere above is beside the point.
-    ModuleNotFoundError(Loc, ModuleName,
+    ModuleNotFoundError(NameAt, ModuleName,
                         g_PackageGraph.Active ? "" : ProjectManifestHint(ImportingFile))
         .raise();
     return nullptr;
@@ -1398,15 +1400,16 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
       Candidates.front().Key.empty() ? ModuleName : Candidates.front().Key;
   if (Identity != ModuleName)
     Parser().ModuleAliases[ModuleName] = Identity;
-  size_t DiagCountBefore = DiagnosticEngine::getDiagnosticCount();
-  std::unique_ptr<ExprAST> Block = ParseFile(ResolvedPath, Identity, Loc);
+  size_t ErrorsBefore = DiagnosticEngine::getErrorsRaised();
+  std::unique_ptr<ExprAST> Block = ParseFile(ResolvedPath, Identity, NameAt);
   if (!Block) {
-    // Found on disk but not parsed. Usually a syntax error inside it, already
-    // reported there -- adding "module not found" on top would contradict the
-    // real diagnostic. Only an unreadable file (no diagnostic recorded) is
-    // reported as not found.
-    if (DiagnosticEngine::getDiagnosticCount() == DiagCountBefore)
-      ModuleNotFoundError(Loc, ModuleName).raise();
+    // Found on disk but not parsed. Usually a syntax error or an import cycle
+    // inside it, already reported there (perhaps by the pre-pass, so the
+    // main pass's copy was dropped as a repeat) -- adding "module not found"
+    // on top would contradict the real diagnostic. Only an unreadable file
+    // (no error raised at all) is reported as not found.
+    if (DiagnosticEngine::getErrorsRaised() == ErrorsBefore)
+      ModuleNotFoundError(NameAt, ModuleName).raise();
     return nullptr;
   }
 

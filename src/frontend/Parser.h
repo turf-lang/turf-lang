@@ -161,6 +161,22 @@ int getNextToken();
 // a complete statement. Defined in ParserCore.cpp.
 SLM::DiagnosticHints MissingSemicolonHints();
 
+// Where an "Expected ';'" points: just after the statement's last token when
+// the next token starts a later line (the `;` belongs at the end of the line
+// the statement is on, not at the next declaration), else the current token.
+// Defined in ParserCore.cpp.
+SourceLocation MissingSemicolonLoc();
+
+// A lambda written the way another language writes one (`(x) => x + 1`,
+// `|x| x + 1`, `() -> {}`, `lambda x: ...`, `function(x: int) ...`): one
+// error at @p At that names the shape (@p Shape, shown in backticks) and
+// shows Turf's own spelling, `fn(x: int): int { return x + 1; }`. Defined in
+// ParserCore.cpp.
+void ReportForeignLambda(SourceLocation At, const std::string &Shape);
+
+// The Turf spelling of a lambda, for a hint: "`fn(x: int): int { return x + 1; }`".
+extern const char *const TurfLambdaExample;
+
 // The parser registers structs and enums into the current compilation's
 // symbol table (Symbols(), SymbolTable.h, F-S2), which the TypeChecker reads
 // back. Anything that parses a program -- the driver, the query facade --

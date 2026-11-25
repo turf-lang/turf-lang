@@ -223,6 +223,15 @@ public:
     const std::string& getRightName() const { return RightName; }
     const SourceLocation& getLeftLoc()  const { return LeftLoc; }
     const SourceLocation& getRightLoc() const { return RightLoc; }
+    /// `Left::Right` as written, from the left name to the end of the right.
+    SourceLocation getPathSpan() const {
+      SourceLocation S = LeftLoc.Line > 0 ? LeftLoc : Loc;
+      if (RightLoc.Line > 0 && RightLoc.EndCol > 0) {
+        S.EndLine = RightLoc.EndLine > 0 ? RightLoc.EndLine : RightLoc.Line;
+        S.EndCol = RightLoc.EndCol;
+      }
+      return S;
+    }
     const SourceLocation& getLoc()   const { return Loc; }
     const std::string& getModuleQualifier() const { return ModuleQualifier; }
     bool isLeftTypeIdentity() const { return LeftIsTypeIdentity; }

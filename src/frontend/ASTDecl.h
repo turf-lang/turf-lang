@@ -284,6 +284,9 @@ public:
   // DX-5: the declared return type as written (`int` in `): int {`), for the
   // span a `return` of the wrong type points back at. Line 0 when unknown.
   SourceLocation RetTypeLoc{0, 0, ""};
+  /// Where each of getTypeParams() is written in `<...>` (empty for a lambda,
+  /// whose type parameters are its enclosing function's).
+  std::vector<SourceLocation> TypeParamLocs;
   /// Set by the Resolver or the TypeChecker when an error was reported inside
   /// a compile_error test's body and taken as the test's (TestRegistry.h):
   /// every later pass skips this declaration, as a compile stops after the
@@ -361,6 +364,7 @@ public:
     Cloned->IsLambda = IsLambda;
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
+    Cloned->TypeParamLocs = TypeParamLocs;
     Cloned->SizeParams = SizeParams;
     Cloned->SourceName = SourceName;
     return Cloned;
@@ -399,6 +403,10 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc_; }
   bool               isVarArg()    const { return IsVarArg_; }
   const std::string &getLibName()  const { return LibName_; }
+  /// Where each parameter's type and the return type are written, for a
+  /// diagnostic about one of them (parallel to getParams()).
+  std::vector<SourceLocation> ParamTypeLocs;
+  SourceLocation RetTypeLoc;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitExternFuncDecl(*this); }
@@ -406,6 +414,8 @@ public:
     auto Cloned = std::make_unique<ExternFuncDeclExprAST>(
         Loc_, Name_, NameLoc_, Params_, ReturnType_, IsVarArg_, LibName_);
     Cloned->setVisibility(getVisibility());
+    Cloned->ParamTypeLocs = ParamTypeLocs;
+    Cloned->RetTypeLoc = RetTypeLoc;
     Cloned->setAnnotations(getAnnotations());
     return Cloned;
   }
@@ -425,12 +435,16 @@ public:
     const std::string&              getName()     const { return Name; }
     const std::vector<std::string>& getVariants() const { return Variants; }
     const SourceLocation&           getLoc()      const { return Loc; }
+    /// The enum's name token; a diagnostic about the enum points there.
+    SourceLocation                  NameLoc;
+    const SourceLocation&           getNameLoc()  const { return NameLoc; }
     TurfTypePtr                     getUnderlyingType() const { return UnderlyingType; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitEnumDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<EnumDeclExprAST>(Loc, Name, Variants, UnderlyingType);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
@@ -466,11 +480,15 @@ public:
     const std::vector<std::string>& getStates() const { return States; }
     const std::vector<MachineEdge>& getEdges()  const { return Edges; }
     const SourceLocation&           getLoc()    const { return Loc; }
+    /// The machine's name token; a diagnostic about the machine points there.
+    SourceLocation                  NameLoc;
+    const SourceLocation&           getNameLoc() const { return NameLoc; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitMachineDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<MachineDeclExprAST>(Loc, Name, States, Edges);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
@@ -506,6 +524,9 @@ public:
     std::vector<ErrorVariantInfo>&  getVariantInfosMut() { return VariantInfos; }
     bool                             isBareForm()     const { return IsBareForm; }
     const SourceLocation&            getLoc()         const { return Loc; }
+    /// Where the error type's name is written.
+    SourceLocation                   NameLoc;
+    const SourceLocation&            getNameLoc()     const { return NameLoc; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitErrorDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
@@ -513,6 +534,7 @@ public:
         // ErrorPayloadField): a clone keeps the resolution its original got.
         auto Cloned = std::make_unique<ErrorDeclExprAST>(Loc, Name, VariantInfos, IsBareForm);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
@@ -546,6 +568,8 @@ public:
   /// clone -- mirrors VarDeclExprAST::setTypePtr()'s existing contract.
   void setElementTypePtr(TurfTypePtr T) { ElementType = std::move(T); }
   int getSize() const { return Size; }
+  /// Where the written type `T[N]` is; for a diagnostic about the type.
+  SourceLocation TypeLoc;
   /// `mut r: T[N];` in a `fn<T, N: size>`: the size is the size parameter
   /// N (Size is ArrayType::kSymbolicSize) until the monomorphizer sets it.
   std::string SizeParam;
@@ -572,6 +596,7 @@ public:
                                               InitExpr ? InitExpr->clone() : nullptr,
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
+    Cloned->TypeLoc = TypeLoc;
     return Cloned;
     // Note: ResolvedSymbol intentionally NOT copied. ✓
   }

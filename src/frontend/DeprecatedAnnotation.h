@@ -34,6 +34,7 @@ inline std::string validate(const Annotation &Ann,
   if (Ann.Args.size() != 1)
     return "`@deprecated` takes exactly one argument: the message to show at "
            "each use, e.g. `@deprecated(\"use new_fn() instead\")`.";
+  annotationProblemAt() = Ann.Args[0].Loc;
   if (!Ann.Args[0].Key.empty())
     return "The argument of `@deprecated` is positional, not `key: value`: write "
            "`@deprecated(\"use new_fn() instead\")`.";

@@ -129,6 +129,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     return !A.IsString && !A.IsNumber && !A.IsList;
   };
   for (const auto &A : Ann.Args) {
+    annotationProblemAt() = A.Loc;
     if (A.Key.empty()) {
       // `serial`, the one option with no value, is a bare word anywhere
       // after the outcome.
@@ -165,6 +166,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
         Out.Levels = {"O0", "O1", "O2", "O3"};
       } else if (A.IsList && !A.Items.empty()) {
         for (const auto &I : A.Items) {
+          annotationProblemAt() = I.Loc;
           if (!IsWordArg(I) || !isLevelWord(I.Value))
             return "`levels:` takes `all` or a list of levels from `O0`, `O1`, `O2`, "
                    "`O3` and `Os`: `@test(levels: [O0, O2])`.";
@@ -190,6 +192,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
         Out.Tags.push_back(A.Value);
       } else if (A.IsList && !A.Items.empty()) {
         for (const auto &I : A.Items) {
+          annotationProblemAt() = I.Loc;
           if (!I.IsString || I.Value.empty())
             return Bad();
           Out.Tags.push_back(I.Value);
@@ -199,7 +202,9 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
       }
     }
   }
+  annotationProblemAt() = {};
   for (size_t I = 1; I < Positional.size(); ++I) {
+    annotationProblemAt() = Positional[I]->Loc;
     Outcome K;
     if (!Positional[I]->IsString && !Positional[I]->IsNumber &&
         outcomeOf(Positional[I]->Value, K))
@@ -207,6 +212,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
              "` is an outcome, and an outcome is the first argument: `@test(" +
              Positional[I]->Value + ", ...)`.";
   }
+  annotationProblemAt() = {};
   if (Positional.empty()) {
     if (Ann.findKeyed("fix"))
       return "`@test(fix: ...)` needs a compile_error outcome first: "
@@ -215,12 +221,14 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
   }
 
   const AnnotationArg &First = *Positional[0];
+  annotationProblemAt() = First.Loc;
   if (First.IsString || First.IsNumber || !outcomeOf(First.Value, Out.Kind))
     return "`" + First.Value + "` is not an outcome of `@test`. The outcomes are " +
            OutcomeList + ", e.g. `@test(panic, \"Division by zero\")`.";
   const std::string Word = outcomeWord(Out.Kind);
   std::vector<const AnnotationArg *> Rest(Positional.begin() + 1, Positional.end());
   const AnnotationArg *Fix = Ann.findKeyed("fix");
+  annotationProblemAt() = Fix ? Fix->Loc : SourceLocation{};
   if (Fix && Out.Kind != Outcome::CompileError)
     return "`fix:` belongs to a compile_error outcome: "
            "`@test(compile_error, E041, \"text\", fix: \"text\")`.";
@@ -233,6 +241,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
   // `E041`, which the registry must know, as an error (@p WantWarning false)
   // or a warning.
   auto ReadCode = [&](const AnnotationArg &A, bool WantWarning) -> std::string {
+    annotationProblemAt() = A.Loc;
     const std::string &C = A.Value;
     bool Shaped = !A.IsString && !A.IsNumber && C.size() == 4 && C[0] == 'E';
     for (size_t I = 1; Shaped && I < C.size(); ++I)
@@ -251,9 +260,11 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
       return "`" + C + "` is a warning's code, not an error's: write `@test(warning, " + C +
              ", \"...\")`.";
     Out.Code = C;
+    annotationProblemAt() = {};
     return "";
   };
 
+  annotationProblemAt() = Rest.empty() ? SourceLocation{} : Rest[0]->Loc;
   switch (Out.Kind) {
   case Outcome::Returns:
     break;
@@ -267,6 +278,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
       return Why;
     Out.Text = Rest[1]->Value;
     if (Fix) {
+      annotationProblemAt() = Fix->Loc;
       if (!Fix->IsString)
         return "`fix:` takes a string: the text of the `Fix:` line, e.g. `fix: \"add ';'\"`.";
       Out.HasFix = true;
@@ -304,6 +316,7 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     break;
   }
   }
+  annotationProblemAt() = {};
   return "";
 }
 
@@ -336,6 +349,7 @@ inline std::string validate(const Annotation &Ann,
   Spec S;
   if (std::string Why = parse(Ann, S); !Why.empty())
     return Why;
+  annotationProblemAt() = {};
   if (!Params.empty())
     return "A test takes no parameters: `turf test` calls it with none.";
   const bool ReturnsVoid = !ReturnType || ReturnType->isVoid();
