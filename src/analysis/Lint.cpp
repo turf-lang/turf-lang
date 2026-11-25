@@ -652,8 +652,14 @@ static void LintIf(const IfExprAST *If) {
   if (Branches.size() == 1 && Else &&
       !IsEffectivelyEmpty(Branches[0].Body.get()) &&
       !IsEffectivelyEmpty(Else) &&
-      CollectChangedNodeIDs(Branches[0].Body.get(), Else).empty())
-    IdenticalBranchesWarning(If->getLoc()).warn();
+      CollectChangedNodeIDs(Branches[0].Body.get(), Else).empty()) {
+    // `c give a otherwise b` is this node too, with expressions for bodies.
+    const bool Give = !dynamic_cast<const BlockExprAST *>(Branches[0].Body.get());
+    IdenticalBranchesWarning W(If->getLoc(), Give);
+    if (Give)
+      W.withLabel("the values on both sides of `otherwise` are the same");
+    W.warn();
+  }
 
   LintExpression(Else);
 }

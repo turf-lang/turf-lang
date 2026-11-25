@@ -419,15 +419,20 @@ public:
     Category_ = SLM::ErrorCategory::ARITHMETIC;
   }
 };
-// Identical if/else branches
+// Identical if/else branches, or the two values of `c give a otherwise b`
+// (parsed as the same node, with expressions for bodies).
 class IdenticalBranchesWarning : public TurfWarning {
 public:
-  IdenticalBranchesWarning(SourceLocation Loc)
+  IdenticalBranchesWarning(SourceLocation Loc, bool Give = false)
       : TurfWarning(Loc,
-                    TurfWarning::WarningLabel() + "Both branches of this `if` do the same thing." +
+                    TurfWarning::WarningLabel() +
+                        (Give ? "Both values of this `give ... otherwise` are the same."
+                              : "Both branches of this `if` do the same thing.") +
                         Colors::RESET,
-                    "Remove the `if` and `else` and keep one body, or change "
-                    "one of the branches if they were meant to differ.") {
+                    Give ? "Write the value once, without `give` and `otherwise`, or change "
+                           "one of the values if they were meant to differ."
+                         : "Remove the `if` and `else` and keep one body, or change "
+                           "one of the branches if they were meant to differ.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };
