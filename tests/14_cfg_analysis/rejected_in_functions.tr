@@ -48,8 +48,8 @@ fn g(): !int {
 fn rejects_52_recover_block_reads_unassigned(): void {
     mut x: int;
     x = (g() recover run {
-            io::printline(x);
-            return;
-        });
+        io::printline(x);
+        return;
+    });
     x;
 }

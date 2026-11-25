@@ -2616,6 +2616,38 @@ static void testFormatterGuarantees() {
   FormatResult Crlf = formatChecked("fn main(): int {\r\nreturn 1;\r\n}\r\n");
   CHECK(Crlf.Ok);
   CHECK_EQ(Crlf.Text, std::string("fn main(): int {\r\n    return 1;\r\n}\r\n"));
+
+  // One level per line that left a bracket open, not per bracket: a lambda
+  // passed as an argument has its body one level in, and a line that starts
+  // with closers lines up with the line that opened them (#367).
+  const std::string Lambda =
+      "fn main(): int {\n"
+      "mut y: int = apply(fn(x: int): int {\n"
+      "return x + 1;\n"
+      "}, 2);\n"
+      "mut z: int = apply(\n"
+      "fn(x: int): int {\n"
+      "return x * 2;\n"
+      "},\n"
+      "3,\n"
+      ");\n"
+      "return 0;\n"
+      "}\n";
+  FormatResult L = formatChecked(Lambda);
+  CHECK(L.Ok);
+  CHECK_EQ(L.Text, std::string("fn main(): int {\n"
+                               "    mut y: int = apply(fn(x: int): int {\n"
+                               "        return x + 1;\n"
+                               "    }, 2);\n"
+                               "    mut z: int = apply(\n"
+                               "        fn(x: int): int {\n"
+                               "            return x * 2;\n"
+                               "        },\n"
+                               "        3,\n"
+                               "    );\n"
+                               "    return 0;\n"
+                               "}\n"));
+  CHECK_EQ(formatChecked(L.Text).Text, L.Text);
 }
 
 int main() {
