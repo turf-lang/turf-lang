@@ -1,13 +1,12 @@
 tests/07_functions_modules/fail_call_main_directly.tr (1 error)
 
-── error at line 7, col 16 [E011 · broken language rule]
+● I cannot call `main`, because it is the program's entry point.
+  error [E011] broken language rule · tests/07_functions_modules/fail_call_main_directly.tr:7:12
 
-  I cannot call `main`, because it is the program's entry point.
+  7 │     return main();
+    │            ━━━━ this breaks a rule of the language
 
   Hint: Move the code both places need into a function of its own, and call that from `main` and from here.
 
-  7 │     return main();
-    │                ^ this breaks a rule of the language
-
-  Run `turf --explain E011` for more details.
+  More: turf explain E011
 

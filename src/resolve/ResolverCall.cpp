@@ -30,6 +30,20 @@
 #include <memory>
 #include <unordered_set>
 
+namespace {
+// Where `Qualifier` is written in `Qualifier::Left::Right`, given where
+// `Left` is: just before it and its `::`.
+SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier) {
+  const int Len = static_cast<int>(Qualifier.size());
+  if (Len == 0 || LeftLoc.Col <= Len + 2)
+    return LeftLoc;
+  LeftLoc.Col -= Len + 2;
+  LeftLoc.EndLine = LeftLoc.Line;
+  LeftLoc.EndCol = LeftLoc.Col + Len;
+  return LeftLoc;
+}
+} // namespace
+
 
 void Resolver::resolveWrittenTypeArgs(std::vector<TurfTypePtr> &Types,
                                       SourceLocation Loc) {
@@ -339,7 +353,9 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
             return;
           }
         } else if (!validateModuleQualifier(ScopeCallee->getModuleQualifier(),
-                                            LeftName, Node.getLoc())) {
+                                            LeftName,
+                                            qualifierLoc(ScopeCallee->getLeftLoc(),
+                                                         ScopeCallee->getModuleQualifier()))) {
           return;
         }
       }
@@ -463,7 +479,8 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // consulted, so any qualifier (right or wrong) produced the same
       // result. Confirmed live before this check existed.
       if (!validateModuleQualifier(ScopeCallee->getModuleQualifier(), LeftName,
-                                   Node.getLoc()))
+                                   qualifierLoc(ScopeCallee->getLeftLoc(),
+                                                ScopeCallee->getModuleQualifier())))
         return;
       const std::string OwningModule = SymTable_.getTypeOwningModule(LeftName);
       const std::string MethodKey = LeftName + "." + CalleeName;
@@ -486,7 +503,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // learning static methods exist, and "isn't a known enum, struct,
       // or module" doesn't actually tell the user what they did wrong.
       if (SymTable_.lookupVariable(LeftName)) {
-        ScopeOperatorOnInstanceError(Node.getLoc(), LeftName, CalleeName).raise();
+        ScopeOperatorOnInstanceError(ScopeCallee->getLeftLoc(), LeftName, CalleeName).raise();
         return;
       }
       RankedSuggestions QualifierSuggestions;
@@ -517,7 +534,11 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // identically to `io::printline(...)` regardless of what the leading
       // qualifier said. Confirmed live before this check existed.
       if (!ScopeCallee->getModuleQualifier().empty()) {
-        TypeError(Node.getLoc(), ErrCode::InvalidModuleQualifier, "I cannot qualify the module `" + LeftName + "` with `" +
+        // The qualifier is what is wrong: `mem` in `mem::io::printline`,
+        // written just before `io::`.
+        const SourceLocation QualLoc =
+            qualifierLoc(ScopeCallee->getLeftLoc(), ScopeCallee->getModuleQualifier());
+        TypeError(QualLoc, ErrCode::InvalidModuleQualifier, "I cannot qualify the module `" + LeftName + "` with `" +
                                      ScopeCallee->getModuleQualifier() + "::`.",
                   "Remove the `" + ScopeCallee->getModuleQualifier() +
                       "::` prefix and write `" + LeftName + "::" + CalleeName +
@@ -836,7 +857,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       // purely as defense-in-depth; they can no longer be reached in a
       // real compile now that this branch always raises and returns
       // instead of ever setting it.
-      DotOperatorOnNonInstanceError(Node.getLoc(), BaseVar->getName(),
+      DotOperatorOnNonInstanceError(BaseVar->getLoc(), BaseVar->getName(),
                                     "module", Node.getMethod())
           .raise();
       return;
@@ -861,7 +882,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       // existed. IsStructName is left in place (TypeChecker.cpp/
       // Codegen.cpp still read it) as defense-in-depth only, same
       // rationale as ResolvedModuleName above.
-      DotOperatorOnNonInstanceError(Node.getLoc(), BaseVar->getName(),
+      DotOperatorOnNonInstanceError(BaseVar->getLoc(), BaseVar->getName(),
                                     "struct type", Node.getMethod())
           .raise();
       return;
@@ -994,7 +1015,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
     // module-qualified enum name into ModuleQualifier/LeftName by the time
     // this runs; validate it the same way a qualified type/struct-literal
     // is (Resolver::validateModuleQualifier()).
-    if (!validateModuleQualifier(Node.getModuleQualifier(), LeftName, Node.getLoc()))
+    if (!validateModuleQualifier(Node.getModuleQualifier(), LeftName, qualifierLoc(Node.getLeftLoc(), Node.getModuleQualifier())))
       return;
     if (RightName != "COUNT" && RightName != "VALUES" && RightName != "NAMES") {
       auto ET = SymTable_.lookupEnumType(LeftName);
@@ -1039,7 +1060,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
         Sig += (I ? ", " : "") + Info->Fields[I].Name + ": " +
                Info->Fields[I].Type->getName();
       ErrorPayloadError(
-          Node.getLoc(),
+          Node.getPathSpan(),
           "I cannot use `" + Full + "` on its own, because it declares payload fields (" + Sig + ").",
           "Construct it with its payload as `" + Full + "(...)`, or test for it "
           "in a `compare` with `matches " + Full + "(..):`.")
@@ -1049,7 +1070,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   }
 
   if (SymTable_.hasModule(LeftName)) {
-    if (!requireModuleImported(LeftName, currentModuleName(), Node.getLoc(), RightName))
+    if (!requireModuleImported(LeftName, currentModuleName(), Node.getLeftLoc(), RightName))
       return;
     // `module::CONST` -- a qualified reference to an `export immut`
     // constant. Checked BEFORE the "functions aren't first-class" fallback
@@ -1092,7 +1113,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   // equivalent fallback -- see its comment for why this is worth
   // distinguishing from the generic "unknown qualifier" case below.
   if (SymTable_.lookupVariable(LeftName)) {
-    ScopeOperatorOnInstanceError(Node.getLoc(), LeftName, RightName).raise();
+    ScopeOperatorOnInstanceError(Node.getLeftLoc(), LeftName, RightName).raise();
     return;
   }
 

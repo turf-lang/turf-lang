@@ -127,6 +127,12 @@ public:
   // the code for WHICH shape (a missing ')' is not a missing type). Such a
   // class takes its ErrCode:: (ErrorCodes.h) in its constructor and records it
   // here. Must name a row of AllErrorCodes. (issue #263)
+  /// Replaces the class's default hint, for a site that knows better.
+  TurfError &withHint(const std::string &Hint) {
+    Hint_ = Hint;
+    return *this;
+  }
+
   TurfError &withCode(const char *Code) {
     CodeOverride_ = Code;
     return *this;
@@ -303,11 +309,25 @@ public:
   }
 
   // E060: the variable assigned to is declared `immutable`/`immut` at
-  // `DeclLoc`, which is where that keyword starts; the fix declares it
-  // `mutable`/`mut` instead, in the same spelling. Nothing for a declaration
-  // that does not start with the keyword there (a parameter, a pattern
-  // binding, a loop variable), or one in another file.
-  TurfError &withMutableDeclarationFix(const SourceLocation &DeclLoc) {
+  // `At` -- the keyword itself, or the variable's name right after it (a
+  // symbol is declared at its name); the fix declares it `mutable`/`mut`
+  // instead, in the same spelling. Nothing for a declaration that has no
+  // such keyword there (a parameter, a pattern binding, a loop variable), or
+  // one in another file.
+  TurfError &withMutableDeclarationFix(const SourceLocation &At) {
+    SourceLocation DeclLoc = At;
+    if (const std::string *Src = FixItSourceLine(At);
+        Src && At.Col > 1 && !LineReadsAt(Src, At.Col, "immut")) {
+      // From the name back over the blanks to the word before it.
+      int End = At.Col - 1; // 0-based index just past that word
+      while (End > 0 && ((*Src)[End - 1] == ' ' || (*Src)[End - 1] == '\t'))
+        --End;
+      int Start = End;
+      while (Start > 0 && isIdentChar((*Src)[Start - 1]))
+        --Start;
+      if (End > Start && End < At.Col - 1)
+        DeclLoc.Col = Start + 1;
+    }
     const size_t Before = Hints_.FixIts.size();
     withTokenFixIt(DeclLoc, "immutable", "mutable");
     if (Hints_.FixIts.size() == Before)

@@ -93,8 +93,7 @@ public:
     Hint_ = KnownSignatures.empty()
                 ? "Call `" + Name + "` with a different number of arguments "
                   "than " + std::to_string(Got) + "."
-                : "Call `" + Name + "` the way one of the overloads above is "
-                  "declared, for example `" + KnownSignatures.front() + "`.";
+                : "Pass the arguments one of the overloads above takes.";
   }
 };
 class NestedFunctionError : public TurfError {

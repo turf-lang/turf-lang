@@ -639,7 +639,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
 void Resolver::registerFunctionSignature(const FuncDefExprAST &Node,
                                          const std::string &ModuleName) {
   auto Sym = buildFunctionSymbol(Node, ModuleName);
-  validateOperatorDecl(Sym);
+  validateOperatorDecl(Node, Sym);
   validateGenericParamsInferable(Node, Sym, ModuleName);
   // Two definitions of one name with the same parameter types are one
   // function defined twice (E011). Raised here, before Codegen, so `turf
@@ -715,6 +715,17 @@ static bool spellsTypeName(const TurfType *Ty, const std::string &Name) {
   return false;
 }
 
+// Where the type or size parameter `Name` is written in `Node`'s `<...>`;
+// `Fallback` for one the parser did not place (a lambda's).
+static SourceLocation typeParamAt(const FuncDefExprAST &Node, const std::string &Name,
+                                  SourceLocation Fallback) {
+  const auto &TPs = Node.getTypeParams();
+  for (size_t I = 0; I < TPs.size() && I < Node.TypeParamLocs.size(); ++I)
+    if (TPs[I] == Name)
+      return Node.TypeParamLocs[I];
+  return Fallback;
+}
+
 void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
                                               const ResolverFunctionSymbol &Sym,
                                               const std::string &ModuleName) const {
@@ -741,11 +752,20 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
   std::vector<std::string> FromReturn;
   TypeWalk::collectParamOrder(Sym.ReturnType, FromReturn);
   for (const auto &SP : Sym.SizeParams) {
+    // The type that spells it is underlined: a parameter's, else the return type.
     bool AsType = spellsTypeName(Sym.ReturnType.get(), SP);
+    SourceLocation AsTypeAt =
+        Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : toSourceLocation(Sym.DeclLoc);
+    for (const auto &P : Node.getParams())
+      if (spellsTypeName(P.Type.get(), SP)) {
+        AsTypeAt = P.TypeLoc.Line > 0 ? P.TypeLoc : AsTypeAt;
+        AsType = true;
+        break;
+      }
     for (const auto &P : Sym.Params)
       AsType |= spellsTypeName(P.Type.get(), SP);
     if (AsType) {
-      TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::SizeParameter,
+      TypeError(AsTypeAt, ErrCode::SizeParameter,
                 "`" + SP + "` is a size parameter, so in `" + FnName +
                     "` it can only be an array's size, as in `T[" + SP + "]`.",
                 "Declare a type parameter too, as in `fn<T, " + SP +
@@ -753,9 +773,10 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
           .raise();
       return;
     }
-    for (const auto &P : Sym.Params)
+    for (const auto &P : Node.getParams())
       if (P.Name == SP) {
-        TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::SizeParameter,
+        TypeError(P.Loc.Line > 0 ? P.Loc : toSourceLocation(Sym.DeclLoc),
+                  ErrCode::SizeParameter,
                   "`" + FnName + "` has a size parameter and a parameter both "
                   "named `" + SP + "`.",
                   "Rename one of them, because the size parameter `" + SP +
@@ -766,7 +787,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     if (std::find(Bound.begin(), Bound.end(), SP) != Bound.end() ||
         std::find(FromReturn.begin(), FromReturn.end(), SP) != FromReturn.end())
       continue;
-    TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::NothingToInfer,
+    TypeError(typeParamAt(Node, SP, toSourceLocation(Sym.DeclLoc)), ErrCode::NothingToInfer,
               "`" + FnName + "` declares the size parameter `" + SP +
                   "`, but no array in its parameters or return type has the size `" +
                   SP + "`, so no call can infer it.",
@@ -783,7 +804,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     if (std::find(Bound.begin(), Bound.end(), TP) != Bound.end() ||
         std::find(Sym.SizeParams.begin(), Sym.SizeParams.end(), TP) != Sym.SizeParams.end())
       continue;
-    TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::NothingToInfer,
+    TypeError(typeParamAt(Node, TP, toSourceLocation(Sym.DeclLoc)), ErrCode::NothingToInfer,
               "`" + FnName + "` declares the type parameter `" + TP +
                   "`, but no parameter mentions it, so no call can infer it.",
               "Use `" + TP +
@@ -794,7 +815,8 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
 }
 
 
-void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
+void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
+                                    const ResolverFunctionSymbol &Sym) const {
   if (Sym.BaseName.rfind("operator", 0) != 0)
     return;
 
@@ -840,7 +862,7 @@ void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
     for (const auto &TP : Sym.TypeParams) {
       if (std::find(Bound.begin(), Bound.end(), TP) == Bound.end()) {
         GenericOperatorError(
-            toSourceLocation(Sym.DeclLoc),
+            typeParamAt(Node, TP, toSourceLocation(Sym.DeclLoc)),
             "`operator " + OpSpelling + "` declares the type parameter `" + TP +
                 "`, but no operand mentions it.",
             "Use `" + TP +
@@ -994,6 +1016,9 @@ void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
 void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
                                      const std::string &ModuleName) {
   SourceLocation Loc = Var.getLoc();
+  // A diagnostic about the constant points at its name or its initializer;
+  // `export mut` is about the keyword itself.
+  const SourceLocation NameAt = Var.getNameLoc().Line > 0 ? Var.getNameLoc() : Loc;
 
   if (!Var.isImmutable()) {
     ExportMutNotSupportedError(Loc, Var.getName()).raise();
@@ -1006,14 +1031,14 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   // collision within one file/module would ever be caught.
   if (ModuleName.empty()) {
     if (const auto *Prev = SymTable_.lookupCurrentFileConstant(Var.getName())) {
-      DuplicateDeclarationError(Loc, Var.getName(),
+      DuplicateDeclarationError(NameAt, Var.getName(),
                                 toSourceLocation(Prev->DeclLoc))
           .raise();
       return;
     }
   } else if (const auto *Prev =
                  SymTable_.findModuleConstant(ModuleName, Var.getName())) {
-    DuplicateDeclarationError(Loc, Var.getName(), toSourceLocation(Prev->DeclLoc))
+    DuplicateDeclarationError(NameAt, Var.getName(), toSourceLocation(Prev->DeclLoc))
         .raise();
     return;
   }
@@ -1023,7 +1048,7 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   Sym.Name = Var.getName();
   Sym.SourceModule = ModuleName;
   Sym.Type = Var.getTypePtr();
-  Sym.DeclLoc = {Loc.Line, Loc.Col};
+  Sym.DeclLoc = {NameAt.Line, NameAt.Col};
   Sym.IsPublic = Var.isPublicConstant();
 
   // A number may carry one leading '-' (`export immut INT_MIN: int =
@@ -1062,7 +1087,9 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   } else if (const auto *S = dynamic_cast<const StringExprAST *>(Init)) {
     Sym.StringVal = S->getValue();
   } else {
-    ExportNonConstantInitializerError(Loc, Var.getName()).raise();
+    ExportNonConstantInitializerError(Init && Init->getSpan().Line > 0 ? Init->getSpan() : NameAt,
+                                      Var.getName())
+        .raise();
     return;
   }
 
@@ -1356,7 +1383,10 @@ void detectStructLayoutCycles(
                                            PathNames.end());
         CyclePath.push_back(Target); // close the loop in the printed path
 
-        StructLayoutCycleError Err(ByName.at(Target)->getLoc(), Target, CyclePath);
+        const auto *CycleDecl = ByName.at(Target);
+        StructLayoutCycleError Err(CycleDecl->getNameLoc().Line > 0 ? CycleDecl->getNameLoc()
+                                                                    : CycleDecl->getLoc(),
+                                   Target, CyclePath);
         // One note per edge in the cycle: PathFields[i] is the field inside
         // PathNames[i] that points at PathNames[i+1], for every edge already
         // on the path, plus the closing edge (Field, in the struct we're
@@ -1422,6 +1452,9 @@ void Resolver::registerOnDemandImports(const ModuleImportExprAST &Import,
     return;
 
   const std::string &SourceModule = Import.getModuleName();
+  // A collision found through `[*]` points at the module's name.
+  const SourceLocation WildcardAt =
+      Import.getNameLoc().Line > 0 ? Import.getNameLoc() : Import.getLoc();
 
   // Registers every overload of Name found in SourceModule as flat-imported
   // into ContextLabel. Returns true if Name was found there at all (as a
@@ -1517,11 +1550,11 @@ void Resolver::registerOnDemandImports(const ModuleImportExprAST &Import,
     // SourceModule declares becomes flat-visible.
     bool IgnoredPrivate = false; // a `[*]` import just skips private names
     for (const auto &Name : SymTable_.getModuleFunctionNames(SourceModule))
-      RegisterFunctionIfPresent(Name, Import.getLoc(), IgnoredPrivate);
+      RegisterFunctionIfPresent(Name, WildcardAt, IgnoredPrivate);
     for (const auto &Name : SymTable_.getModuleTypeNames(SourceModule))
-      RegisterTypeIfOwned(Name, Import.getLoc(), IgnoredPrivate);
+      RegisterTypeIfOwned(Name, WildcardAt, IgnoredPrivate);
     for (const auto &Name : SymTable_.getModuleConstantNames(SourceModule))
-      RegisterConstantIfPresent(Name, Import.getLoc());
+      RegisterConstantIfPresent(Name, WildcardAt);
     return;
   }
 

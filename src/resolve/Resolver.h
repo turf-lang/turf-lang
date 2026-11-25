@@ -504,7 +504,8 @@ private:
   void validateGenericParamsInferable(const FuncDefExprAST &Node,
                                       const ResolverFunctionSymbol &Sym,
                                       const std::string &ModuleName) const;
-  void validateOperatorDecl(const ResolverFunctionSymbol &Sym) const;
+  void validateOperatorDecl(const FuncDefExprAST &Node,
+                            const ResolverFunctionSymbol &Sym) const;
 
   /**
    * @brief Validate that a type reference (field, parameter, or return type)

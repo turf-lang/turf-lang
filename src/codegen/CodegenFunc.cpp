@@ -446,9 +446,10 @@ Value *FuncDefExprAST::codegen() {
       g_recoverActive = true;
       try {
         LintExpression(Body.get());
-        auto Cfg = CFGBuilder().buildCFG(getSourceName(), ReturnType, Body.get(), Loc,
+        const SourceLocation FnAt = NameLoc.Line > 0 ? NameLoc : Loc;
+        auto Cfg = CFGBuilder().buildCFG(getSourceName(), ReturnType, Body.get(), FnAt,
                                          MangledName);
-        runFunctionFlowPasses(*Cfg, Name, Loc, {});
+        runFunctionFlowPasses(*Cfg, Name, FnAt, {});
       } catch (const RecoverUnwind &) {
         g_recoverActive = SavedRecover;
         if (!TestRegistry::lastErrorCaptured())
@@ -770,7 +771,8 @@ Value *FuncDefExprAST::codegen() {
   // Codegen (runProgramFlowPasses(), F-S4a) already did.
   if (Body && !flowChecked(getNodeID())) {
     CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), ReturnType, Body.get(), Loc, MangledName);
+    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), ReturnType, Body.get(),
+                                       NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
 
     // Store CFG for later use (push before analyses so it survives raises)
     GlobalCFGs.push_back(std::move(FuncCFG));
@@ -953,7 +955,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   if (Function *Existing = TheModule->getFunction(Name_)) {
     if (Existing->getFunctionType() != FT) {
       auto It = ExternDeclLocations.find(Name_);
-      auto Err = ConflictingExternDeclarationError(Loc_, Name_);
+      auto Err = ConflictingExternDeclarationError(NameLoc_.Line > 0 ? NameLoc_ : Loc_, Name_);
       if (It != ExternDeclLocations.end())
         Err.withRelated(It->second, "first declared here");
       Err.raise();
@@ -965,7 +967,7 @@ Value *ExternFuncDeclExprAST::codegen() {
       defineForwarder(Existing);
     return Existing;
   }
-  ExternDeclLocations[Name_] = Loc_;
+  ExternDeclLocations[Name_] = NameLoc_.Line > 0 ? NameLoc_ : Loc_;
 
   // Create with ExternalLinkage — no body block unless it forwards.
   Function *F =

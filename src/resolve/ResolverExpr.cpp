@@ -91,7 +91,8 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
                                CurrentFuncTypeParams_);
   // An unknown name is E042 here, as for a variable's type: unchecked, it
   // reached Codegen as an unsized type, an internal error (turf-fuzz).
-  validateNamedType(Node.getTypeArg(), Node.getLoc(), CurrentFuncTypeParams_);
+  validateNamedType(Node.getTypeArg(), Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
+                    CurrentFuncTypeParams_);
 }
 
 void Resolver::visitVariable(VariableExprAST &Node) {
@@ -248,6 +249,7 @@ void Resolver::rejectOuterLocal(const std::string &Name, const SourceLocation &L
                 "only its own parameters and locals.",
             "Pass `" + Name + "` to the lambda as a parameter, or declare a named "
             "function that takes it.")
+      .withLabel("a local of the function around this lambda")
       .raise();
 }
 

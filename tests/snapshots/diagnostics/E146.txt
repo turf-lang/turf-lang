@@ -1,13 +1,12 @@
 tests/42_caller_location/fail_at_decorator_unsupported.tr (1 error)
 
-── error at line 5, col 1 [E146 · invalid annotation]
+● I do not know an annotation named `@intrinsic`.
+  error [E146] invalid annotation · tests/42_caller_location/fail_at_decorator_unsupported.tr:5:1
 
-  I do not know an annotation named `@intrinsic`.
+  5 │ @intrinsic("foo")
+    │ ━ this annotation is not valid
 
   Hint: Use one of the known annotations: @ownership, @ffi, @deprecated, @test.
 
-  5 │ @intrinsic("foo")
-    │ ^ this annotation is not valid
-
-  Run `turf --explain E146` for more details.
+  More: turf explain E146
 

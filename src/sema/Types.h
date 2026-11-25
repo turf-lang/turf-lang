@@ -957,6 +957,7 @@ struct ErrorPayloadField {
     std::string    Name;
     TurfTypePtr    Type;
     SourceLocation Loc;
+    SourceLocation TypeLoc; ///< where the field's type is written
 };
 
 /// One variant of an error type, with its (possibly empty) payload fields.

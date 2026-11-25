@@ -863,7 +863,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     std::vector<const TurfStructType *> InProgress;
     if (TurfTypePtr T = getType(&Node))
       if (auto [Outer, Cycle] = defaultReferenceCycle(T.get(), InProgress); Outer)
-        reportError(Node.getLoc(), ErrCode::DefaultThroughReferenceCycle,
+        reportError(ScopeCallee->getLeftLoc(), ErrCode::DefaultThroughReferenceCycle,
                     "`" + TypeIdentity::bareName(Outer->getName()) +
                         "` has no default: defaulting it gives every `&` field a "
                         "new default, and `" + TypeIdentity::bareName(Cycle->getName()) +
@@ -1856,6 +1856,13 @@ bool TypeChecker::rejectNullableNonVariableUse(const ExprAST *Base,
     return false;
   }
 #ifndef TYPECHECKER_NO_ERRORS
+  // The receiver (`find()` in `find().val`) is what may be null.
+  if (const auto *C = dynamic_cast<const FuncCallExprAST *>(Base))
+    Loc = C->getLoc();
+  else if (const auto *M = dynamic_cast<const MethodCallExprAST *>(Base))
+    Loc = M->getLoc();
+  else if (Base->getSpan().Line > 0)
+    Loc = Base->getSpan();
   PossibleNullDereferenceError(
       Loc, PossibleNullDereferenceError::NotAVariable{}, BaseTy->getName(), Member,
       IsMethod ? PossibleNullDereferenceError::Member::Method
@@ -1917,7 +1924,7 @@ void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
   std::string Example;
   for (size_t I = 0; I < STy->getTypeParams().size(); ++I)
     Example += I ? ", int" : "int";
-  reportError(FC->getLoc(), ErrCode::MissingTypeArguments,
+  reportError(SC->getLeftLoc(), ErrCode::MissingTypeArguments,
               "`" + Bare + "` is generic, so `" + Bare +
                   "::default()` needs type arguments, and nothing here says which.",
               {},
@@ -1982,9 +1989,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       std::vector<RelatedLocation> Related;
       for (const auto *Cand : Candidates) {
         if (!Overloads.empty()) Overloads += ", ";
-        Overloads += ModuleName + "." + Cand->signature();
+        Overloads += ModuleName + "::" + Cand->signature();
         Related.push_back({candidateLocation(*Cand),
-                           "overload: " + ModuleName + "." + Cand->signature()});
+                           "overload: " + ModuleName + "::" + Cand->signature()});
       }
       std::vector<std::vector<std::string>> Params;
       for (const auto *Cand : Candidates)
@@ -2031,7 +2038,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       }
       for (const auto *Cand : ArityMatches)
         Related.push_back({candidateLocation(*Cand),
-                           "candidate: " + ModuleName + "." + Cand->signature()});
+                           "candidate: " + ModuleName + "::" + Cand->signature()});
       reportError(Node.getLoc(), ErrCode::ModuleArityOrType,
                   "No overload of `" + ModuleName + "::" + MethodName +
                       "` takes the argument types (" + ArgTypeStr + ").",
@@ -2242,7 +2249,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           if (const auto *BaseVar =
                   dynamic_cast<const VariableExprAST *>(Node.getBase())) {
             if (BaseVar->ResolvedSymbol && BaseVar->ResolvedSymbol->IsImmutable) {
-              ImmutableAssignmentError(Node.getLoc(), BaseVar->getName())
+              ImmutableAssignmentError(SpanLabels::spanOf(BaseVar, Node.getLoc()), BaseVar->getName())
                   .withRelated(toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc),
                                "declared immutable here")
                   .withMutableDeclarationFix(
@@ -2276,7 +2283,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             } else {
               const std::string TargetState = TargetAccess->getVariant();
               if (!MT->hasEdge(Frame->StateName, TargetState)) {
-                InvalidTransitionError(Node.getLoc(), MT->getName(),
+                InvalidTransitionError(SpanLabels::spanOf(TargetAccess, Node.getLoc()), MT->getName(),
                                        Frame->StateName, TargetState)
                     .raise();
                 setType(&Node, TurfVoid());
@@ -2465,7 +2472,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
               if (BaseVarForImmut->ResolvedSymbol &&
                   BaseVarForImmut->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
-                ImmutableAssignmentError(Node.getLoc(), BaseVarForImmut->getName())
+                ImmutableAssignmentError(SpanLabels::spanOf(BaseVarForImmut, Node.getLoc()), BaseVarForImmut->getName())
                     .withRelated(
                         toSourceLocation(BaseVarForImmut->ResolvedSymbol->DeclLoc),
                         "declared immutable here")
@@ -3216,7 +3223,7 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
   TurfTypePtr WrappedTy = getType(Node.getWrapped());
 
   if (!WrappedTy || !WrappedTy->isErrorUnion()) {
-    reportError(Node.getLoc(), ErrCode::InvalidRecover,
+    reportError(SpanLabels::spanOf(Node.getWrapped(), Node.getLoc()), ErrCode::InvalidRecover,
                "`recover` follows a call that can fail, one that returns `!T`, "
                "and this expression cannot fail.",
                {},

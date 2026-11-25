@@ -787,9 +787,20 @@ private:
   /// value (@p Plural: the values of a list) the declared @p Dest -- by
   /// `to` where a conversion exists, else by writing one. Empty when the
   /// value's type is not one a declaration can name (`null`, `void`).
+  /// The hint for a value of the wrong type where `Dest` is wanted. What
+  /// was declared wins: `Lead` says what it wants (`\`n\` is an \`int\``),
+  /// then a value of that type (exampleValueOf()), then the `to` conversion
+  /// when there is one. `Verb` is how the value gets there ("give it",
+  /// "assign it", "return"); `Plural` is for the elements of an array.
+  std::string hintForExpectedType(const std::string &Lead, const std::string &Verb,
+                                  const TurfType *ValueTy, const TurfType *Dest,
+                                  bool Plural) const;
   std::string hintForDeclarationMismatch(const std::string &Var, const TurfType *ValueTy,
-                                         const std::string &ValueSpelling,
                                          const TurfType *Dest, bool Plural) const;
+  /// A value of `T` written in Turf, for a hint: `0`, `0.0`, `false`, `""`,
+  /// `'\0'`, an enum's first variant, `Point::default()`, `[0, 0]`; "" when
+  /// there is no short one (a reference, a generic struct, a function).
+  std::string exampleValueOf(const TurfType *T) const;
 
   /// AN-4: true when @p Val is a `&?T` variable or field path
   /// (NullablePlace::isPlace) and @p Dest is the `&T` of the same pointee:

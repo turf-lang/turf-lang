@@ -102,6 +102,7 @@ std::string validate(const Annotation &Ann,
       "`releases: <parameter>`.";
 
   for (const AnnotationArg &Arg : Ann.Args) {
+    annotationProblemAt() = Arg.Loc;
     if (Arg.Key.empty()) {
       if (Arg.IsString)
         return WordsNotStrings;
@@ -142,6 +143,7 @@ std::string validate(const Annotation &Ann,
              Arg.Value + "`, but that parameter is a reference (`&T`), which "
              "the garbage collector owns; only a raw pointer is released.";
   }
+  annotationProblemAt() = {};
   return "";
 }
 
@@ -643,6 +645,9 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
   auto use = [&](const State &S, const VariableExprAST *V, SourceLocation Loc,
                  bool Report) {
     if (!Report) return;
+    // The freed variable is underlined, not the index or field after it.
+    if (V && V->getLoc().Line > 0)
+      Loc = V->hasSpan() ? V->getSpan() : V->getLoc();
     VarKey key = getVarSymbol(V);
     if (!key) return;
     auto it = S.Points.find(key);

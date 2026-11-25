@@ -1,17 +1,15 @@
 tests/01_syntax/fail_bad_keyword.tr (1 error)
 
-── error at line 7, col 5 [E014 · unknown keyword]
-
-  I do not know the word `iff`.
-
-  Hint: Write `if` instead.
+● I do not know the word `iff`.
+  error [E014] unknown keyword · tests/01_syntax/fail_bad_keyword.tr:7:5
 
   7 │     iff x > 5 {
-    │     ^~~ this word is not a keyword
+    │     ━━━ this word is not a keyword
 
+  Hint: Write `if` instead.
   Fix: replace 'iff' with 'if'
   7 │     if x > 5 {
-    │     ~~
+    │     ━━
 
-  Run `turf --explain E014` for more details.
+  More: turf explain E014
 

@@ -256,7 +256,8 @@ bool TypeChecker::checkMutableViewSource(const ExprAST *Source,
   if (Root->getResolvedSymbol())
     Related.push_back({toSourceLocation(Root->getResolvedSymbol()->DeclLoc),
                        "declared immutable here"});
-  reportError(Loc, ErrCode::MutableViewOfImmutableArray,
+  // The immutable array is underlined: it is what the view would change.
+  reportError(SpanLabels::spanOf(Root, Loc), ErrCode::MutableViewOfImmutableArray,
               "`" + ViewName + "` is a `mut` view of `" + Root->getName() +
                   "`, which is immutable. A slice shares its array, so writing "
                   "through `" + ViewName + "` would change `" + Root->getName() + "`.",

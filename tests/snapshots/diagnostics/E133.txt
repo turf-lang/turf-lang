@@ -1,13 +1,12 @@
 tests/15_enums/fail_duplicate_matches_int_literal.tr (1 error)
 
-── error at line 15, col 9 [E133 · duplicate matches pattern]
+● An earlier arm of this `compare` already matches this pattern, so this arm never runs.
+  error [E133] duplicate matches pattern · tests/15_enums/fail_duplicate_matches_int_literal.tr:15:9
 
-  An earlier arm of this `compare` already matches this pattern, so this arm never runs.
+  15 │         matches 1:
+     │         ━━━━━━━ this pattern is already matched
 
   Hint: Remove the duplicate arm, or combine it with the earlier one by stacking (`matches A:` then `matches B:` sharing one body).
 
-  15 │         matches 1:
-     │         ^~~~~~~ this pattern is already matched
-
-  Run `turf --explain E133` for more details.
+  More: turf explain E133
 

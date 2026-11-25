@@ -1,13 +1,12 @@
 tests/39_nullable_references/escape_mixed_paths_kept_local_ok.tr (1 warning)
 
-── warning at line 23, col 5 [E161 · initial value never read]
+● The initial value of `p` is never read, because every path assigns `p` again before reading it.
+  warning [E161] initial value never read · tests/39_nullable_references/escape_mixed_paths_kept_local_ok.tr:23:5
 
-  The initial value of `p` is never read, because every path assigns `p` again before reading it.
+  23 │     mut p: &N = heap(n);
+     │     ━━━ this initial value is never read
 
   Hint: Remove the initial value, or read it before the next assignment.
 
-  23 │     mut p: &N = heap(n);
-     │     ^~~ this initial value is never read
-
-  Run `turf --explain E161` for more details.
+  More: turf explain E161
 

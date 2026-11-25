@@ -1,12 +1,12 @@
 tests/04_control_flow/fail_do_while_missing_while.tr (1 error)
 
-── error at line 9, col 1 [E110 · expected a specific word or symbol]
-
-  I expected `while` after the body of this `do` loop.
-  Hint: End the loop with its condition: `do { ... } while (cond);`.
+● I expected `while` after the body of this `do` loop.
+  error [E110] expected a specific word or symbol · tests/04_control_flow/fail_do_while_missing_while.tr:9:1
 
   9 │ }
-    │ ^ something else is expected here
+    │ ━ something else is expected here
 
-  Run `turf --explain E110` for more details.
+  Hint: End the loop with its condition: `do { ... } while (cond);`.
+
+  More: turf explain E110
 

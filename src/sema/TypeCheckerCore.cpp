@@ -254,21 +254,71 @@ std::string TypeChecker::hintForMismatch(const TurfType *A, const TurfType *B,
   return Default;
 }
 
-std::string TypeChecker::hintForDeclarationMismatch(const std::string &Var,
-                                                     const TurfType *ValueTy,
-                                                     const std::string &ValueSpelling,
-                                                     const TurfType *Dest, bool Plural) const {
+std::string TypeChecker::exampleValueOf(const TurfType *T) const {
+  if (!T)
+    return "";
+  if (T->isInt() || T->isInt32())
+    return "0";
+  if (T->isDouble())
+    return "0.0";
+  if (T->isBool())
+    return "false";
+  if (T->isString())
+    return "\"\"";
+  if (T->isChar())
+    return "'\\0'";
+  if (const auto *A = dynamic_cast<const ArrayType *>(T)) {
+    const int N = A->getSize();
+    const std::string E = exampleValueOf(A->getElementType());
+    if (N <= 0 || N > 4 || E.empty())
+      return "";
+    std::string Out = "[";
+    for (int I = 0; I < N; ++I)
+      Out += (I ? ", " : "") + E;
+    return Out + "]";
+  }
+  if (T->isPointer() || T->isReference() || T->isNullableReference() || T->isFunc() ||
+      T->isErrorUnion() || T->isVoid())
+    return "";
+  // A struct or an enum may still be its spelling here (a NamedType).
+  TurfTypePtr Named = Symbols() ? Symbols()->LookupType(T->getName()) : nullptr;
+  const TurfType *R = Named ? Named.get() : T;
+  const std::string Bare = TypeIdentity::bareName(R->getName());
+  if (dynamic_cast<const TurfMachineType *>(R))
+    return "";
+  if (const auto *E = dynamic_cast<const TurfEnumType *>(R))
+    return E->getVariants().empty() ? "" : Bare + "::" + E->getVariants().front();
+  if (const auto *S = dynamic_cast<const TurfStructType *>(R))
+    return S->getTypeParams().empty() ? Bare + "::default()" : "";
+  return "";
+}
+
+std::string TypeChecker::hintForExpectedType(const std::string &Lead, const std::string &Verb,
+                                             const TurfType *ValueTy, const TurfType *Dest,
+                                             bool Plural) const {
   if (!ValueTy || !Dest || ValueTy->isVoid() || ValueTy->isNull() || ValueTy->isFunc() ||
-      ValueTy->isErrorUnion() || ValueSpelling.empty())
+      ValueTy->isErrorUnion())
     return "";
   const std::string D = Dest->getName();
-  std::string ValueSide;
+  const std::string Example = exampleValueOf(Dest);
+  std::string Want = Plural ? "write `" + D + "` values"
+                            : Verb + " " + SpanLabels::aType(Dest) + " value";
+  if (!Example.empty())
+    Want += ", such as `" + Example + "`";
   if (conversionExists(ValueTy, Dest))
-    ValueSide = Plural ? "convert each value with `to " + D + "`"
-                       : "convert the value with `to " + D + "`";
-  else
-    ValueSide = Plural ? "write `" + D + "` values" : "give it " + SpanLabels::aType(Dest) + " value";
-  return "Declare `" + Var + "` as `" + ValueSpelling + "`, or " + ValueSide + ".";
+    Want += Plural ? ", or convert each one with `to " + D + "`"
+                   : ", or convert this one with `to " + D + "`";
+  return Lead + ": " + Want + ".";
+}
+
+std::string TypeChecker::hintForDeclarationMismatch(const std::string &Var,
+                                                     const TurfType *ValueTy,
+                                                     const TurfType *Dest, bool Plural) const {
+  if (!Dest)
+    return "";
+  const std::string Lead = Plural ? "`" + Var + "` holds `" + Dest->getName() + "` values"
+                                  : "`" + Var + "` is " + SpanLabels::aType(Dest);
+  return hintForExpectedType(Lead, "give it", ValueTy, Dest, Plural);
 }
 
 bool TypeChecker::isCopyOut(const TurfType *Src, const TurfType *Dest) {
@@ -416,7 +466,8 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
       continue;
     if (isRawPointer(Param.Type.get())) {
       reportError(
-          Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
+          Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
+          ErrCode::RawPointerOutsideUnsafe,
           "The parameter `" + Param.Name + "` of `" + Node.getName() +
               "` cannot have the raw pointer type `" + Param.Type->getName() + "`.",
           {},
@@ -426,7 +477,8 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
   }
   if (isRawPointer(Node.getReturnType())) {
     reportError(
-        Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
+        Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+        ErrCode::RawPointerOutsideUnsafe,
         "`" + Node.getName() + "` cannot return the raw pointer type `" +
             Node.getReturnType()->getName() + "`.",
         {},
@@ -645,6 +697,9 @@ void TypeChecker::checkLiteralRepresentable(const ExprAST *ValueExpr,
   llvm::SmallString<48> S;
   V.toString(S, 10, /*Signed=*/true);
   std::string ExactStr = S.str().str();
+  // The primary span is the literal itself, not the declaration it sits in.
+  if (ValueExpr->getSpan().Line > 0)
+    Loc = ValueExpr->getSpan();
 
 #ifndef TYPECHECKER_NO_ERRORS
   if (IsInt) {

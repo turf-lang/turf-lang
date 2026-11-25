@@ -496,16 +496,17 @@ struct ResolverFunctionSymbol {
   int arity() const { return static_cast<int>(Params.size()); }
   bool isVarArg() const { return IsVarArg; }
 
-  /// Format a human-readable signature for diagnostics:
-  ///   "print(int x, string y) -> void"
+  /// Format a signature for diagnostics, in Turf's own syntax:
+  ///   "print(x: int, y: string): void"
   std::string signature() const {
     std::string S = BaseName + "(";
     for (size_t i = 0; i < Params.size(); ++i) {
       if (i) S += ", ";
-      S += (Params[i].Type ? Params[i].Type->getName() : "?");
-      if (!Params[i].Name.empty()) { S += " "; S += Params[i].Name; }
+      std::string Ty = Params[i].Type ? Params[i].Type->getName() : "?";
+      S += Params[i].Name.empty() ? Ty : Params[i].Name + ": " + Ty;
     }
-    S += ") -> ";
+    if (IsVarArg) S += Params.empty() ? "..." : ", ...";
+    S += "): ";
     S += (ReturnType ? ReturnType->getName() : "void");
     return S;
   }

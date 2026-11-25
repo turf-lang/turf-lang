@@ -32,6 +32,7 @@
 #include "llvm/ADT/SmallString.h" // `compare` pattern-key exact-value fingerprinting
 
 #include <algorithm>
+#include <cctype>
 #include <cassert>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,18 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+
+// The hint for changing a module constant (`export immut` / `pub immut`):
+// a module-level variable is always a constant, so `mut` is no answer there.
+static std::string constantHint(const std::string &Name) {
+  std::string Local = Name;
+  for (char &C : Local)
+    C = static_cast<char>(std::tolower(static_cast<unsigned char>(C)));
+  if (Local == Name)
+    Local += "_copy";
+  return "`" + Name + "` is a module constant, and a module-level variable is always one. "
+         "Copy it into a local to change the value, as in `mut " + Local + " = " + Name + ";`.";
+}
 
 namespace {
 
@@ -927,7 +940,16 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
                       (LHSIsBareVariable && LHSVar ? "`" + LHSVar->getName() + "`, which is "
                                                    : std::string("a place that holds ")) +
                       SpanLabels::aType(LhsTy) + ".",
-                  Related, hintForMismatch(RhsTy.get(), nullptr, "", LhsTy.get()), "", Hints);
+                  Related,
+                  hintForMismatch(
+                      RhsTy.get(), nullptr,
+                      hintForExpectedType(
+                          (LHSIsBareVariable && LHSVar ? "`" + LHSVar->getName() + "`"
+                                                       : std::string("This place")) +
+                              " is " + SpanLabels::aType(LhsTy),
+                          "assign it", RhsTy.get(), LhsTy.get(), /*Plural=*/false),
+                      LhsTy.get()),
+                  "", Hints);
     } else {
       // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
       checkLiteralRepresentable(Node.getRHS(), LhsTy.get(), Node.getLoc());
@@ -954,7 +976,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
   if (LHSVar) {
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
@@ -968,9 +990,10 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
       // supported yet -- see ExportMutNotSupportedError) and have no
       // ResolvedSymbol to hang the check above off of.
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
                        "declared immutable here")
+          .withHint(constantHint(LHSVar->getName()))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
@@ -1194,7 +1217,7 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   if (LHSVar) {
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
@@ -1205,9 +1228,10 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
 #endif
     } else if (LHSVar->ResolvedConstant) {
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
                        "declared immutable here")
+          .withHint(constantHint(LHSVar->getName()))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
@@ -1363,7 +1387,7 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
   if (LHSVar) {
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
@@ -1374,9 +1398,10 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
 #endif
     } else if (LHSVar->ResolvedConstant) {
 #ifndef TYPECHECKER_NO_ERRORS
-      ImmutableAssignmentError(Node.getLoc(), LHSVar->getName())
+      ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
           .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
                        "declared immutable here")
+          .withHint(constantHint(LHSVar->getName()))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
@@ -1441,6 +1466,10 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // Visit the operand
   if (Node.getOperand())
     const_cast<ExprAST *>(Node.getOperand())->accept(*this);
+  // A mistake in the value is underlined on the value; one in the
+  // conversion itself on the whole `x to T`.
+  const SourceLocation WholeAt = SpanLabels::spanOf(&Node, Node.getLoc());
+  const SourceLocation OperandAt = SpanLabels::spanOf(Node.getOperand(), Node.getLoc());
 
   // A literal integer cast to an enum type was never checked against that
   // enum's actual variant range -- `99 to Color` (Color only has 3
@@ -1464,7 +1493,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // E140 (issue #260): nothing converts TO a slice -- a `T[N]` becomes one
   // only by being passed to a `T[]` parameter.
   if (checkUnsizedArrayPlacement(
-          DestTy.get(), /*AllowAtTop=*/false, Node.getLoc(),
+          DestTy.get(), /*AllowAtTop=*/false, WholeAt,
           "A conversion",
           "Pass the array straight to the `T[]` parameter, which takes it as "
           "it is: nothing converts to an unsized array.")) {
@@ -1500,7 +1529,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
       }
     }
     if (!Kind.empty())
-      reportError(Node.getLoc(), ErrCode::LiteralNeverConverts,
+      reportError(OperandAt, ErrCode::LiteralNeverConverts,
                   "\"" + Text + "\" is not " + Kind +
                       ", so this conversion would panic every time it runs.",
                   {}, Hint, "");
@@ -1510,7 +1539,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
       if (Lit->isInteger()) {
         long long V = Lit->getIntVal();
         if (V < 0 || V >= ET->numVariants()) {
-          reportError(Node.getLoc(), ErrCode::EnumValueOutOfRange,
+          reportError(OperandAt, ErrCode::EnumValueOutOfRange,
                       std::to_string(V) + " is not a variant of the enum `" +
                           ET->getName() + "`, whose variants are 0 to " +
                           std::to_string(ET->numVariants() - 1) + ".",
@@ -1541,8 +1570,8 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // variable named self; see visitMethodCall()).
   const auto *OperandVar = dynamic_cast<const VariableExprAST *>(Node.getOperand());
   const bool SelfCopy = CopyOut && OperandVar && OperandVar->getName() == "self";
-  if (!checkUnsafeGate(Node.getDestTypePtr().get(), Node.getLoc(), &Node) && !SelfCopy)
-    checkUnsafeGate(OperandTy.get(), Node.getLoc(), &Node);
+  if (!checkUnsafeGate(Node.getDestTypePtr().get(), WholeAt, &Node) && !SelfCopy)
+    checkUnsafeGate(OperandTy.get(), WholeAt, &Node);
   // AN-1 (E192): an integer made into a pointer or a reference.
   if (OperandTy && (OperandTy->isInt() || OperandTy->isInt32()) && DestTy &&
       (DestTy->isPointer() || DestTy->isReference() || DestTy->isNullableReference()) &&
@@ -1563,7 +1592,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
       ((DestTy->isReference() && !DestTy->isNullableReference()) || CopyOut) &&
       !NullablePlace::isPlace(Node.getOperand())) {
 #ifndef TYPECHECKER_NO_ERRORS
-    UnnarrowedNullableCastError(Node.getLoc(),
+    UnnarrowedNullableCastError(OperandAt,
                                 UnnarrowedNullableCastError::NotAVariable{},
                                 OperandTy->getName(), CopyOut)
         .raise();
@@ -1587,7 +1616,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
         typesCompatible(SrcRef->getPointee().get(), DstRef->getPointee().get()) &&
         typesCompatible(DstRef->getPointee().get(), SrcRef->getPointee().get());
     if (!SamePointee && !typesCompatible(OperandTy.get(), DestTy.get()))
-      reportError(Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
+      reportError(WholeAt, ErrCode::RawPointerOutsideUnsafe,
                   "I cannot convert " + SpanLabels::aType(OperandTy) + " to the reference `" +
                       DestTy->getName() + "` outside an `unsafe` block: it may point at nothing.",
                   {},
@@ -1600,7 +1629,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // It is the mirror of `string to &T` above and needs `unsafe` the same way.
   if (OperandTy && DestTy && (OperandTy->isReference() || OperandTy->isNullableReference()) &&
       DestTy->getName() == "string" && !isUnsafeGateExempt(Node.getLoc(), &Node))
-    reportError(Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
+    reportError(WholeAt, ErrCode::RawPointerOutsideUnsafe,
                 "I cannot convert the reference `" + OperandTy->getName() +
                     "` to a `string` outside an `unsafe` block: it reads the bytes it "
                     "points at as text.",
@@ -1639,7 +1668,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
         // `x to string` of something with no text form is E065, whose page
         // lists what DOES convert; E065 was raised only from a Codegen backstop
         // this check always pre-empts, so it was documented and unreachable.
-        TypeError(Node.getLoc(),
+        TypeError(WholeAt,
                   DstName == "string" ? ErrCode::StringConversion
                                       : ErrCode::InvalidCast,
                   "I cannot convert " + SpanLabels::aType(OperandTy) + " to " +

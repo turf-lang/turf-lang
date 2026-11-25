@@ -1,13 +1,12 @@
 tests/14_cfg_analysis/45_lint_reaches_call_arguments.tr (1 warning)
 
-── warning at line 14, col 16 [E167 · division by a zero literal]
+● I found `/` used with zero, which will crash at runtime.
+  warning [E167] division by a zero literal · tests/14_cfg_analysis/45_lint_reaches_call_arguments.tr:14:16
 
-  I found `/` used with zero, which will crash at runtime.
+  14 │     return f(a / 0);
+     │                ━ this divides by zero
 
   Hint: Change the right-hand side: division or modulo by zero is undefined behavior.
 
-  14 │     return f(a / 0);
-     │                ^ this divides by zero
-
-  Run `turf --explain E167` for more details.
+  More: turf explain E167
 

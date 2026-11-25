@@ -311,9 +311,10 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   TurfTypePtr EndTy   = getType(Node.getEnd());
 
   // A range counts with `<` and a numeric step, so each bound is a number.
-  for (const TurfTypePtr &Bound : {StartTy, EndTy}) {
+  for (const auto &[Bound, BoundExpr] :
+       {std::pair{StartTy, Node.getStart()}, std::pair{EndTy, Node.getEnd()}}) {
     if (Bound && !Bound->isInt() && !Bound->isInt32() && !Bound->isDouble()) {
-      reportError(Node.getLoc(),
+      reportError(SpanLabels::spanOf(BoundExpr, Node.getLoc()),
                   codeForMismatch(Bound.get(), TurfInt().get(), ErrCode::TypeMismatch),
                   "A `for` range bound must be an `int`, an `int32` or a "
                   "`double`, and I found " + SpanLabels::aType(Bound.get()) + ".",
@@ -398,7 +399,7 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   const bool IsString = IterableTy && IterableTy->isString();
 
   if (!IterableTy || (!IsString && !isArrayType(IterableTy.get()))) {
-    ForEachNonArrayError(Node.getLoc(),
+    ForEachNonArrayError(SpanLabels::spanOf(Node.getIterable(), Node.getLoc()),
                          IterableTy ? IterableTy->getName() : "unknown")
         .raise();
     setType(&Node, TurfVoid());
@@ -580,7 +581,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                   : "Handle the failure here with `recover`, or declare this "
                     "function `" + RetTy->getName() + "` so it can pass the "
                     "error on with `return f();` or `try f()`.";
-          reportError(Node.getLoc(), ErrCode::ReturnTypeMismatch,
+          reportError(SpanLabels::spanOf(Node.getVal(), Node.getLoc()), ErrCode::ReturnTypeMismatch,
                       "I cannot return " + SpanLabels::aType(RetTy.get()) +
                           " from a function that returns " +
                           SpanLabels::aType(Declared) + ".",
@@ -605,7 +606,17 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                       "I cannot return " + SpanLabels::aType(RetTy.get()) +
                           " from a function that returns " +
                           SpanLabels::aType(Declared) + ".",
-                      Related, hintForMismatch(RetTy.get(), nullptr, "", Declared), "", Hints);
+                      Related,
+                      hintForMismatch(
+                          RetTy.get(), nullptr,
+                          FuncStack_.empty() || !FuncStack_.back()
+                              ? std::string()
+                              : hintForExpectedType(
+                                    "`" + FuncStack_.back()->getSourceName() + "` returns " +
+                                        SpanLabels::aType(Declared),
+                                    "return", RetTy.get(), Declared, /*Plural=*/false),
+                          Declared),
+                      "", Hints);
         }
       } else {
         // SEM-002 -- see visitVarDecl()'s identical comment

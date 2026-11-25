@@ -1,13 +1,12 @@
 tests/06_structs/fail_default_construction_with_args.tr (1 error)
 
-── error at line 13, col 34 [E047 · arguments passed to default()]
+● `Point::default()` takes no arguments, but I got 2.
+  error [E047] arguments passed to default() · tests/06_structs/fail_default_construction_with_args.tr:13:27
 
-  `Point::default()` takes no arguments, but I got 2.
+  13 │     mut p: Point = Point::default(1, 2);
+     │                           ━━━━━━━ `default()` takes no arguments
 
   Hint: Call `Point::default()` with no arguments, or use `Point::new(...)` to pass values in.
 
-  13 │     mut p: Point = Point::default(1, 2);
-     │                                  ^ `default()` takes no arguments
-
-  Run `turf --explain E047` for more details.
+  More: turf explain E047
 

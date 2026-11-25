@@ -1,13 +1,12 @@
 tests/18_operator_overload/19_generic_operator_user_struct_forms.tr (1 warning)
 
-── warning at line 67, col 21 [E166 · comparison with itself]
+● `ci` is compared with itself, so the result is always true (unless the value can be NaN).
+  warning [E166] comparison with itself · tests/18_operator_overload/19_generic_operator_user_struct_forms.tr:67:21
 
-  `ci` is compared with itself, so the result is always true (unless the value can be NaN).
+  67 │     test::assert(ci == ci, "Cell<int> == Cell<int>");
+     │                     ━━ this compares a value with itself
 
   Hint: Compare `ci` with a different variable.
 
-  67 │     test::assert(ci == ci, "Cell<int> == Cell<int>");
-     │                     ^~ this compares a value with itself
-
-  Run `turf --explain E166` for more details.
+  More: turf explain E166
 

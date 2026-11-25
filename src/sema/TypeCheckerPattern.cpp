@@ -30,6 +30,13 @@
 
 namespace {
 
+// An error-variant pattern is underlined on its `Type::Variant` path.
+SourceLocation patternAt(const ErrorVariantPatternExprAST *EV) {
+  if (const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead()))
+    return Head->getPathSpan();
+  return SpanLabels::spanOf(EV, EV->getLoc());
+}
+
 // `5` or `-5`: the only shapes an integer literal pattern takes. Unary minus
 // is checked structurally because a negative literal is a unary node until
 // something folds it, and a pattern must not depend on whether that happened.
@@ -124,7 +131,7 @@ bool TypeChecker::checkPattern(
     if (const auto *PT = dynamic_cast<const TurfPointerType *>(ValueTy.get())) {
       if (PT->isNullableReference()) {
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "I cannot destructure `" + ValueTy->getName() +
                 "`: the reference may be `null`.",
             "Test it first (`if r != null { ... }`) and match the narrowed "
@@ -135,7 +142,7 @@ bool TypeChecker::checkPattern(
       }
       if (!PT->isReference() && !SelfSubject) {
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "I cannot destructure the raw pointer `" + ValueTy->getName() +
                 "`: a pattern only looks through a safe reference, `&T`.",
             "Take a `&T` to it, or read its fields with `.field`.")
@@ -159,7 +166,7 @@ bool TypeChecker::checkPattern(
     const auto *STy = dynamic_cast<const TurfStructType *>(Resolved.get());
     if (!STy) {
       InvalidPatternError(
-          S->getLoc(),
+          SpanLabels::spanOf(S, S->getLoc()),
           "This is a struct pattern, and what it matches is " +
               (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) +
               ", not a struct.",
@@ -175,7 +182,7 @@ bool TypeChecker::checkPattern(
     // another module is a different type, as it is everywhere else.
     if (S->getTypeSpelling() && S->getTypeSpelling()->getName() != STy->getName()) {
       InvalidPatternError(
-          S->getLoc(),
+          SpanLabels::spanOf(S, S->getLoc()),
           "This pattern destructures " + SpanLabels::aType(S->getTypeSpelling()) +
               ", and what it matches is " + SpanLabels::aType(STy) + ".",
           "Name the value's own struct: `" + TypeIdentity::bareName(STy->getName()) +
@@ -262,7 +269,7 @@ bool TypeChecker::checkPattern(
                                     : S->getFields().front().Name + ", ") +
             ".. }";
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "This pattern does not mention the field" +
                 std::string(Missing.size() > 1 ? "s " : " ") + List + " of `" +
                 STy->getName() + "`.",
@@ -280,7 +287,7 @@ bool TypeChecker::checkPattern(
     TurfTypePtr Subject = resolveNamed(Ty);
     if (!Subject || !(Subject->isAnyError() || Subject->isUserError())) {
       InvalidPatternError(
-          EV->getLoc(),
+          patternAt(EV),
           "This is an error-variant pattern, and what it matches is " +
               (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) +
               ", not an error.",
@@ -309,7 +316,7 @@ bool TypeChecker::checkPattern(
     // match. (An open `AnyErrorType` subject can hold anything.)
     if (Subject->isUserError() && Subject->getName() != ET->getName()) {
       InvalidPatternError(
-          EV->getLoc(),
+          patternAt(EV),
           "This pattern is over `" + Full + "`, and what it matches is " +
               SpanLabels::aType(Subject) + ".",
           "Name one of the variants of `" + Subject->getName() +
@@ -327,7 +334,7 @@ bool TypeChecker::checkPattern(
       // keep compiling, meaning something different, after a field is added.
       if (N > 0) {
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "`" + Full + "` has " + std::to_string(N) + " field" +
                 (N == 1 ? "" : "s") + ", so a pattern for it says what to "
                 "do with " + (N == 1 ? "it" : "them") + ".",
@@ -339,7 +346,7 @@ bool TypeChecker::checkPattern(
     } else {
       if (Listed == 0 && !EV->hasRest()) {
         InvalidPatternError(
-            EV->getLoc(), "`" + Full + "` has empty parentheses.",
+            patternAt(EV), "`" + Full + "` has empty parentheses.",
             N == 0 ? "Write it without parentheses, `" + Full +
                          ":`: it has no fields."
                    : "List the fields (`" + Full + "(" + Info->Fields[0].Name +
@@ -350,7 +357,7 @@ bool TypeChecker::checkPattern(
       }
       if (Listed > N) {
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "This pattern lists " + std::to_string(Listed) + " field" +
                 (Listed == 1 ? "" : "s") + ", and `" + Full + "` declares " +
                 std::to_string(N) + ".",
@@ -364,7 +371,7 @@ bool TypeChecker::checkPattern(
         for (size_t I = Listed; I < N; ++I)
           Missing += (I > Listed ? ", `" : "`") + Info->Fields[I].Name + "`";
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "This pattern does not mention the field" +
                 std::string(N - Listed > 1 ? "s " : " ") + Missing + " of `" + Full +
                 "`.",

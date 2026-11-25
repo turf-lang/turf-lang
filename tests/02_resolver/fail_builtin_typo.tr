@@ -1,4 +1,5 @@
 // EXPECT-DIAG: E026
+// EXPECT-FIX: replace 'pritn' with 'print'
 import io;
 
 fn main(): int {

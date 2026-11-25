@@ -1,13 +1,12 @@
 tests/45_pattern_matching/fail_pattern_wrong_struct.tr (1 error)
 
-── error at line 10, col 17 [E092 · invalid pattern]
+● This pattern destructures a `Q`, and what it matches is a `P`.
+  error [E092] invalid pattern · tests/45_pattern_matching/fail_pattern_wrong_struct.tr:10:17
 
-  This pattern destructures a `Q`, and what it matches is a `P`.
+  10 │         matches Q { x }: return x; done
+     │                 ━ this pattern is not valid
 
   Hint: Name the value's own struct: `P { ... }`.
 
-  10 │         matches Q { x }: return x; done
-     │                 ^ this pattern is not valid
-
-  Run `turf --explain E092` for more details.
+  More: turf explain E092
 

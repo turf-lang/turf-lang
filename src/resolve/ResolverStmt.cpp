@@ -60,7 +60,10 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // type 'int'"), which is real but misleading: it implies NoSuchStruct is
   // a genuine type that just doesn't match int, not that the name itself
   // was never declared anywhere.
-  validateNamedType(Node.getTypePtr(), Node.getLoc(), CurrentFuncTypeParams_);
+  // A diagnostic about the type points at the type, not at `mut`.
+  const SourceLocation &NameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
+  const SourceLocation &TypeAt = Node.getTypeLoc().Line > 0 ? Node.getTypeLoc() : NameAt;
+  validateNamedType(Node.getTypePtr(), TypeAt, CurrentFuncTypeParams_);
 
   // Rewrite a bare `T` (or `T*`, `T[]`, `List<T>`, ...) in this local
   // variable's declared type into a real TurfGenericParamType, exactly like
@@ -91,7 +94,9 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   //    same scope; we catch it and re-raise as a proper compiler diagnostic.
   //    On success it returns the shared_ptr we attach to the AST node (#5).
   try {
-    ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
+    // The variable is declared at its name: "declared here" notes and the
+    // unused-variable warning point there.
+    ResolverSourceLocation Loc{NameAt.Line, NameAt.Col};
     Node.ResolvedSymbol =
         SymTable_.declareVariable(Node.getName(), Node.getTypePtr(), Loc, Node.isImmutable());
     if (const SourceLocation &T = Node.getTypeLoc();
@@ -105,10 +110,10 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
     auto Prev = SymTable_.lookupVariable(Node.getName());
     if (Prev) {
       SourceLocation PrevLoc{Prev->DeclLoc.Line, Prev->DeclLoc.Col};
-      DuplicateDeclarationError(Node.getLoc(), Node.getName(), PrevLoc).raise();
+      DuplicateDeclarationError(NameAt, Node.getName(), PrevLoc).raise();
     } else {
       // Fallback (should not happen, but be safe).
-      SyntaxError(Node.getLoc(), ErrCode::DuplicateDeclaration, "I found `" + Node.getName() +
+      SyntaxError(NameAt, ErrCode::DuplicateDeclaration, "I found `" + Node.getName() +
                                      "` declared twice in this scope.")
           .raise();
     }
@@ -204,6 +209,16 @@ void Resolver::visitFor(ForExprAST &Node) {
 }
 
 
+// The hint for a loop variable whose name is taken: a loop always declares
+// its variables, so there is no `x = value;` form to suggest.
+static std::string loopVariableHint(const ForEachExprAST &Node) {
+  if (Node.hasIndexVar() && Node.getIndexVarName() == Node.getValueVarName())
+    return "Give the index and the value two names, as in `for (i, " +
+           Node.getValueVarName() + ") in ...`.";
+  return "A loop declares its own variable: give it a name that is not declared "
+         "yet, as in `for item in ...`.";
+}
+
 void Resolver::visitForEach(ForEachExprAST &Node) {
   // Mirrors visitFor()'s structure:
   //   1. Resolve the iterable in the *outer* scope (loop vars don't exist yet).
@@ -225,13 +240,19 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
   // function values was E135 "variable of type 'int'".
   try {
     Node.ResolvedValueVar =
-        SymTable_.declareVariable(Node.getValueVarName(), TurfGuess(), Loc);
+        SymTable_.declareVariable(Node.getValueVarName(), TurfGuess(),
+                                  Node.ValueVarLoc.Line > 0
+                                      ? ResolverSourceLocation{Node.ValueVarLoc.Line,
+                                                               Node.ValueVarLoc.Col}
+                                      : Loc);
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getValueVarName());
-    SourceLocation ErrLoc = Node.getLoc();
+    SourceLocation ErrLoc = Node.ValueVarLoc.Line > 0 ? Node.ValueVarLoc : Node.getLoc();
     if (Prev) {
       SourceLocation PrevLoc{Prev->DeclLoc.Line, Prev->DeclLoc.Col};
-      DuplicateDeclarationError(ErrLoc, Node.getValueVarName(), PrevLoc).raise();
+      DuplicateDeclarationError(ErrLoc, Node.getValueVarName(), PrevLoc)
+          .withHint(loopVariableHint(Node))
+          .raise();
     } else {
       SyntaxError(ErrLoc, ErrCode::DuplicateDeclaration, "I cannot declare the loop variable `" + Node.getValueVarName() +
                                "` because that name is already declared.")
@@ -246,13 +267,26 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
   if (Node.hasIndexVar()) {
     try {
       Node.ResolvedIndexVar =
-          SymTable_.declareVariable(Node.getIndexVarName(), TurfInt(), Loc);
+          SymTable_.declareVariable(Node.getIndexVarName(), TurfInt(),
+                                    Node.IndexVarLoc.Line > 0
+                                        ? ResolverSourceLocation{Node.IndexVarLoc.Line,
+                                                                 Node.IndexVarLoc.Col}
+                                        : Loc);
     } catch (const std::runtime_error &) {
       auto Prev = SymTable_.lookupVariable(Node.getIndexVarName());
-      SourceLocation ErrLoc = Node.getLoc();
+      // `for (x, x)`: the second name written is the one declared twice.
+      SourceLocation ErrLoc = Node.getIndexVarName() == Node.getValueVarName()
+                                  ? Node.ValueVarLoc
+                                  : Node.IndexVarLoc;
+      if (ErrLoc.Line <= 0)
+        ErrLoc = Node.getLoc();
       if (Prev) {
         SourceLocation PrevLoc{Prev->DeclLoc.Line, Prev->DeclLoc.Col};
-        DuplicateDeclarationError(ErrLoc, Node.getIndexVarName(), PrevLoc).raise();
+        if (Node.getIndexVarName() == Node.getValueVarName() && Node.IndexVarLoc.Line > 0)
+          PrevLoc = Node.IndexVarLoc;
+        DuplicateDeclarationError(ErrLoc, Node.getIndexVarName(), PrevLoc)
+            .withHint(loopVariableHint(Node))
+            .raise();
       } else {
         SyntaxError(ErrLoc, ErrCode::DuplicateDeclaration, "I cannot declare the loop variable `" + Node.getIndexVarName() +
                                  "` because that name is already declared.")

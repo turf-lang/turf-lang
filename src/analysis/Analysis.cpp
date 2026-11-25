@@ -1319,15 +1319,17 @@ public:
   void visitVariable(VariableExprAST &Node) override { requireConverted(Node); }
 
   void visitFieldAccess(FieldAccessExprAST &Node) override {
+    // The receiver is what may be null, so the diagnostic points at it.
     requireDeref(Node.getBase(), Node.getFieldName(),
-                 PossibleNullDereferenceError::Member::Field, Node.getLoc());
+                 PossibleNullDereferenceError::Member::Field,
+                 NullablePlace::location(Node.getBase()));
     sub(Node.getBase());
     requireConverted(Node);
     if (const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
       const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
       if (Sym && Tracked.count(Sym) && !OnTrue.count(Sym) && DoReport)
         reportUnprovenDereference(Sym, BaseVar->getName(), Node.getFieldName(),
-                                  Node.getLoc(), PossibleNullDereferenceError::Member::Field);
+                                  BaseVar->getLoc(), PossibleNullDereferenceError::Member::Field);
     }
   }
 
@@ -1343,7 +1345,7 @@ public:
       if (auto Key = NullablePlace::fieldPathKey(Op)) {
         markChecked(Op);
         if (DoReport && !OnTrue.hasPath(*Key))
-          UnnarrowedNullableCastError(Node.getLoc(), NullablePlace::spelling(Op), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(Op), NullablePlace::spelling(Op), ToValue)
               .raise();
       }
     }
@@ -1354,7 +1356,7 @@ public:
         const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
         if (Sym && isTrackedNullableRef(Sym) && Tracked.count(Sym) && !OnTrue.count(Sym) &&
             DoReport)
-          UnnarrowedNullableCastError(Node.getLoc(), BaseVar->getName(), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(BaseVar), BaseVar->getName(), ToValue)
               .raise();
       }
     }
@@ -1449,7 +1451,8 @@ public:
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
     requireDeref(Node.getBase(), Node.getMethod(),
-                 PossibleNullDereferenceError::Member::Method, Node.getLoc());
+                 PossibleNullDereferenceError::Member::Method,
+                 NullablePlace::location(Node.getBase()));
     sub(Node.getBase());
     // `q.bump()` dereferences `q` as surely as `q.val` does: the receiver is
     // the callee's `self`. Only the field form was checked at first, so a
@@ -1463,7 +1466,7 @@ public:
         const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
         if (Sym && Tracked.count(Sym) && !OnTrue.count(Sym) && DoReport)
           reportUnprovenDereference(Sym, BaseVar->getName(), Node.getMethod(),
-                                    Node.getLoc(), PossibleNullDereferenceError::Member::Method);
+                                    BaseVar->getLoc(), PossibleNullDereferenceError::Member::Method);
       }
     }
     for (const auto &A : Node.getArgs())
@@ -1478,7 +1481,7 @@ public:
       const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
       if (Sym && isTrackedRawPointer(Sym) && Tracked.count(Sym) && !OnTrue.count(Sym) &&
           DoReport)
-        reportUnprovenDereference(Sym, BaseVar->getName(), "", Node.getLoc(),
+        reportUnprovenDereference(Sym, BaseVar->getName(), "", BaseVar->getLoc(),
                                   PossibleNullDereferenceError::Member::Field);
     }
   }
@@ -2334,6 +2337,9 @@ class EscapeCheckVisitor : public ASTChildWalker {
                    const std::string &SinkDescription) {
     if (!DoReport)
       return;
+    // The value that escapes is the mistake, not the statement it escapes by.
+    if (ValueExpr && ValueExpr->hasSpan())
+      Loc = ValueExpr->getSpan();
     if (isStackish(classifyProvenance(ValueExpr, Map)))
       DanglingReferenceEscapeError(Loc, SinkDescription).raise();
     if (holdsStack(ValueExpr))
@@ -2902,10 +2908,13 @@ void runProgramFlowPasses(const std::vector<const ExprAST *> &Decls) {
     try {
       LintExpression(FD->getBodyMut());
       LintFunctionBody(*FD);
+      // The flow diagnostics about a function (a missing return, recursion
+      // with no base case) point at its name.
+      const SourceLocation FnAt = FD->getNameLoc().Line > 0 ? FD->getNameLoc() : FD->getLoc();
       GlobalCFGs.push_back(CFGBuilder().buildCFG(FD->getSourceName(), FD->getReturnTypePtr(),
-                                                 FD->getBodyMut(), FD->getLoc(),
+                                                 FD->getBodyMut(), FnAt,
                                                  FD->getResolvedDef()->mangledName()));
-      runFunctionFlowPasses(*GlobalCFGs.back(), FD->getName(), FD->getLoc(), {});
+      runFunctionFlowPasses(*GlobalCFGs.back(), FD->getName(), FnAt, {});
     } catch (const RecoverUnwind &) {
     }
     g_recoverActive = SavedRecover;

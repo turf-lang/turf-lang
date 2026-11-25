@@ -34,7 +34,13 @@ inline std::string thisIs(const TurfType *T) { return "this is " + aType(T); }
 // Where `E` is written, start to end (ExprAST::getSpan()); `Fallback` for a
 // node the parser did not read.
 inline SourceLocation spanOf(const ExprAST *E, const SourceLocation &Fallback) {
-  return E && E->hasSpan() ? E->getSpan() : Fallback;
+  if (E && E->hasSpan())
+    return E->getSpan();
+  // A name read as the base of `.`, `[` or `(` is not given a span of its
+  // own, and its location is the name.
+  if (const auto *V = dynamic_cast<const VariableExprAST *>(E); V && V->getLoc().Line > 0)
+    return V->getLoc();
+  return Fallback;
 }
 
 } // namespace SpanLabels

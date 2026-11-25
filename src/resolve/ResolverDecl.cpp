@@ -109,11 +109,15 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
           .raise();
       continue;
     }
+    annotationProblemAt() = {};
     std::string Problem =
         Spec->Validate(Ann, Params, ReturnType, IsExtern, Decl.getAnnotations());
+    // The argument the problem is about, when the validator named one.
+    const SourceLocation ProblemAt =
+        annotationProblemAt().Line > 0 ? annotationProblemAt() : Ann.Loc;
     if (!Problem.empty())
       InvalidAnnotationError(
-          Ann.Loc, Problem,
+          ProblemAt, Problem,
           Ann.Name == TestAnnotation::Name
               ? std::string("Put `@test`, or `@test(<outcome>, <options>)`, on a function that "
                             "takes nothing and returns `void` or `!void`. The outcomes are ") +
@@ -212,11 +216,16 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
     auto ET = Identity && SymTable_.isErrorTypeName(*Identity)
                   ? SymTable_.lookupErrorType(*Identity)
                   : nullptr;
+    // The `Type::Variant` argument, written as the error outcome's second one.
+    SourceLocation ErrorArgAt = Ann->Loc;
+    for (const auto &A : Ann->Args)
+      if (A.Key.empty() && A.Value == Spec.ErrorType + "::" + Spec.ErrorVariant)
+        ErrorArgAt = A.Loc;
     if (!ET)
-      InvalidAnnotationError(Ann->Loc, "I cannot use `" + Spec.ErrorType + "` in `@test`, because it is not an error type.", ErrorHint)
+      InvalidAnnotationError(ErrorArgAt, "I cannot use `" + Spec.ErrorType + "` in `@test`, because it is not an error type.", ErrorHint)
           .raise();
     else if (!ET->hasVariant(Spec.ErrorVariant))
-      InvalidAnnotationError(Ann->Loc,
+      InvalidAnnotationError(ErrorArgAt,
                              "The error type `" + Spec.ErrorType + "` has no variant `" +
                                  Spec.ErrorVariant + "`.",
                              ErrorHint)
@@ -228,7 +237,7 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
 
 void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   if (FunctionNestingDepth_ > 0) {
-    NestedFunctionError(Node.getLoc(), Node.getName()).raise();
+    NestedFunctionError(Node.getNameLoc(), Node.getName()).raise();
     return;
   }
   checkAnnotations(Node);
@@ -239,15 +248,16 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // is not a leak, since no importer can obtain that type's value except
   // through some other public item, which is checked in its own right.
   if (Node.isPublic()) {
-    std::vector<const TurfType *> Mentioned;
+    // One type at a time, each at its own place in the signature: the
+    // diagnostic underlines the private type, not the function's name.
+    const std::string Shown = TypeIdentity::bareName(Node.getName());
+    const char *Kind = Shown.find('.') != std::string::npos ? "method" : "function";
     for (const auto &P : Node.getParams())
       if (P.Name != "self")
-        Mentioned.push_back(P.Type.get());
-    Mentioned.push_back(Node.getReturnType());
-    const std::string Shown = TypeIdentity::bareName(Node.getName());
-    checkNoPrivateInPublic(Node.getNameLoc(),
-                           Shown.find('.') != std::string::npos ? "method" : "function",
-                           Shown, Mentioned);
+        checkNoPrivateInPublic(P.TypeLoc.Line > 0 ? P.TypeLoc : Node.getNameLoc(), Kind, Shown,
+                               {P.Type.get()});
+    checkNoPrivateInPublic(Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(), Kind,
+                           Shown, {Node.getReturnType()});
   }
 
   // `new`/`default`/`static` reservation checks. These are all syntactically
@@ -270,7 +280,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       // just be silently unreachable in practice (StructName::default()
       // never calls it, see Resolver::visitFuncCall's DefaultConstruct
       // dispatch).
-      ReservedConstructorNameError(Node.getLoc(), FullName.substr(0, Dot)).raise();
+      ReservedConstructorNameError(Node.getNameLoc(), FullName.substr(0, Dot)).raise();
       return;
     }
     // `fn<Holder> Holder.count()`: the receiver names one of the method's
@@ -295,14 +305,14 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       // `static` only makes sense as "no self" on a struct-bound method --
       // on a free function it's meaningless (a free function never had
       // self to begin with).
-      StaticOutsideStructError(Node.getLoc(), FullName).raise();
+      StaticOutsideStructError(Node.getNameLoc(), FullName).raise();
       return;
     }
     if (Node.isStaticDecl() && IsStructBound && MethodPart == "new") {
       // `new` always constructs via `self` (StructName::new(...) allocates
       // a fresh instance and calls this with that as self) -- 'static'
       // would mean no self at all, contradicting its entire purpose.
-      ConstructorCannotBeStaticError(Node.getLoc(), FullName.substr(0, Dot)).raise();
+      ConstructorCannotBeStaticError(Node.getNameLoc(), FullName.substr(0, Dot)).raise();
       return;
     }
 
@@ -406,10 +416,13 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // now mostly a defense-in-depth no-op for this call site -- but is kept
   // since validateNamedType() is shared with visitStructDecl, where it is
   // not.)
+  // A diagnostic about a type in the signature points at that type.
+  const SourceLocation &FnNameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
   for (const auto &Param : Node.getParams())
-    validateNamedType(Param.Type, Node.getLoc(), TypeParams,
+    validateNamedType(Param.Type, Param.TypeLoc.Line > 0 ? Param.TypeLoc : FnNameAt, TypeParams,
                       /*AllowBareGeneric=*/Param.Name == "self");
-  validateNamedType(Node.getReturnTypePtr(), Node.getLoc(), TypeParams);
+  validateNamedType(Node.getReturnTypePtr(),
+                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt, TypeParams);
 
   ++FunctionNestingDepth_;
 
@@ -569,7 +582,7 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
     const std::string Where =
         TypeIdentity::bareName(Node.getName()) + "::" + Variant.Name;
     for (auto &Field : Variant.Fields) {
-      validateNamedType(Field.Type, Field.Loc, {});
+      validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc, {});
       if (Node.isPublic())
         checkNoPrivateInPublic(Field.Loc, "payload field", Where + "." + Field.Name,
                                {Field.Type.get()});
@@ -946,7 +959,8 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
   // parameter would have nothing to be used by.
   if (FunctionNestingDepth_ > 0 && !Node.getTypeParams().empty()) {
     const std::string Bare = TypeIdentity::bareName(Node.getName());
-    TypeError(Node.getLoc(), ErrCode::LocalGenericStruct,
+    TypeError(Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc(),
+              ErrCode::LocalGenericStruct,
               "I cannot give `" + Bare + "` type parameters, because it is declared inside a function.",
               "Move `struct " + Bare + "<...>` to the top level of the file, or "
               "remove its type parameters and give its fields concrete types.")
@@ -993,7 +1007,8 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
     if (auto Prev = SymTable_.registerStruct(Node.getName(), {Loc.Line, Loc.Col},
                                              currentModuleName())) {
       if (Prev->Line != Loc.Line || Prev->Col != Loc.Col) {
-        DuplicateTypeNameError(Loc, Node.getName(), "struct",
+        DuplicateTypeNameError(Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Loc,
+                               Node.getName(), "struct",
                                {Prev->Line, Prev->Col})
             .raise();
         return;
@@ -1044,7 +1059,8 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
 
   // In Pass 2 (here) we validate every field's type via validateNamedType().
   for (const auto &Field : Node.getFields())
-    validateNamedType(Field.Type, Node.getLoc(), Node.getTypeParams());
+    validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
+                      Node.getTypeParams());
 }
 
 
@@ -1052,7 +1068,9 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // FDN-003: `mut a: Node[4];`'s element type is a spelling too, checked
   // and resolved like a plain variable's declared type (visitVarDecl), so an
   // unknown element type is E042 here rather than a codegen failure later.
-  validateNamedType(Node.getElementTypePtr(), Node.getLoc(), CurrentFuncTypeParams_);
+  validateNamedType(Node.getElementTypePtr(),
+                    Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
+                    CurrentFuncTypeParams_);
 
   // Resolve the initializer list expressions.
   for (const auto &Init : Node.getInitList())
@@ -1168,9 +1186,13 @@ void Resolver::visitModuleImport(ModuleImportExprAST &Node) {
 void Resolver::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
   rejectLocalVisibility(Node, FunctionNestingDepth_);
   checkAnnotations(Node);
-  for (const auto &[ParamName, ParamType] : Node.getParams())
-    validateNamedType(ParamType, Node.getLoc());
-  validateNamedType(Node.getReturnType(), Node.getLoc());
+  const SourceLocation &ExternNameAt =
+      Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
+  for (size_t I = 0; I < Node.getParams().size(); ++I)
+    validateNamedType(Node.getParams()[I].second,
+                      I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I] : ExternNameAt);
+  validateNamedType(Node.getReturnType(),
+                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : ExternNameAt);
 
   // LEC-002 stage 5: a `pub extern fn` is a public signature like any other.
   if (Node.isPublic()) {

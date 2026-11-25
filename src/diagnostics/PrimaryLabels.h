@@ -148,7 +148,7 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E128", "this has no initial value"},
     {"E129", "nothing here gives a type"},
     {"E130", "this needs `unsafe`"},
-    {"E131", "this is not a struct"},
+    {"E131", "this type has no method of this name"},
     {"E132", "this `recover` is not valid"},
     {"E133", "this pattern is already matched"},
     {"E134", "this conversion is not allowed"},
