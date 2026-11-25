@@ -24,6 +24,7 @@
 #include "diagnostics/ErrorCategory.h"
 #include "diagnostics/ErrorCodes.h"
 #include "diagnostics/DiagnosticsJson.h" // DX-2: --diagnostics=json
+#include "driver/ColorOutput.h"         // --color=auto|always|never
 #include "slm/SLMIntegration.h"        // SL-1: --smart=thorough
 #include "tooling/Formatter.h"
 #include "diagnostics/LintLevels.h"
@@ -66,6 +67,7 @@
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -158,8 +160,11 @@ static constexpr int TurfcInterfaceMajor = 1;
 // 1.14 (IF-3) adds `--registry-json`, the diagnostic-code registry with each
 // code's explanation; the release archive and the website's error pages read it.
 // 1.15 (SL-1) adds `--smart=thorough`: the model is asked for two more
-// samples and a fix they disagree with is shown as plausible.
-static constexpr int TurfcInterfaceMinor = 15;
+// samples and a fix they disagree with is shown as plausible. 1.16 adds
+// `--color=auto|always|never` (ColorOutput.h): output that is not a terminal
+// carries no escape codes; `turf` passes its own stderr through, so it needs
+// nothing new.
+static constexpr int TurfcInterfaceMinor = 16;
 
 /// IF-1: the name of each addition to the driver interface, in the order of
 /// the history above, with the minor that added it. `turfc --version --json`
@@ -176,7 +181,7 @@ static constexpr InterfaceFeature InterfaceFeatures[] = {
     {"diagnostics-json", 9},      {"version-json", 10},
     {"test-functions", 11},       {"unsafe-report", 12},
     {"test-tags", 13},            {"registry-json", 14},
-    {"smart-thorough", 15},
+    {"smart-thorough", 15},       {"color", 16},
 };
 
 // The exit statuses (FREEZE.md 6.21, F-CLI-1, REL-001). The split exists so a script
@@ -573,6 +578,7 @@ static const char *turfcUsage() {
   return "Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thorough]]\n"
          "         [--smart-write-fix=<path>] [--link <libname>]\n"
          "         [--allow-unsafe-modules] [--stdlib-warnings] [--diagnostics=json|text]\n"
+         "         [--color=auto|always|never]\n"
          "         [--allow <code>] [--warn <code>] [--deny <code>] [--lint-set <2.N>]\n"
          "         [-O0|-O1|-O2|-O3|-Os] [-g] [--target=<triple>] [-mcpu=<cpu>]\n"
          "         [--check [--module]] [--package-graph <file>] [--test-build <manifest>]\n"
@@ -615,7 +621,7 @@ static const char *const KnownOptions[] = {
     "--diag-register",    "--exclude",      "--only",
     "--tag",              "--skip-tag",
     "--skip-unlexable", "--allow",      "--warn",         "--deny",
-    "--lint-set",         "--diagnostics=", "--test-build",
+    "--lint-set",         "--diagnostics=", "--test-build",       "--color=",
     "--unsafe-report",
 };
 
@@ -710,6 +716,14 @@ static CompilerOptions parseArgs(int argc, char **argv) {
       opts.AllowUnsafeModules = true;
     } else if (arg == "--stdlib-warnings") {
       opts.ShowStdlibWarnings = true;
+    } else if (arg.rfind("--color=", 0) == 0) {
+      // Decided in main() before anything is printed; checked here so a bad
+      // value is a usage error like any other.
+      ColorOutput::Mode Ignored;
+      if (!ColorOutput::parseMode(arg.substr(std::string("--color=").size()), Ignored)) {
+        std::cerr << "Error: '" << arg << "' is not a colour mode (expected auto, always or never).\n";
+        std::exit(ExitUsage);
+      }
     } else if (arg.rfind("--diagnostics=", 0) == 0) {
       const std::string Form = arg.substr(std::string("--diagnostics=").size());
       if (Form != "json" && Form != "text") {
@@ -3042,6 +3056,14 @@ int main(int argc, char **argv) {
   // process. Seen once in CI as a "Compile Error" with empty output that
   // never reproduced; this at least leaves a stack trace next time.
   llvm::sys::PrintStackTraceOnErrorSignal(argv[0]);
+  // Colour is decided before anything is printed, a usage error included.
+  {
+    ColorOutput::Mode Color = ColorOutput::Mode::Auto;
+    for (int I = 1; I < argc; ++I)
+      if (std::strncmp(argv[I], "--color=", 8) == 0)
+        ColorOutput::parseMode(argv[I] + 8, Color);
+    ColorOutput::install(Color);
+  }
   int ExitCode;
   try {
     ExitCode = runCompilerMain(argc, argv);

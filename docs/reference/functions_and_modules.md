@@ -417,9 +417,9 @@ fn main(): int {
   function can use that function's type parameters, and each instantiation of
   the function gets its own copy of the lambda.
 - **No name.** A lambda cannot call itself; write a named function for
-  recursion. A diagnostic about a lambda names it `lambda@LINE:COLUMN`, the
-  place its `fn` is written ("I found a path through `lambda@7:15` that ends
-  without returning a result").
+  recursion. A diagnostic about a lambda calls it "the lambda at line LINE",
+  the line its `fn` is on ("I found a path through the lambda at line 7 that
+  ends without returning a result").
 - **One pointer.** A lambda's value is a plain function pointer, the same as a
   named function's, so it can be passed to an `extern fn` that takes a
   function type (see [Callbacks](ffi_and_unsafe.md#8-callbacks)).

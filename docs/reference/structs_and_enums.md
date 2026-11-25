@@ -407,15 +407,17 @@ fn main(): int { return 0; }
 ```
 
 ```text
-I cannot let the struct `A` contain itself by value.
+● I cannot let the struct `A` contain itself by value.
   cycle: A -> B -> A
-  Note: field `B::a` has type `A` (line 2, col 12)
-  Hint: Make one of these fields a reference or pointer (`&A`, `&?A`, `A*`) instead of holding the struct by value, which would give it no finite size.
+  error [E069] struct layout cycle · main.tr:1:8
 
   1 │ struct A { b: B }
-    │ ^~~~~~     - field `A::b` has type `B`
-    │ │
-    │ this struct contains itself
+    │        ━   ─ field `A::b` has type `B`
+    │        │
+    │        this struct contains itself
+
+  Note: field `B::a` has type `A`  main.tr:2:12
+  Hint: Make one of these fields a reference or pointer (`&A`, `&?A`, `A*`) instead of holding the struct by value, which would give it no finite size.
 ```
 
 The direct form (`struct Node { me: Node }`) and the array form

@@ -118,9 +118,8 @@ fn main(): int {
 compile in 1.x. In 2.0 the second file is rejected:
 
 ```text
-── error at line 5, col 5 [E088 · private symbol access]
-
-  I cannot use the type `Point`, which is private to module `util`.
+● I cannot use the type `Point`, which is private to module `util`.
+  error [E088] private symbol access · main.tr:5:5
 ```
 
 **Fix.** Mark the public interface of `util.tr` with `pub`: `pub struct Point`,

@@ -68,9 +68,18 @@ explains without suggesting anything, is cut or moved into the message.
   quotes are not used for code.
 - **Lowercase span labels.** A label under a span is a lowercase phrase with
   no full stop: `this is an `int``, `` `s` is a `string` because of this ``.
-- **Heading = registered name.** The heading prints the code and its name
-  from the registry (`src/diagnostics/ErrorCodes.h`, the V-5 registry):
-  `── error at line 4, col 9 [E068 · unknown struct field]`. The name is
+- **The message is the headline.** It is printed first, after `●`, so its
+  first line must stand on its own; a list (missing variants, a cycle) goes on
+  the lines below it.
+- **A wrong type goes by what was declared.** Where a declaration, an
+  assignment target, a return type or an array's element type says what is
+  wanted, the hint names that type and shows a value of it
+  (`` `n` is an `int`: give it an `int` value, such as `0` ``), then offers a
+  `to` where a conversion exists. Changing the declaration is not the first
+  suggestion.
+- **Code line = registered name.** The line under the message prints the
+  code and its name from the registry (`src/diagnostics/ErrorCodes.h`, the
+  V-5 registry): `error [E068] unknown struct field · main.tr:4:9`. The name is
   lowercase there, and `scripts/check/error_codes_check.sh` fails when a row
   has no name. The `--smart` category is not printed.
 - **Names are short noun phrases** that say the kind of mistake, without a

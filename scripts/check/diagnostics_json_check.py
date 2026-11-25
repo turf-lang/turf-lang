@@ -64,7 +64,8 @@ REGISTRY_SAMPLE = ROOT / "docs/reference/schemas/diagnostic-registry-sample.json
 REGISTRY_SAMPLE_CODES = ["E041", "E165", "E188", "E013"]
 FIXTURES = ROOT / "docs/reference/schemas/diagnostics-fixtures"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-HEADER = re.compile(r"^── (error|warning)\b[^\[]*(?:\[(E\d{3}))?")
+# The second line of a diagnostic: `  error [E042] unknown type · f.tr:3:12`.
+HEADER = re.compile(r"^  (error|warning)(?: \[(E\d{3})\]|$| ·)")
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool,
          "null": type(None)}
 

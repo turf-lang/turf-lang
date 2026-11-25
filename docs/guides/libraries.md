@@ -50,15 +50,14 @@ other module is internal. A dependent that tries to import one is refused,
 whatever the module marks `pub`:
 
 ```text
-── error at line 3, col 8 [E091 · module not importable from this package]
-
-  I cannot import the module `numbers`, because it is internal to package `interval`.
+● I cannot import the module `numbers`, because it is internal to package `interval`.
     /home/me/code/interval/src/numbers.tr
-
-  Hint: Import `interval` and use what its root module makes `pub`; if `interval` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
+  error [E091] module not importable from this package · main.tr:3:8
 
   3 │ import numbers;
-    │        ^~~~~~~ this module cannot be imported from here
+    │        ━━━━━━━ this module cannot be imported from here
+
+  Hint: Import `interval` and use what its root module makes `pub`; if `interval` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
 ```
 
 So you have two levels of privacy to work with. Inside a module, everything is
@@ -142,15 +141,14 @@ fn checksum(r: Interval): int {
 and a dependent calls `interval::checksum(r)`:
 
 ```text
-── error at line 9, col 29 [E088 · private symbol access]
-
-  I cannot use the function `checksum`, which is private to module `interval`.
-  Note: declared in module `interval` without `pub` (<module interval/interval>, line 87, col 4)
-
-  Hint: Mark `checksum` as `pub` in interval.tr with `pub fn checksum(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `interval` offers: parse.
+● I cannot use the function `checksum`, which is private to module `interval`.
+  error [E088] private symbol access · main.tr:9:29
 
   9 │     io::printline(interval::checksum(r));
-    │                             ^~~~~~~~ this is private to its module
+    │                             ━━━━━━━━ this is private to its module
+
+  Note: declared in module `interval` without `pub`  <module interval/interval>:87:4
+  Hint: Mark `checksum` as `pub` in interval.tr with `pub fn checksum(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `interval` offers: parse.
 ```
 
 The fix is on your side: either make it `pub` and own it as part of your API, or
@@ -173,17 +171,16 @@ pub fn warm(): Cache {
 ```
 
 ```text
-── error at line 91, col 8 [E089 · private type in public signature]
-
-  I cannot let the public function `warm` expose the private type `Cache`.
-
-  Hint: Make the type public with `pub struct Cache` in interval.tr, or keep the function internal by removing its `pub`. Other modules would otherwise receive a `Cache`, a type they cannot name.
+● I cannot let the public function `warm` expose the private type `Cache`.
+  error [E089] private type in public signature · main.tr:91:8
 
   87 │ struct Cache {
-     │ - declared in module `interval` without `pub`
+     │ ─ declared in module `interval` without `pub`
      ┊
   91 │ pub fn warm(): Cache {
-     │        ^~~~ this type is private, and the signature is `pub`
+     │        ━━━━ this type is private, and the signature is `pub`
+
+  Hint: Make the type public with `pub struct Cache` in interval.tr, or keep the function internal by removing its `pub`. Other modules would otherwise receive a `Cache`, a type they cannot name.
 ```
 
 **Declare the types of your API in the root module.** A `pub` type of an
@@ -201,15 +198,14 @@ pub fn stats(values: int[]): numbers::Stats {
 ```
 
 ```text
-── error at line 3, col 8 [E089 · private type in public signature]
-
-  I cannot let the public function `stats` of package `interval` expose `Stats`, a type of its internal module `numbers`.
-  Note: declared in module `numbers`, which only package `interval` can import (src/numbers.tr, line 3, col 5)
-
-  Hint: Move `pub struct Stats` into the root module, `interval.tr`, or keep the function internal by removing its `pub`. Other packages import only `interval`, its root module, so they would receive a `Stats`, a type they cannot name.
+● I cannot let the public function `stats` of package `interval` expose `Stats`, a type of its internal module `numbers`.
+  error [E089] private type in public signature · main.tr:3:8
 
   3 │ pub fn stats(values: int[]): numbers::Stats {
-    │        ^~~~~ this type is private, and the signature is `pub`
+    │        ━━━━━ this type is private, and the signature is `pub`
+
+  Note: declared in module `numbers`, which only package `interval` can import  src/numbers.tr:3:5
+  Hint: Move `pub struct Stats` into the root module, `interval.tr`, or keep the function internal by removing its `pub`. Other packages import only `interval`, its root module, so they would receive a `Stats`, a type they cannot name.
 ```
 
 Define `Stats` in `src/interval.tr` and the error goes away. An internal
@@ -846,14 +842,13 @@ Without the consent, the build fails in the library's file:
 $ turf build
 /home/me/code/counter/src/counter.tr (1 error)
 
-── error at line 17, col 5 [E130 · raw pointer outside unsafe]
-
-  I cannot use the raw pointer type `ptr` outside an `unsafe` block.
-
-  Hint: Wrap this in `unsafe { }`, or use the safe reference `&T` if it is never null.
+● I cannot use the raw pointer type `ptr` outside an `unsafe` block.
+  error [E130] raw pointer outside unsafe · /home/me/code/counter/src/counter.tr:17:5
 
   17 │ pub struct Counter {
-     │     ^~~~~~ this needs `unsafe`
+     │     ━━━━━━ this needs `unsafe`
+
+  Hint: Wrap this in `unsafe { }`, or use the safe reference `&T` if it is never null.
 ```
 
 The dependent adds the table, and the same build compiles:

@@ -681,7 +681,7 @@ endif()
 # The test runner (REL-002, `turfc --test`) belongs to the executable, not to
 # turfcore: it starts processes and is of no use to a tool linking the
 # front-end library.
-add_executable(turfc src/driver/main.cpp src/tooling/TestRunner.cpp
+add_executable(turfc src/driver/main.cpp src/driver/ColorOutput.cpp src/tooling/TestRunner.cpp
   src/tooling/TestExpectations.cpp src/codegen/BundledLink.cpp)
 
 if(TURF_EMBED_LLD)

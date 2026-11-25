@@ -254,17 +254,16 @@ looks like this:
 $ turf check
 src/main.tr (1 error)
 
-── error at line 12, col 51 [E088 · private symbol access]
-
-  I cannot use the function `follow`, which is private to module `route`.
-  Note: declared in module `route` without `pub` (src/route.tr, line 4, col 4)
-
-  Hint: Mark `follow` as `pub` in route.tr with `pub fn follow(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `route` offers: end_position, farthest.
+● I cannot use the function `follow`, which is private to module `route`.
+  error [E088] private symbol access · src/main.tr:12:51
 
   12 │     io::printline(report::line("farthest", route::follow(steps, 2)));
-     │                                                   ^~~~~~ this is private to its module
+     │                                                   ━━━━━━ this is private to its module
 
-  Worth reading in full -- run `turf --explain E088` before you patch this one.
+  Note: declared in module `route` without `pub`  src/route.tr:4:4
+  Hint: Mark `follow` as `pub` in route.tr with `pub fn follow(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `route` offers: end_position, farthest.
+
+  Read this one in full before you patch it: turf explain E088
 ```
 
 Read it from the top. The header gives the file, the position and the error
@@ -294,14 +293,13 @@ unused variable is reported like this, and the build goes ahead:
 $ turf check
 src/main.tr (1 warning)
 
-── warning at line 11, col 5 [E163 · unused variable]
-
-  Variable `unused` is declared but never used.
-
-  Hint: Remove `unused`, or use it. If it is unused on purpose, rename it `_unused`, or pass `--allow E163`.
+● Variable `unused` is declared but never used.
+  warning [E163] unused variable · src/main.tr:11:5
 
   11 │     mut unused: int = 0;
-     │     ^ this variable is never used
+     │     ━ this variable is never used
+
+  Hint: Remove `unused`, or use it. If it is unused on purpose, rename it `_unused`, or pass `--allow E163`.
 ```
 
 One mistake can cause others below it (a failed import makes every later use of
@@ -378,15 +376,14 @@ it.
 $ turf check
 src/main.tr (1 error)
 
-── error at line 3, col 8 [E091 · module not importable from this package]
-
-  I cannot import the module `vecmath`, because it is internal to package `geometry`.
+● I cannot import the module `vecmath`, because it is internal to package `geometry`.
     /home/me/code/geometry/src/vecmath.tr
-
-  Hint: Import `geometry` and use what its root module makes `pub`; if `geometry` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
+  error [E091] module not importable from this package · src/main.tr:3:8
 
   3 │ import vecmath;
-    │        ^~~~~~~ this module cannot be imported from here
+    │        ━━━━━━━ this module cannot be imported from here
+
+  Hint: Import `geometry` and use what its root module makes `pub`; if `geometry` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
 ```
 
 `turf.lock` lists the dependency:

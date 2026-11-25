@@ -512,7 +512,7 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
   const std::string EmittedOrNone = EmittedList.empty() ? "no error code at all" : EmittedList;
   const std::string FirstEmitted = Emitted.empty() ? "" : *Emitted.begin();
 
-  // NO-CODE: a `── error` header with no `[Exxx]` is a plain error, so the
+  // NO-CODE: an `error` line with no `[Exxx]` is a plain error, so the
   // beginner has no `--explain` page for it. (A warning has a code too, but is never judged here.)
   int Codeless = 0;
   // GENERIC-CODE entries are written by hand: a diagnostic has no banner
@@ -526,11 +526,13 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
   int ActualErrors = 0;
   bool SawCount = false;
   {
-    const std::string ErrHeader = "── error";
-    const std::regex HasCodeRe("\\[E[0-9]{3}");
+    // An error's second line: `  error [E042] unknown type · f.tr:3:12`, or
+    // `  error · f.tr:3:12` for one with no code.
+    const std::regex ErrHeaderRe("^  error( |$)");
+    const std::regex HasCodeRe("\\[E[0-9]{3}\\]");
     const std::regex CountRe("^[^ ]+ \\(([0-9]+) errors?\\)");
     for (const auto &L : PlainLines) {
-      if (L.compare(0, ErrHeader.size(), ErrHeader) == 0 && !std::regex_search(L, HasCodeRe))
+      if (std::regex_search(L, ErrHeaderRe) && !std::regex_search(L, HasCodeRe))
         ++Codeless;
       std::smatch M;
       if (std::regex_search(L, M, CountRe)) {

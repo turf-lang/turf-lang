@@ -118,6 +118,7 @@ run `turf help` for the list of commands
 | `--smart` | Asks a local language model to suggest a fix for an error the compiler has no fix of its own for. See [`--smart`](#--smart). |
 | `--smart-write-fix=<path>` | Writes your program to that file with every [`Fix:`](#fixes) the compiler showed applied; with `--smart`, when the compiler had no fix, the model's validated suggestion instead. Your source file is never changed. |
 | `--diagnostics=json` | Writes each diagnostic to stderr as one line of JSON instead of text, for tools. `--diagnostics=text` is the default. See [Diagnostics as JSON](#diagnostics-as-json). |
+| `--color=auto\|always\|never` | When diagnostics and other output are coloured. `auto` (the default) colours a stream that is a terminal, so a pipe, a file or a CI log gets plain text; `NO_COLOR` (any non-empty value) or `TERM=dumb` turns colour off, and `FORCE_COLOR` or `CLICOLOR_FORCE` (non-empty, not `0`) turns it on, for a tool that shows the output in a terminal of its own. `always` and `never` ignore the environment. `turf` passes its own terminal through, so `turf build` is coloured exactly when `turf` is. |
 | `--stdlib-warnings` | Shows warnings that point into the standard library, which are hidden by default. See [Warnings in the standard library](#warnings-in-the-standard-library). |
 | `--allow <code>` `--warn <code>` `--deny <code>` | Set the [level](#lint-levels) of one warning, such as `--deny E163`: `allow` does not report it, `warn` (every warning's default) reports it, `deny` reports it as an error and fails the build. Repeatable; a later flag for a code replaces an earlier one. |
 | `--lint-set <2.N>` | Starts every warning added after release 2.N at `allow`, so a newer compiler adds no warning to a build that pinned 2.N. See [Lint levels](#lint-levels). |
@@ -251,12 +252,12 @@ These need no manifest and work on any `.tr` file. Each runs the compiler in one
 $ turf check mod.tr
 mod.tr (1 error)
 
-── error [E119 · no main function]
+● I found no entry point. Define `fn main(): int` in your file.
+  error [E119] no main function
 
-  I found no entry point. Define `fn main(): int` in your file.
   Hint: To check a module that is only ever imported, add `--module`: `turf check --module <file.tr>`.
 
-  Run `turf --explain E119` for more details.
+  More: turf explain E119
 $ turf check --module mod.tr
 $ turf check hello.tr
 ```
@@ -276,7 +277,7 @@ turf fmt --check [<path>...]      change nothing; name each file that would
 
 A path is a `.tr` file or a directory (every `.tr` file under it, skipping hidden directories and `build/`); `--exclude <path>` skips a file or a directory. With no path, inside a project, `--write` and `--check` apply to the project's `src/` and `tests/`; one of the two is required then. Without `--write` or `--check`, exactly one file is accepted, because the output goes to stdout. A path that does not exist is an error. Every file is attempted, and the exit status is 1 if any failed.
 
-The formatter fixes **indentation** (each line's depth follows its brackets), trailing whitespace, runs of blank lines and the final newline, and nothing else. It does not re-space or reflow a line: `fn   main( ):int{return   0;}` stays exactly as written. Before it writes or reports a result it checks that no non-whitespace byte changed, that the lexer reads the same tokens from both texts, and that formatting the result again changes nothing; a file that fails a check is left alone and reported. A file with a lexical error (an unterminated string, a malformed number) cannot be formatted: if you named it that is a failure, and if it was only found under a directory it is listed as skipped and is not.
+The formatter fixes **indentation** (one level for each earlier line that left a bracket open, so the body of `apply(fn(x: int): int {` is one level in, and a line that starts with a closer lines up with the line that opened it), trailing whitespace, runs of blank lines and the final newline, and nothing else. It does not re-space or reflow a line: `fn   main( ):int{return   0;}` stays exactly as written. Before it writes or reports a result it checks that no non-whitespace byte changed, that the lexer reads the same tokens from both texts, and that formatting the result again changes nothing; a file that fails a check is left alone and reported. A file with a lexical error (an unterminated string, a malformed number) cannot be formatted: if you named it that is a failure, and if it was only found under a directory it is listed as skipped and is not.
 
 ```text
 $ turf fmt messy.tr
@@ -337,20 +338,26 @@ A module exists in this build, but this package may not import it
 
 ### `--smart`
 
-`--smart` asks a small language model, running locally, to suggest a fix for the first error of a compile that the compiler has no [`Fix:`](#fixes) of its own for. The compiler's own fix always comes first: when an error has one, it is printed and the model is never called. The compiler checks the model's suggestion in an isolated copy of your program, with every check a compile makes before it generates code (parsing, names, types, lints and the flow analyses: missing `return`, use before assignment, double free, ...), and shows it only if it removes the error without introducing another; otherwise you see the compiler's own diagnostic, unchanged. The model writes no explanation while it works out a fix: once a fix passes, one more short request explains it, from the error and the whole edit shown under `Suggested fix:`, so the explanation always describes that edit, even when the fix took more than one attempt. If that request gets no answer, the fix is shown without an explanation. A suggestion that passes is then scored on what the edit does (see [How a fix is scored](#how-a-fix-is-scored)): with nothing to flag it is shown with a `Checked:` line, and with a flag it is shown with a `Check before applying:` line that says what to look at. Nothing runs on a clean compile, warnings never start it, and no network is involved.
+`--smart` asks a small language model, running locally, to suggest a fix for the first error of a compile that the compiler has no [`Fix:`](#fixes) of its own for. The compiler's own fix always comes first: when an error has one, it is printed and the model is never called. The compiler checks the model's suggestion in an isolated copy of your program, with every check a compile makes before it generates code (parsing, names, types, lints and the flow analyses: missing `return`, use before assignment, double free, ...), and shows it only if it removes the error without introducing another; otherwise you see the compiler's own diagnostic, unchanged. The model writes no explanation while it works out a fix: once a fix passes, one more short request explains it, from the error and the whole edit the suggestion shows, so the explanation always describes that edit, even when the fix took more than one attempt. If that request gets no answer, the fix is shown without an explanation. A suggestion that passes is then scored on what the edit does (see [How a fix is scored](#how-a-fix-is-scored)): with nothing to flag it is shown with a `Checked:` line listing what passed, and with a flag it is shown with a `Check before applying:` line that says what to look at. Nothing runs on a clean compile, warnings never start it, and no network is involved.
 
 ```text
 $ turf prog.tr --smart -o prog
 prog.tr (1 error)
 
-── error at line 1, col 1 [E009 · missing return]
+● I found a path through `main` that ends without returning a result.
+  error [E009] missing return · prog.tr:1:4
 
-  [Model Suggestion]  Return 42 from main.
-  Explanation: main says it returns an int but never does, so the fix returns 42 at its end.
-  Suggested fix:
-    + 2 |     return 42;
-  Checked: it compiles, adds no warning, is a small edit, removes no call, `return` or assignment, changes no declaration, and adds no `unsafe`, `extern`, system import, raw pointer or `mem::` call.
-  ...
+  1 │ fn main(): int {
+    │    ━━━━ a path through this function ends without a `return`
+
+  Hint: Add a `return` statement to every path in `main`, including each `if` and `else` branch.
+
+  ✦ The model suggests: Return 42 from main.
+  main says it returns an int but never does, so the fix returns 42 at its end.
+  + 2 |     return 42;
+  Checked: ✓ compiles  ✓ no new warning  ✓ small edit  ✓ keeps every call, return and assignment  ✓ no declaration changed  ✓ nothing unsafe
+
+  More: turf explain E009
 ```
 
 It needs two things.
@@ -376,7 +383,7 @@ A model that is not on the list of qualified models (`docs/slm/qualified_models.
 
 `--smart=thorough` also asks the model for two more answers once one passes, sampled rather than taking the most likely answer each time (seeded, so a run repeats). Each is checked the same way. When the ones that pass all make the same program, nothing changes; when two different programs pass, the suggestion is shown as plausible with `2 different fixes pass these checks`, since the model could not settle on one. It takes about three times as long, and the extra answers are never cached.
 
-The model's suggestion is labelled `[Model Suggestion]`. `--smart-write-fix=<path>` writes the suggestion's program to that file when the compiler had no fix of its own; the compiler's own fixes are written with or without `--smart` (see [Fixes](#fixes)). A model has to load and run on the CPU, so a suggestion can take from several seconds to a minute or more per error. A suggestion the model cannot get validated after three attempts is dropped, and you see the compiler's diagnostic. The prompt design and sandbox are internals, described under [`docs/architecture/`](../architecture/).
+The model's suggestion is its own block, marked `✦ The model suggests`, below the compiler's diagnostic, which it never replaces; `--diagnostics=json` reports the compiler's diagnostic only. `--smart-write-fix=<path>` writes the suggestion's program to that file when the compiler had no fix of its own; the compiler's own fixes are written with or without `--smart` (see [Fixes](#fixes)). A model has to load and run on the CPU, so a suggestion can take from several seconds to a minute or more per error. A suggestion the model cannot get validated after three attempts is dropped, and you see the compiler's diagnostic. The prompt design and sandbox are internals, described under [`docs/architecture/`](../architecture/).
 
 ### Exit status
 
@@ -397,7 +404,7 @@ The model's suggestion is labelled `[Model Suggestion]`. `--smart-write-fix=<pat
 ```text
 $ turf version
 turf 1.2.0  (needs turfc interface 1.1+)
-turfc 2.3.0  (interface 1.15, /opt/turf/bin/turfc)
+turfc 2.4.0  (interface 1.16, /opt/turf/bin/turfc)
   llvm 22.1.8
   runtime turf_rt_abi_2_0
   root /opt/turf
@@ -422,14 +429,14 @@ A differing *release* version is never an error on its own. In a project, a mani
 
 ```text
 $ turfc --version --json
-{"features":["package-graph","exit-status-2","test","format-check","format-skip-unlexable","emit-obj","test-only","lint-levels","diagnostics-json","version-json","test-functions","unsafe-report","test-tags","registry-json","smart-thorough","smart"],"interface":{"major":1,"minor":15},"llvm":"22.1.8","manifest":1,"root":"/opt/turf","runtime":"turf_rt_abi_2_0","schemas":{"diagnostics":"1.2","package_graph":1},"turfc":"2.3.0"}
+{"features":["package-graph","exit-status-2","test","format-check","format-skip-unlexable","emit-obj","test-only","lint-levels","diagnostics-json","version-json","test-functions","unsafe-report","test-tags","registry-json","smart-thorough","color","smart"],"interface":{"major":1,"minor":16},"llvm":"22.1.8","manifest":1,"root":"/opt/turf","runtime":"turf_rt_abi_2_0","schemas":{"diagnostics":"1.2","package_graph":1},"turfc":"2.4.0"}
 ```
 
 | Key | Value |
 |---|---|
 | `interface` | `{"major", "minor"}`, as line 2 of `turfc --version`. |
 | `schemas` | `diagnostics`: the [diagnostics JSON](#diagnostics-as-json) schema version; `package_graph`: the package-graph `"format"` `--package-graph` reads. |
-| `features` | One name per addition to the interface, in order: `package-graph` (1.1), `exit-status-2` (1.2), `test` (1.3), `format-check` (1.4), `format-skip-unlexable` (1.5), `emit-obj` (1.6), `test-only` (1.7), `lint-levels` (1.8), `diagnostics-json` (1.9), `version-json` (1.10), `test-functions` (1.11), `unsafe-report` (1.12), `test-tags` (1.13), `registry-json` (1.14), `smart-thorough` (1.15). Then what this build has: `smart`, `embedded-lld`, `bundled-runtime`. |
+| `features` | One name per addition to the interface, in order: `package-graph` (1.1), `exit-status-2` (1.2), `test` (1.3), `format-check` (1.4), `format-skip-unlexable` (1.5), `emit-obj` (1.6), `test-only` (1.7), `lint-levels` (1.8), `diagnostics-json` (1.9), `version-json` (1.10), `test-functions` (1.11), `unsafe-report` (1.12), `test-tags` (1.13), `registry-json` (1.14), `smart-thorough` (1.15), `color` (1.16). Then what this build has: `smart`, `embedded-lld`, `bundled-runtime`. |
 | `turfc`, `llvm`, `runtime`, `root` | As the text lines. |
 
 ### Finding the compiler
@@ -464,6 +471,7 @@ $ turfc help
 Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thorough]]
          [--smart-write-fix=<path>] [--link <libname>]
          [--allow-unsafe-modules] [--stdlib-warnings] [--diagnostics=json|text]
+         [--color=auto|always|never]
          [--allow <code>] [--warn <code>] [--deny <code>] [--lint-set <2.N>]
          [-O0|-O1|-O2|-O3|-Os] [-g] [--target=<triple>] [-mcpu=<cpu>]
          [--check [--module]] [--package-graph <file>] [--test-build <manifest>]
@@ -498,7 +506,7 @@ linker system-cc
 smart built-in
 ```
 
-The interface covers what `turf` relies on: the flags it passes, the two-line start of `--version`, the exit statuses, and every other argument being accepted exactly as a direct invocation accepts it. A new flag or input raises the **minor**; removing a flag or changing its meaning raises the **major**. A tool that needs `--package-graph` requires interface 1.1 or later, `turfc --test` 1.3, `--emit-obj` 1.6, `turfc --test --only` 1.7, the lint-level flags 1.8, `@test` functions in `turfc --test` 1.11, `--unsafe-report` 1.12, the `@test` options with `turfc --test --tag`/`--skip-tag` 1.13, `--registry-json` 1.14, and `--smart=thorough` 1.15.
+The interface covers what `turf` relies on: the flags it passes, the two-line start of `--version`, the exit statuses, and every other argument being accepted exactly as a direct invocation accepts it. A new flag or input raises the **minor**; removing a flag or changing its meaning raises the **major**. A tool that needs `--package-graph` requires interface 1.1 or later, `turfc --test` 1.3, `--emit-obj` 1.6, `turfc --test --only` 1.7, the lint-level flags 1.8, `@test` functions in `turfc --test` 1.11, `--unsafe-report` 1.12, the `@test` options with `turfc --test --tag`/`--skip-tag` 1.13, `--registry-json` 1.14, `--smart=thorough` 1.15, and `--color` 1.16.
 
 **Modes a tool uses:**
 
@@ -549,35 +557,37 @@ The interface covers what `turf` relies on: the flags it passes, the two-line st
 $ turf check oob.tr
 oob.tr (1 error)
 
-── error at line 4, col 18 [E001 · array bounds]
+● I cannot use `primes[5]`, because `primes` has only 3 elements.
+  error [E001] array bounds · oob.tr:4:18
 
-  I cannot use `primes[5]`, because `primes` has only 3 elements.
+  4 │     return primes[i];
+    │                  ━ this index is outside the array
 
   Hint: Use an index from 0 to 2, or `-1` to `-3` to count from the end.
 
-  4 │     return primes[i];
-    │                  ^ this index is outside the array
-
-  Run `turf --explain E001` for more details.
+  More: turf explain E001
 ```
 
 Top to bottom:
 
 1. **File header.** The path of the file the diagnostics below belong to, then a count: `src/main.tr (2 errors, 1 warning)`. Diagnostics are batched **per file**: the file you compiled comes first, then each imported module, and within a file they are sorted by line and column. The path is relative to the directory you ran the command from; a standard-library file is shown from `lib/std/` on.
-2. **Diagnostic header.** `── error at line 4, col 18 [E001 · array bounds]`: the position, the **code** (`E001`) and the code's **name** (`array bounds`), a short lowercase noun phrase. The code is what you give to `turf explain`. A diagnostic with no source position (a missing `main`) omits "at line, col". Many warnings carry no code.
-3. **The message**, in plain words.
-4. Zero or more `Note:` lines, one per related location the snippet does not show (`Note: candidate: f(string s) -> int (other.tr, line 2, col 4)`): one in another file, on a later line, or beyond the first three.
-5. An optional **hint**: one line saying how to fix it.
-6. A **source snippet** with **labelled spans**. The **primary span** is underlined `^~~~` under the code that is wrong, with a label saying what it is: `this is an `int``. Where only a position is known, it is a bare `^`. The **secondary spans** are the related locations in the same file, on the same line or an earlier one, underlined `---` with their own label: where an expectation came from (`` `s` is a `string` because of this ``), or a first declaration. Every line that carries a span is shown, in order; `┆` marks lines left out between them. When spans share a line, the rightmost label is written beside its underline and the others hang below it, joined to their span by `│`; spans that overlap are underlined on separate rows.
+2. **The message**, first: one line in plain words, marked `●` in the colour of its severity. A message that lists things (the variants a `compare` misses) goes on below it.
+3. **The code line**: `error [E001] array bounds · oob.tr:4:18`. The severity, the **code** (`E001`), the code's **name** (`array bounds`), a short lowercase noun phrase, and the place as `file:line:col`, which editors and most terminals turn into a link. The code is what you give to `turf explain`, and `[E0NN]` is the text a script can look for. A diagnostic about a whole file (a missing `main`) has no place. Many warnings carry no code.
+4. A **source snippet** with **labelled spans**. The **primary span** is underlined `━━━` under the code that is wrong, with a label saying what it is: `this is an `int``. The **secondary spans** are the related locations in the same file, on the same line or an earlier one, underlined `───` with their own label: where an expectation came from (`` `s` is a `string` because of this ``), or a first declaration. Every line that carries a span is shown, in order; `┊` marks lines left out between them. When spans share a line, the rightmost label is written beside its underline and the others hang below it, joined to their span by `│`; spans that overlap are underlined on separate rows.
 
    ```text
      2 │     immut s: string = 5;
-       │              ------   ^ this is an `int`
+       │              ──────   ━ this is an `int`
        │              │
        │              `s` is a `string` because of this
    ```
+5. Zero or more `Note:` lines, one per related location the snippet does not show, each with its `file:line:col` (`Note: candidate: f(s: string): int  other.tr:2:4`): one in another file, on a later line, or beyond the first three.
+6. An optional **hint**: one line saying how to fix it.
 7. An optional **`Fix:`**, the corrected line (see [Fixes](#fixes)).
-8. A **footer**, when the diagnostic has a code: ``Run `turf --explain E0NN` for more details.`` For the codes that most need reading in full, it is the stronger `Worth reading in full -- run `turf --explain E0NN` before you patch this one.`
+8. With `--smart`, the model's suggestion, below everything the compiler said (see [`--smart`](#smart)).
+9. A last line, when the diagnostic has a code: `More: turf explain E0NN`. For the codes that most need reading in full, it is `Read this one in full before you patch it: turf explain E0NN`.
+
+In a terminal the parts have their own colours: the severity (red for an error, amber for a warning), names from your code in a warm colour of their own, green for a hint and a fix, blue for a note, violet for the model's suggestion, and grey for the gutter and the code line. A terminal that reports 256 colours (`COLORTERM`, a `TERM` ending in `-256color`) gets the full palette, any other the 16-colour one. Output that is not a terminal has no colour at all (see `--color`).
 
 The same mistake never produces a wall of follow-on errors. Once a line has a diagnostic, every later diagnostic on that same line is dropped, so one typo does not report itself three times.
 
@@ -589,20 +599,18 @@ When the compiler knows the exact edit that removes an error, it prints it under
 $ turf check greet.tr
 greet.tr (1 error)
 
-── error at line 6, col 27 [E040 · unknown name]
-
-  I cannot find anything named `nmae`.
-
-  Hint: Use a name from this file: `name`
+● I cannot find anything named `nmae`.
+  error [E040] unknown name · greet.tr:6:27
 
   6 │     printline("Hello, " + nmae + "!");
-    │                           ^~~~ nothing of this name is in scope
+    │                           ━━━━ nothing of this name is in scope
 
+  Hint: Use a name from this file: `name`
   Fix: replace 'nmae' with 'name'
   6 │     printline("Hello, " + name + "!");
-    │                           ~~~~
+    │                           ━━━━
 
-  Run `turf --explain E040` for more details.
+  More: turf explain E040
 ```
 
 The line after `Fix:` says the edit in words: `replace 'a' with 'b'`, `remove 'pub'`, `insert ';' at the end of line 12`, `insert '<T>' after 'fn'`, or, for a few errors, a phrase of its own (`move 'pub' to just before 'fn'`). The `~~~~` marks the text the edit wrote.
@@ -709,12 +717,10 @@ The level is chosen by whoever builds the program, in three places that mean the
 $ turf check w.tr --deny E163
 w.tr (1 error, 2 warnings)
 
-── error at line 2, col 5 [E163 · unused variable]
-
-  Variable `unused` is declared but never used.
+● Variable `unused` is declared but never used.
+  error [E163] unused variable · w.tr:2:5
 
   Hint: Remove `unused`, or use it. If it is unused on purpose, rename it `_unused`, or pass `--allow E163`.
-
   E163 is a warning by default; its lint level here is deny.
   ...
 ```
@@ -733,9 +739,8 @@ A warning whose position is inside the installed standard library is recorded bu
 $ turf check server.tr --stdlib-warnings
 lib/std/http/http.tr (1 warning)
 
-── warning at line 353, col 5 [E159 · loop with no exit path]
-
-  Function `http::Server.listen` contains a loop with no exit path, so it will run forever.
+● Function `http::Server.listen` contains a loop with no exit path, so it will run forever.
+  warning [E159] loop with no exit path · lib/std/http/http.tr:353:5
 
   Hint: Add a `break`, a `return` or a condition that can become false, so the loop can exit.
   ...
@@ -751,20 +756,18 @@ When you use a name the compiler does not know (a variable, a type, a field, a m
 $ turf check typo.tr
 typo.tr (1 error)
 
-── error at line 3, col 12 [E040 · unknown name]
-
-  I cannot find anything named `contaner`.
-
-  Hint: Use a name from this file: `container`
+● I cannot find anything named `contaner`.
+  error [E040] unknown name · typo.tr:3:12
 
   3 │     return contaner;
-    │            ^~~~~~~~ nothing of this name is in scope
+    │            ━━━━━━━━ nothing of this name is in scope
 
+  Hint: Use a name from this file: `container`
   Fix: replace 'contaner' with 'container'
   3 │     return container;
-    │            ~~~~~~~~~
+    │            ━━━━━━━━━
 
-  Run `turf --explain E040` for more details.
+  More: turf explain E040
 ```
 
 When there is exactly one match the compiler also prints it as a checked [`Fix:`](#fixes). A match is a small edit distance away, and swapping two adjacent letters counts as one edit. The allowed distance grows with the length of the name: 1 for four characters or fewer, 2 for up to seven, about a third of the length beyond that. When nothing is close, the hint explains how to declare the thing instead.
@@ -1014,14 +1017,13 @@ fn main(): int {
 ```
 
 ```text
-── error at line 2, col 5 [E012 · statement after terminator]
-
-  This code comes after a return/break/continue, so I can never reach it.
-
-  Hint: Delete this code or move it before the `return/break/continue` statement.
+● This code comes after a return/break/continue, so I can never reach it.
+  error [E012] statement after terminator · main.tr:2:5
 
   2 │     return 0;
-    │     ^~~~~~ nothing after the statement before this runs
+    │     ━━━━━━ nothing after the statement before this runs
+
+  Hint: Delete this code or move it before the `return/break/continue` statement.
 ```
 
 ### Unreachable code (E074)
@@ -1042,16 +1044,15 @@ fn main(): int {
 ```
 
 ```text
-── warning at line 5, col 5 [E074 · unreachable block]
+● I can never reach the code in `while.end` inside `pick`.
+  warning [E074] unreachable block · main.tr:5:5
 
-  I can never reach the code in `while.end` inside `pick`.
+  5 │     return 2;
+    │     ━━━━━━ this block never runs
 
   Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
 
-  5 │     return 2;
-    │     ^~~~~~ this block never runs
-
-  Run `turf --explain E074` for more details.
+  More: turf explain E074
 ```
 
 E075 is the same finding for an `if` or similar branch point inside already-dead code, and E094 is a `compare` arm that can never run because an earlier arm without a guard matches everything.
@@ -1074,14 +1075,13 @@ fn main(): int {
 ```
 
 ```text
-── error at line 1, col 1 [E009 · missing return]
-
-  I found a path through `pick` that ends without returning a result.
-
-  Hint: Add a `return` statement to every path in `pick`, including each `if` and `else` branch.
+● I found a path through `pick` that ends without returning a result.
+  error [E009] missing return · main.tr:1:1
 
   1 │ fn pick(flag: bool): int {
-    │ ^~ a path through this function ends without a `return`
+    │ ━━ a path through this function ends without a `return`
+
+  Hint: Add a `return` statement to every path in `pick`, including each `if` and `else` branch.
 ```
 
 A function returning `void` is never checked for this.
@@ -1102,17 +1102,16 @@ fn main(): int {
 ```
 
 ```text
-── error at line 6, col 12 [E008 · variable read before it has a value]
-
-  I cannot use `y` (type `int`) before it has a value.
-
-  Hint: Assign to `y` on every path before it is used.
+● I cannot use `y` (type `int`) before it has a value.
+  error [E008] variable read before it has a value · main.tr:6:12
 
   2 │     mut y: int;
-    │     - declared here
+    │     ─ declared here
     ┊
   6 │     return y;
-    │            ^ read here before it has a value
+    │            ━ read here before it has a value
+
+  Hint: Assign to `y` on every path before it is used.
 ```
 
 The same analysis requires a struct's `new` method to assign every field on every path (E049), described in [Structs & Enums](structs_and_enums.md#constructing-a-struct).
@@ -1131,36 +1130,33 @@ fn main(): int {
 ```
 
 ```text
-── warning at line 2, col 5 [E161 · initial value never read]
+● The initial value of `x` is never read, because every path assigns `x` again before reading it.
+  warning [E161] initial value never read · main.tr:2:5
 
-  The initial value of `x` is never read, because every path assigns `x` again before reading it.
+  2 │     mut x: int = 5;
+    │     ━━━ this initial value is never read
 
   Hint: Declare it without a value, `mut x: int;` (every read still has to come after an assignment), or read the initial value before the next assignment.
 
-  2 │     mut x: int = 5;
-    │     ^~~ this initial value is never read
-
-── warning at line 4, col 5 [E163 · unused variable]
-
-  Variable `unused` is declared but never used.
-
-  Hint: Remove `unused`, or use it. If it is unused on purpose, rename it `_unused`, or pass `--allow E163`.
+● Variable `unused` is declared but never used.
+  warning [E163] unused variable · main.tr:4:5
 
   4 │     mut unused: int = 1;
-    │     ^ this variable is never used
+    │     ━ this variable is never used
+
+  Hint: Remove `unused`, or use it. If it is unused on purpose, rename it `_unused`, or pass `--allow E163`.
 ```
 
 The first `x` (`5`) is a declaration's initializer that is overwritten before it is read; the second (`10`) is read by `x + 1`, so it is not reported. A store that is not a declaration's initializer gets the plain dead-store wording:
 
 ```text
-── warning at line 3, col 5 [E160 · dead store]
-
-  The value assigned to `x` is never read.
-
-  Hint: Remove the assignment, or read `x` before it is overwritten or the function returns. To silence this on purpose, pass `--allow E160`.
+● The value assigned to `x` is never read.
+  warning [E160] dead store · main.tr:3:5
 
   3 │     x = 1;
-    │       ^ this value is never read
+    │       ━ this value is never read
+
+  Hint: Remove the assignment, or read `x` before it is overwritten or the function returns. To silence this on purpose, pass `--allow E160`.
 ```
 
 Writing one element of an array, `x[0] = 1;`, keeps the rest of the array, so it does not make an earlier store to the array dead. An array that is written but never read gets one dead-store warning, at the write.
@@ -1201,16 +1197,15 @@ fn main(): int {
 ```
 
 ```text
-── error at line 1, col 1 [E010 · recursion with no base case]
+● I found infinite recursion in `foo`.
+  error [E010] recursion with no base case · main.tr:1:1
 
-  I found infinite recursion in `foo`.
+  1 │ fn foo(): int {
+    │ ━━ this recursion has no way to stop
 
   Hint: Add a base case, a path that returns without calling itself.
 
-  1 │ fn foo(): int {
-    │ ^~ this recursion has no way to stop
-
-  Worth reading in full -- run `turf --explain E010` before you patch this one.
+  Read this one in full before you patch it: turf explain E010
 ```
 
 A call to a different overload of the same name is not self-recursion.
@@ -1239,18 +1234,17 @@ fn main(): int {
 ```
 
 ```text
-── error at line 12, col 14 [E018 · use after free]
+● I cannot use the memory of `p` after it was freed.
+  error [E018] use after free · main.tr:12:14
 
-  I cannot use the memory of `p` after it was freed.
+  11 │         free(p);
+     │             ─ freed here
+  12 │         r = p[0];
+     │              ━ used here after it was freed
 
   Hint: Stop using `p` after it is released by `free()` or by a function declared `@ownership(releases: ...)`, or set the pointer to `null` after releasing it.
 
-  11 │         free(p);
-     │             - freed here
-  12 │         r = p[0];
-     │              ^ used here after it was freed
-
-  Worth reading in full -- run `turf --explain E018` before you patch this one.
+  Read this one in full before you patch it: turf explain E018
 ```
 
 When only some paths release the allocation, the same findings are warnings (`` `p` may already have been freed on some path reaching this use. ``). The analysis is not a full alias analysis: it follows plain variables and copies between them, and an allocation that escapes into a struct or another function is not tracked. Memory management is covered in [Memory & Safety](memory_and_safety.md).

@@ -36,7 +36,7 @@ strip() { sed 's/\x1b\[[0-9;]*m//g'; }
 
 FAILED=0
 fail() { echo "FAIL: $1"; FAILED=$((FAILED + 1)); }
-firsterrors() { strip | grep -E '^── error|^Error:|ambiguous|Ambiguous' | head -3 | sed 's/^/       /'; }
+firsterrors() { strip | grep -E '^● |^Error:|ambiguous|Ambiguous' | head -3 | sed 's/^/       /'; }
 
 # ── 1. lib/std, as libraries ────────────────────────────────────────────────
 STD_COUNT=0
@@ -63,7 +63,7 @@ for m in $PRELUDE; do
   PRELUDE_COUNT=$((PRELUDE_COUNT + 1))
   out=$(cd "$WORK/resolve" && "$TURF" --resolve "$f" 2>&1 | strip)
   # E119 (no entry point) is the one expected complaint of a library file.
-  errs=$(echo "$out" | grep -E '^── error|^Error:' | grep -v -e '\[E119[] ·]' -e 'I found no entry point')
+  errs=$(echo "$out" | grep -E '^  error( |$)|^Error:' | grep -v -e '\[E119\]' -e 'I found no entry point')
   if [ -n "$errs" ] || echo "$out" | grep -qi 'ambiguous'; then
     fail "prelude module $f does not resolve cleanly when compiled directly"
     echo "$out" | firsterrors

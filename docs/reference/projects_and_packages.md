@@ -510,29 +510,27 @@ The directory of the importing file, the current directory and `lib/usr` are
 `lib/usr`, is not found by `import helper;`:
 
 ```
-── error at line 1, col 1 [E027 · module not found]
-
-  I cannot find a module named `helper`.
-
-  Hint: Check the spelling, create `src/helper.tr`, or add the dependency with `turf add helper --path <dir>`. In a project, `import helper;` names a module of this package (a file `helper.tr` anywhere under `hello`'s `src/`), a package listed under [dependencies] in its `turf.toml`, or a standard-library module.
+● I cannot find a module named `helper`.
+  error [E027] module not found · main.tr:1:1
 
   1 │ import helper;
-    │ ^~~~~~ no module of this name
+    │ ━━━━━━ no module of this name
+
+  Hint: Check the spelling, create `src/helper.tr`, or add the dependency with `turf add helper --path <dir>`. In a project, `import helper;` names a module of this package (a file `helper.tr` anywhere under `hello`'s `src/`), a package listed under [dependencies] in its `turf.toml`, or a standard-library module.
 ```
 
 ### E090: two things answer to one name
 
 ```
-── error at line 1, col 8 [E090 · ambiguous module import]
-
-  I found 2 different files that answer to the module name `list`.
+● I found 2 different files that answer to the module name `list`.
     standard library            …/lib/std/collections/list.tr
     module of package 'shapes'  ./src/list.tr
-
-  Hint: Rename ./src/list.tr (for example to `my_list.tr`) and import it by the new name. A module may not share its name with a standard-library module.
+  error [E090] ambiguous module import · main.tr:1:8
 
   1 │ import list;
-    │        ^~~~ more than one module has this name
+    │        ━━━━ more than one module has this name
+
+  Hint: Rename ./src/list.tr (for example to `my_list.tr`) and import it by the new name. A module may not share its name with a standard-library module.
 ```
 
 The other collisions read the same way:
@@ -568,27 +566,25 @@ in the build but is not yours to import. This is a different error from "not
 found" because the fix is different:
 
 ```
-── error at line 2, col 8 [E091 · module not importable from this package]
-
-  I cannot import package `basepkg`, because it is not a dependency of `plotter`.
+● I cannot import package `basepkg`, because it is not a dependency of `plotter`.
     It is in this build because `geometry` depends on it.
-
-  Hint: Add `basepkg` to [dependencies] in `plotter`'s `turf.toml` to import it here. A package can import only its own modules, its direct dependencies and the standard library.
+  error [E091] module not importable from this package · main.tr:2:8
 
   2 │ import basepkg;
-    │        ^~~~~~~ this module cannot be imported from here
+    │        ━━━━━━━ this module cannot be imported from here
+
+  Hint: Add `basepkg` to [dependencies] in `plotter`'s `turf.toml` to import it here. A package can import only its own modules, its direct dependencies and the standard library.
 ```
 
 ```
-── error at line 2, col 8 [E091 · module not importable from this package]
-
-  I cannot import the module `vecmath`, because it is internal to package `geometry`.
+● I cannot import the module `vecmath`, because it is internal to package `geometry`.
     …/geometry/src/vecmath.tr
-
-  Hint: Import `geometry` and use what its root module makes `pub`; if `geometry` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
+  error [E091] module not importable from this package · main.tr:2:8
 
   2 │ import vecmath;
-    │        ^~~~~~~ this module cannot be imported from here
+    │        ━━━━━━━ this module cannot be imported from here
+
+  Hint: Import `geometry` and use what its root module makes `pub`; if `geometry` should offer this, expose it from its root module. Only a package's root module can be imported from outside it.
 ```
 
 ### Internal modules are private to their package
@@ -600,11 +596,10 @@ module, visibility is the ordinary rule (everything is private unless `pub`),
 which applies across packages too:
 
 ```
-── error at line 4, col 22 [E088 · private symbol access]
+● I cannot use the function `hidden`, which is private to module `geometry`.
+  error [E088] private symbol access · main.tr:4:22
 
-  I cannot use the function `hidden`, which is private to module `geometry`.
-  Note: declared in module `geometry` without `pub` (<module geometry/geometry>, line 44, col 4)
-
+  Note: declared in module `geometry` without `pub`  <module geometry/geometry>:44:4
   Hint: Mark `hidden` as `pub` in geometry.tr with `pub fn hidden(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `geometry` offers: distance_squared, manhattan, pick, size_of_type.
 ```
 
@@ -623,11 +618,10 @@ examines **all** of them. If more than one distinct file answers, it is the
 same E090:
 
 ```
-── error at line 1, col 8 [E090 · ambiguous module import]
-
-  I found 2 different files that answer to the module name `list`.
+● I found 2 different files that answer to the module name `list`.
     standard library  …/lib/std/collections/list.tr
     next to b.tr      ./list.tr
+  error [E090] ambiguous module import · main.tr:1:8
 
   Hint: Rename ./list.tr (for example to `my_list.tr`) and import it by the new name. A module may not share its name with a standard-library module.
 ```
@@ -641,9 +635,8 @@ above, the error says so:
 
 ```
 $ turf compile src/main.tr
-── error at line 1, col 1 [E027 · module not found]
-
-  I cannot find a module named `geometry`.
+● I cannot find a module named `geometry`.
+  error [E027] module not found · main.tr:1:1
 
   Hint: Check that the file `geometry.tr` exists in the standard library or your current directory. This file is inside a TurfLang project (…/sf/turf.toml). Its dependencies are only visible to `turf build`, which compiles the project with its package graph.
 ```
@@ -866,14 +859,13 @@ A module that begins `unsafe module;` may use raw pointers (`int*`) outside an
 $ turf build
 ../ffi/src/rawmod.tr (1 error)
 
-── error at line 3, col 5 [E130 · raw pointer outside unsafe]
-
-  I cannot use the raw pointer type `int*` outside an `unsafe` block.
-
-  Hint: Wrap this in `unsafe { }`, or use the safe reference `&int` if it is never null.
+● I cannot use the raw pointer type `int*` outside an `unsafe` block.
+  error [E130] raw pointer outside unsafe · ../ffi/src/rawmod.tr:3:5
 
   3 │     mut p: int* = null;
-    │     ^~~ this needs `unsafe`
+    │     ━━━ this needs `unsafe`
+
+  Hint: Wrap this in `unsafe { }`, or use the safe reference `&int` if it is never null.
 ```
 
 ```toml

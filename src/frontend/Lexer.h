@@ -307,6 +307,10 @@ public:
     // is an error in every respect that matters); this only lets printDiag()
     // say why a check that is normally advice failed the build.
     bool Denied = false;
+    // --smart: the model's suggestion, drawn as its own block below the
+    // compiler's message (printDiag()), which it never replaces. Empty when
+    // the model was not asked or had nothing that passed its checks.
+    std::string Assist;
   };
 
   // Record a diagnostic. Errors on a line that already has an error are
@@ -337,6 +341,10 @@ public:
   static void checkFix(Diag &D);
 
   // Discard everything (used between passes if needed).
+  // An error line is per file: line 4 of an import says nothing about
+  // line 4 of the file that imports it.
+  using ErrorLineSet = std::set<std::pair<std::string, int>>;
+
   static void reset();
 
   // Restore a saved list of diagnostics without triggering SLM evaluation.
@@ -349,6 +357,10 @@ public:
     ErrorLines.clear();
   }
   static size_t getDiagnosticCount() { return Diagnostics.size(); }
+  // Every error add() was asked to record, counted before the one-per-line
+  // rule drops any: "did this step raise an error" even when the error
+  // repeats one already recorded (a module parsed again in the main pass).
+  static size_t getErrorsRaised() { return ErrorsRaised; }
 
   // Off by default: add() caps at one primary error per source line (see
   // its own doc comment) -- deliberate CLI noise reduction, unchanged for
@@ -371,7 +383,7 @@ public:
   // verbatim copy puts hasErrors() back the way it was.
   struct State {
     std::vector<Diag> Diagnostics;
-    std::set<int> ErrorLines;
+    ErrorLineSet ErrorLines;
     bool CollectAllDiagnostics = false;
     bool SLMFiredThisPass = false;
   };
@@ -384,7 +396,7 @@ public:
   // printed. Unlike State, this copies no diagnostics.
   struct Mark {
     size_t Count = 0;
-    std::set<int> ErrorLines;
+    ErrorLineSet ErrorLines;
     bool SLMFiredThisPass = false;
   };
   static Mark mark();
@@ -392,7 +404,8 @@ public:
 
 private:
   static std::vector<Diag> Diagnostics;
-  static std::set<int> ErrorLines; // lines that already have an error
+  static ErrorLineSet ErrorLines; // (file, line) pairs that already have an error
+  static size_t ErrorsRaised;
   static bool CollectAllDiagnostics;
 };
 

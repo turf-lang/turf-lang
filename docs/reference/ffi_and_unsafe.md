@@ -479,8 +479,8 @@ honored only when someone has agreed to it:
 
   ```text
   $ turfc pair.tr
-  ── error at line 4, col 1 [E130 · raw pointer outside unsafe]
-    I cannot use the raw pointer type `Pair*` outside an `unsafe` block.
+  ● I cannot use the raw pointer type `Pair*` outside an `unsafe` block.
+    error [E130] raw pointer outside unsafe · pair.tr:4:1
   $ turfc pair.tr --allow-unsafe-modules
   ```
 

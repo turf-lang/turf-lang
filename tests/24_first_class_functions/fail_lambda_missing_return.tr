@@ -1,7 +1,7 @@
 // EXPECT-DIAG: E009
-// EXPECT-DIAG: I found a path through `lambda@7:15` that ends without returning a result.
-// A lambda is checked like any function; a diagnostic about it names it
-// `lambda@LINE:COLUMN`, where its `fn` is.
+// EXPECT-DIAG: I found a path through the lambda at line 7 that ends without returning a result.
+// A lambda is checked like any function; a diagnostic about it calls it "the
+// lambda at line LINE", the line its `fn` is on.
 
 fn main(): int {
     immut g = fn(x: int): int {

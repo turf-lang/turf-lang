@@ -1500,8 +1500,8 @@ values an environment. Account: `docs/planning/FUTURE.md` F-1.
   return. It cannot name itself; recursion uses a named function. It has no
   type parameters of its own (`fn<T>(...)` is E108); one written inside a
   generic function has that function's, so each instantiation of the function
-  uses its own instantiation of the lambda. A diagnostic about a lambda names
-  it `lambda@LINE:COLUMN`, where its `fn` is.
+  uses its own instantiation of the lambda. A diagnostic about a lambda calls
+  it "the lambda at line LINE", the line its `fn` is on.
 - **A named function is a value (F-FN-2).** A non-generic function's name,
   used as a value, has the type `fn(P...): R`. A generic one takes its type
   arguments from `name::<T>` or from the function type the place expects;
@@ -1611,7 +1611,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PANIC-1** | A panic flushes stdout, prints to stderr and aborts the process; no `defer`, unwinding, `atexit` handler or finalizer runs, and nothing (`recover`, `try`, a test harness, a thread `join`) catches it. A panic on any thread ends the process. | §6.30 above (owner decision 2026-10-25) |
 | **F-PANIC-2** | Observable behaviour is output, exit status and the effects of calls, in source order; the program's own memory after a panic has begun is not observable. | §6.30 above |
 | **F-PANIC-3** | A mandated check may run after the operation it guards if nothing observable happens in between, the unchecked result reaches only memory and other late-checked arithmetic, and the panic's kind and location are those of the first check in place. Late is allowed; skipped still needs a proof (F-OPT-2). | §6.30 above |
-| **F-FN-1** | `fn(params): R { body }` in an expression is a lambda: an unnamed function, no arrow form, no implicit return, no name of its own to recurse with. No type parameters of its own (`fn<T>(` is E108); inside a generic function it has that function's. Diagnostics name it `lambda@LINE:COLUMN`. | §6.31 above (#367, 2026-11-24) |
+| **F-FN-1** | `fn(params): R { body }` in an expression is a lambda: an unnamed function, no arrow form, no implicit return, no name of its own to recurse with. No type parameters of its own (`fn<T>(` is E108); inside a generic function it has that function's. Diagnostics call it "the lambda at line LINE". | §6.31 above (#367, 2026-11-24) |
 | **F-FN-2** | A non-generic function's name is a value of type `fn(P...): R`; a generic one's type arguments come from `name::<T>` or the expected function type, else E137; overloaded, `@caller_location` and `@test` functions are not values. | §6.31 above |
 | **F-FN-3** | B-7: a C-facing function type (`extern fn` parameter or return, a C-layout struct field) is one C function pointer and accepts only a value with no environment (named function, generic instantiation, capture-free lambda); a capturing value there is a compile-time error, never a conversion. | §6.31 above |
 

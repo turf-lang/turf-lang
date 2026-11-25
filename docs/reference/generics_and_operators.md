@@ -691,19 +691,18 @@ fn main(): int {
 ```text
 main.tr (1 error)
 
-── error at line 12, col 6 [E124 · values can't be compared]
-
-  In this instantiation: I cannot compare two `Big` structs with `==`: a struct has no built-in comparison.
+● In this instantiation: I cannot compare two `Big` structs with `==`: a struct has no built-in comparison.
   Note: `Set<Big>.add` needs `Set<Big>.contains` here (lib/std/collections/set.tr, ...)
   Note: `Set<Big>.contains` needs `Set<Big>.index_of` here (lib/std/collections/set.tr, ...)
   Note: `Set<Big>.index_of` needs `Set<Big>.bucket_find` here (lib/std/collections/set.tr, ...)
   Note: the error itself, inside `Set<Big>.bucket_find` (lib/std/collections/set.tr, ...)
   Note: in the generic declaration `set::Set.bucket_find` (lib/std/collections/set.tr, ...)
-
-  Hint: Compare the fields you care about, e.g. `a.x == b.x`, or declare `operator ==` for the type.
+  error [E124] values can't be compared · main.tr:12:6
 
   12 │     s.add(b);
-     │      ^ these values cannot be compared
+     │      ━ these values cannot be compared
+
+  Hint: Compare the fields you care about, e.g. `a.x == b.x`, or declare `operator ==` for the type.
 ```
 
 Read the notes from top to bottom: `add` needed `contains`, which needed

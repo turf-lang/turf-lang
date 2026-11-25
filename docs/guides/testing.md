@@ -489,10 +489,9 @@ first line, the same file fails:
 EXPECT-DIAG missed: no [E066] in the compiler output
 fail_typo.tr (1 error)
 
-── error at line 5, col 44 [E026 · module method not found]
-
-  I cannot find a function named `to_kelvn` in the module `temperature`.
+● I cannot find a function named `to_kelvn` in the module `temperature`.
   ...
+  error [E026] module method not found · fail_typo.tr:5:44
 ```
 
 Keep a `fail_` test to one mistake. The compiler may report only some of the
@@ -511,11 +510,11 @@ $ turf test
 --- tests/compile/mixed_up.tr (Compile Error, exit 1):
 mixed_up.tr (1 error)
 
-── error at line 4, col 5 [E066 · type mismatch]
-
-  I cannot store a `!double` in `k`, which is a `double`.
+● I cannot store a `!double` in `k`, which is a `double`.
   ...
-  Run `turf --explain E066` for more details.
+  error [E066] type mismatch · mixed_up.tr:4:5
+
+  More: turf explain E066
 ```
 
 The code is in the header, in square brackets. Check that it is the error you
@@ -662,10 +661,9 @@ shows the warning:
 EXPECT-NO-DIAG violated: the compiler output contains 'warning'
 ~/code/temperature/src/temperature.tr (1 warning)
 
-── warning at line 4, col 5 [E163 · unused variable]
-
-  Variable `spare` is declared but never used.
+● Variable `spare` is declared but never used.
   ...
+  warning [E163] unused variable · ~/code/temperature/src/temperature.tr:4:5
 ```
 
 Only the modules a test imports are part of its output, so a library with
@@ -819,9 +817,8 @@ Two things go wrong:
   --- tests/helpers.tr (Compile Error, exit 1):
   helpers.tr (1 error)
 
-  ── error [E119 · no main function]
-
-    I found no entry point. Define `fn main(): int` in your file.
+  ● I found no entry point. Define `fn main(): int` in your file.
+    error [E119] no main function
   ```
 
 A test can import the package's own modules under `src/`, its direct

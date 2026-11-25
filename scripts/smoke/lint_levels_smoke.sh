@@ -55,7 +55,7 @@ EOF
 # 1. default
 out=$(run w.tr); st=$?
 [ "$st" = 0 ] || fail "1: a program with only warnings must build (status $st). Got: $out"
-echo "$out" | grep -q "warning at line 2, col 5 \[E163" || fail "1: E163 should print as a warning with its code. Got: $out"
+echo "$out" | grep -q "warning \[E163\] .*w.tr:2:9" || fail "1: E163 should print as a warning with its code. Got: $out"
 echo "$out" | grep -q "\[E156" || fail "1: E156 should print. Got: $out"
 
 # 2. allow
@@ -69,7 +69,7 @@ echo "$out" | grep -q "w.tr (2 warnings)" || fail "2: the file header should cou
 rm -f out.bin
 out=$(run w.tr --deny E163); st=$?
 [ "$st" = 1 ] || fail "3: --deny E163 must fail the build with status 1 (got $st). Got: $out"
-echo "$out" | grep -q "error at line 2, col 5 \[E163" || fail "3: a denied warning must print as an error. Got: $out"
+echo "$out" | grep -q "error \[E163\] .*w.tr:2:9" || fail "3: a denied warning must print as an error. Got: $out"
 echo "$out" | grep -q "E163 is a warning by default; its lint level here is deny" || fail "3: a denied warning must say why. Got: $out"
 echo "$out" | grep -q "w.tr (1 error, 2 warnings)" || fail "3: the file header should count 1 error and 2 warnings. Got: $out"
 [ ! -e out.bin ] || fail "3: a failed build must write no executable"
@@ -92,7 +92,7 @@ EOF
 out=$(run empty_compare.tr); [ "$?" = 0 ] || fail "5: an empty compare is only a warning. Got: $out"
 echo "$out" | grep -q "\[E154" || fail "5: the empty-compare warning should carry E154. Got: $out"
 out=$(run empty_compare.tr --deny E154); [ "$?" = 1 ] || fail "5: --deny E154 should fail. Got: $out"
-n=$(echo "$out" | grep -c "error at line")
+n=$(echo "$out" | grep -c "^  error \[E154\]")
 [ "$n" = 1 ] || fail "5: a denied parse-time warning must be reported once, not $n times. Got: $out"
 echo "$out" | grep -q "(1 error)" || fail "5: the header should count one error. Got: $out"
 
