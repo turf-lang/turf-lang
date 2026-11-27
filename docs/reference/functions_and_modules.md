@@ -910,9 +910,9 @@ fn misspelt_outcome(): void {
 }
 ```
 
-The message names the rule: `` `x` is not an outcome of `@test` ``, `` `compile_error` is an outcome, and an outcome is the first argument ``, `` `E999` is not a code the compiler has ``, `` `E172` is a warning's code, not an error's `` (and the reverse),
-`` A test takes no parameters ``, `` A test returns `void` or `!void`, not `int` ``,
-`` I cannot use a method as a test, because `@test` marks a top-level function ``, `` I cannot use `main` as a test, because it is the program's entry point ``, `` `@test` has no option `retries:` ``, `` `@test` has `skip:` twice ``, `` `timeout:` takes a whole number of milliseconds greater than 0 ``, `` `256` is not an exit status ``, `` A function has one `@test` ``, `` A test with an `error` outcome returns `!void` ``, `` The error type `T` has no variant `V` `` and
+The message names the rule and the hint shows the form to write: `` I do not know the `@test` outcome `x` ``, `` I found the outcome `compile_error` after the first argument, and an outcome comes first ``, `` I do not know the code `E999` ``, `` I expected an error's code after `compile_error`, and `E172` is a warning's `` (and the reverse),
+`` I cannot call a test that takes parameters ``, `` I cannot run a test that returns `int` ``,
+`` I cannot use a method as a test, because `@test` marks a top-level function ``, `` I cannot use `main` as a test, because it is the program's entry point ``, `` I do not know the `@test` option `retries:` ``, `` I found `skip:` twice in this `@test` ``, `` I expected a whole number of milliseconds greater than 0 after `timeout:` ``, `` I cannot use `256` as an exit status ``, `` I found more than one `@test` on this function ``, `` I expected a test with an `error` outcome to return `!void` ``, `` The error type `T` has no variant `V` `` and
 `` I cannot use `T` in `@test`, because it is not an error type ``. A `@test` function nested inside another function is
 `E038`; a call to a test is `E173`.
 

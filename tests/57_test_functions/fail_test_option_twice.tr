@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `@test` has `skip:` twice. Write each option once.
+// EXPECT-DIAG: I found `skip:` twice in this `@test`.
 // TDP-2-026: each option at most once.
 @test(skip: "a", skip: "b")
 fn a(): void {

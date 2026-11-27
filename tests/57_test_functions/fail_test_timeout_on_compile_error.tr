@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `timeout:` needs a test that runs, and a compile_error test is only compiled.
+// EXPECT-DIAG: I cannot use `timeout:` in a `compile_error` test: it is only compiled, never run.
 // TDP-2-026: a compile_error test is never run, so it has no time to limit.
 @test(compile_error, E041, "", timeout: 100)
 fn a(): void {

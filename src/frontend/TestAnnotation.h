@@ -121,7 +121,8 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
   std::vector<std::string> Seen;
   auto Once = [&](const std::string &Name) -> std::string {
     if (std::find(Seen.begin(), Seen.end(), Name) != Seen.end())
-      return "`@test` has `" + Name + "` twice. Write each option once.";
+      return annotationProblem("I found `" + Name + "` twice in this `@test`.",
+                               "Write each option once.");
     Seen.push_back(Name);
     return "";
   };
@@ -145,48 +146,57 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     const std::string &K = A.Key;
     if (K != "fix" && K != "skip" && K != "timeout" && K != "levels" && K != "stdout" &&
         K != "tag")
-      return "`@test` has no option `" + K + ":`. Its options are " + OptionList + ".";
+      return annotationProblem("I do not know the `@test` option `" + K + ":`.",
+                               std::string("Use one of the options: ") + OptionList + ".");
     if (std::string Why = Once(K + ":"); !Why.empty())
       return Why;
     if (K == "skip") {
       if (!A.IsString || A.Value.empty())
-        return "`skip:` takes the reason the test is set aside, a string that is not "
-               "empty: `@test(skip: \"waits for #123\")`.";
+        return annotationProblem("I expected the reason the test is set aside after `skip:`, "
+                                 "as a string that is not empty.",
+                                 "Write it as `@test(skip: \"waits for #123\")`.");
       Out.Skip = true;
       Out.SkipReason = A.Value;
     } else if (K == "timeout") {
       const bool Digits = A.IsNumber && !A.Value.empty() && A.Value.size() <= 9 &&
                           A.Value.find_first_not_of("0123456789") == std::string::npos;
       if (!Digits || std::stoi(A.Value) <= 0)
-        return "`timeout:` takes a whole number of milliseconds greater than 0: "
-               "`@test(timeout: 2000)`.";
+        return annotationProblem("I expected a whole number of milliseconds greater than 0 "
+                                 "after `timeout:`.",
+                                 "Write it as `@test(timeout: 2000)`.");
       Out.TimeoutMs = std::stoi(A.Value);
     } else if (K == "levels") {
+      auto BadLevels = [] {
+        return annotationProblem("I expected `all`, or a list of levels from `O0`, `O1`, `O2`, "
+                                 "`O3` and `Os`, after `levels:`.",
+                                 "Write it as `@test(levels: [O0, O2])` or `@test(levels: all)`.");
+      };
       if (IsWordArg(A) && A.Value == "all") {
         Out.Levels = {"O0", "O1", "O2", "O3"};
       } else if (A.IsList && !A.Items.empty()) {
         for (const auto &I : A.Items) {
           annotationProblemAt() = I.Loc;
           if (!IsWordArg(I) || !isLevelWord(I.Value))
-            return "`levels:` takes `all` or a list of levels from `O0`, `O1`, `O2`, "
-                   "`O3` and `Os`: `@test(levels: [O0, O2])`.";
+            return BadLevels();
           if (std::find(Out.Levels.begin(), Out.Levels.end(), I.Value) == Out.Levels.end())
             Out.Levels.push_back(I.Value);
         }
       } else {
-        return "`levels:` takes `all` or a list of levels from `O0`, `O1`, `O2`, "
-               "`O3` and `Os`: `@test(levels: [O0, O2])`.";
+        return BadLevels();
       }
     } else if (K == "stdout") {
       if (!A.IsString)
-        return "`stdout:` takes the exact text the test prints, a string: "
-               "`@test(stdout: \"3\\n\")`.";
+        return annotationProblem("I expected the exact text the test prints after `stdout:`, "
+                                 "as a string.",
+                                 "Write it as `@test(stdout: \"3\\n\")`.");
       Out.HasStdout = true;
       Out.Stdout = A.Value;
     } else if (K == "tag") {
       auto Bad = [] {
-        return std::string("`tag:` takes a string or a list of strings, none of them "
-                           "empty: `@test(tag: \"net\")` or `@test(tag: [\"net\", \"slow\"])`.");
+        return annotationProblem("I expected a string, or a list of strings, none of them "
+                                 "empty, after `tag:`.",
+                                 "Write it as `@test(tag: \"net\")` or "
+                                 "`@test(tag: [\"net\", \"slow\"])`.");
       };
       if (A.IsString && !A.Value.empty()) {
         Out.Tags.push_back(A.Value);
@@ -208,35 +218,40 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     Outcome K;
     if (!Positional[I]->IsString && !Positional[I]->IsNumber &&
         outcomeOf(Positional[I]->Value, K))
-      return "`" + Positional[I]->Value +
-             "` is an outcome, and an outcome is the first argument: `@test(" +
-             Positional[I]->Value + ", ...)`.";
+      return annotationProblem("I found the outcome `" + Positional[I]->Value +
+                                   "` after the first argument, and an outcome comes first.",
+                               "Write it first: `@test(" + Positional[I]->Value + ", ...)`.");
   }
   annotationProblemAt() = {};
   if (Positional.empty()) {
     if (Ann.findKeyed("fix"))
-      return "`@test(fix: ...)` needs a compile_error outcome first: "
-             "`@test(compile_error, E041, \"text\", fix: \"text\")`.";
+      return annotationProblem("I found `fix:` in a `@test` with no outcome, and `fix:` "
+                               "belongs to a `compile_error` outcome.",
+                               "Write `@test(compile_error, E041, \"text\", fix: \"text\")`.");
     return "";
   }
 
   const AnnotationArg &First = *Positional[0];
   annotationProblemAt() = First.Loc;
   if (First.IsString || First.IsNumber || !outcomeOf(First.Value, Out.Kind))
-    return "`" + First.Value + "` is not an outcome of `@test`. The outcomes are " +
-           OutcomeList + ", e.g. `@test(panic, \"Division by zero\")`.";
+    return annotationProblem("I do not know the `@test` outcome `" + First.Value + "`.",
+                             std::string("Use one of the outcomes: ") + OutcomeList +
+                                 ", e.g. `@test(panic, \"Division by zero\")`.");
   const std::string Word = outcomeWord(Out.Kind);
   std::vector<const AnnotationArg *> Rest(Positional.begin() + 1, Positional.end());
   const AnnotationArg *Fix = Ann.findKeyed("fix");
   annotationProblemAt() = Fix ? Fix->Loc : SourceLocation{};
   if (Fix && Out.Kind != Outcome::CompileError)
-    return "`fix:` belongs to a compile_error outcome: "
-           "`@test(compile_error, E041, \"text\", fix: \"text\")`.";
+    return annotationProblem("I found `fix:` on a `" + Word +
+                                 "` outcome, and `fix:` belongs to a `compile_error` outcome.",
+                             "Remove `fix:`, or write "
+                             "`@test(compile_error, E041, \"text\", fix: \"text\")`.");
   // A compile_error test never runs, so it has no time to limit and no output.
   if (Out.Kind == Outcome::CompileError && (Out.TimeoutMs > 0 || Out.HasStdout))
-    return std::string("`") + (Out.TimeoutMs > 0 ? "timeout:" : "stdout:") +
-           "` needs a test that runs, and a compile_error test is only compiled. "
-           "Remove it, or give the test an outcome that runs.";
+    return annotationProblem(std::string("I cannot use `") +
+                                 (Out.TimeoutMs > 0 ? "timeout:" : "stdout:") +
+                                 "` in a `compile_error` test: it is only compiled, never run.",
+                             "Remove it, or give the test an outcome that runs.");
 
   // `E041`, which the registry must know, as an error (@p WantWarning false)
   // or a warning.
@@ -247,18 +262,22 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     for (size_t I = 1; Shaped && I < C.size(); ++I)
       Shaped = std::isdigit(static_cast<unsigned char>(C[I])) != 0;
     if (!Shaped)
-      return "`" + C + "` is not a diagnostic code: write one such as `E041`.";
+      return annotationProblem("I expected a diagnostic code here, not `" + C + "`.",
+                               "Write a code such as `E041`.");
     const ErrorCodeEntry *Row = ErrorCodes::lookupByCode(C);
     if (!Row)
-      return "`" + C + "` is not a code the compiler has: `turf --explain " + C +
-             "` lists none.";
+      return annotationProblem("I do not know the code `" + C + "`.",
+                               "Write the code the diagnostic you expect prints, such as "
+                               "`E041`; `turf explain E041` shows that code's page.");
     const bool IsWarning = ErrorCodes::isWarningCode(*Row);
     if (WantWarning && !IsWarning)
-      return "`" + C + "` is an error's code, not a warning's: write `@test(compile_error, " + C +
-             ", \"...\")`.";
+      return annotationProblem("I expected a warning's code after `warning`, and `" + C +
+                                   "` is an error's.",
+                               "Write `@test(compile_error, " + C + ", \"...\")`.");
     if (!WantWarning && IsWarning)
-      return "`" + C + "` is a warning's code, not an error's: write `@test(warning, " + C +
-             ", \"...\")`.";
+      return annotationProblem("I expected an error's code after `compile_error`, and `" + C +
+                                   "` is a warning's.",
+                               "Write `@test(warning, " + C + ", \"...\")`.");
     Out.Code = C;
     annotationProblemAt() = {};
     return "";
@@ -272,15 +291,16 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
   case Outcome::Warning: {
     const std::string Shape = "`@test(" + Word + ", E041, \"text\")`";
     if (Rest.size() != 2 || !Rest[1]->IsString)
-      return "`" + Word + "` takes a code and a message: " + Shape +
-             " (\"\" matches any message).";
+      return annotationProblem("I expected a code and a message after `" + Word + "`.",
+                               "Write it as " + Shape + "; `\"\"` matches any message.");
     if (std::string Why = ReadCode(*Rest[0], Out.Kind == Outcome::Warning); !Why.empty())
       return Why;
     Out.Text = Rest[1]->Value;
     if (Fix) {
       annotationProblemAt() = Fix->Loc;
       if (!Fix->IsString)
-        return "`fix:` takes a string: the text of the `Fix:` line, e.g. `fix: \"add ';'\"`.";
+        return annotationProblem("I expected a string after `fix:`: the text of the `Fix:` line.",
+                                 "Write it as `fix: \"add ';'\"`.");
       Out.HasFix = true;
       Out.Fix = Fix->Value;
     }
@@ -288,21 +308,26 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
   }
   case Outcome::NoWarnings:
     if (!Rest.empty())
-      return "`no_warnings` takes nothing more: `@test(no_warnings)`.";
+      return annotationProblem("I expected nothing after `no_warnings`.",
+                               "Write it as `@test(no_warnings)`.");
     break;
   case Outcome::Panic:
     if (Rest.size() != 1 || !Rest[0]->IsString)
-      return "`panic` takes the panic's message: `@test(panic, \"Division by zero\")` "
-             "(\"\" matches any message).";
+      return annotationProblem("I expected the panic's message after `panic`.",
+                               "Write it as `@test(panic, \"Division by zero\")`; `\"\"` "
+                               "matches any message.");
     Out.Text = Rest[0]->Value;
     break;
   case Outcome::Exit: {
     if (Rest.size() != 1 || !Rest[0]->IsNumber)
-      return "`exit` takes the exit status: `@test(exit, 3)`.";
+      return annotationProblem("I expected the exit status after `exit`.",
+                               "Write it as `@test(exit, 3)`.");
     const std::string &N = Rest[0]->Value;
     if (N.size() > 3 || N.find_first_not_of("0123456789") != std::string::npos ||
         std::stoi(N) > 255)
-      return "`" + N + "` is not an exit status: a status is a whole number from 0 to 255.";
+      return annotationProblem("I cannot use `" + N + "` as an exit status: a status is a whole "
+                                   "number from 0 to 255.",
+                               "Write a status from 0 to 255, e.g. `@test(exit, 3)`.");
     Out.Status = std::stoi(N);
     break;
   }
@@ -310,7 +335,8 @@ inline std::string parse(const Annotation &Ann, Spec &Out) {
     // `ParseError::Empty`, or `fs::FsError::RemoveFileFailed` for a module's.
     const size_t Sep = Rest.size() == 1 ? Rest[0]->Value.rfind("::") : std::string::npos;
     if (Rest.size() != 1 || Rest[0]->IsString || Rest[0]->IsNumber || Sep == std::string::npos)
-      return "`error` takes the error the test returns: `@test(error, ParseError::Empty)`.";
+      return annotationProblem("I expected the error the test returns after `error`.",
+                               "Write it as `@test(error, ParseError::Empty)`.");
     Out.ErrorType = Rest[0]->Value.substr(0, Sep);
     Out.ErrorVariant = Rest[0]->Value.substr(Sep + 2);
     break;
@@ -340,27 +366,35 @@ inline std::string validate(const Annotation &Ann,
                             const TurfTypePtr &ReturnType, bool IsExtern,
                             const std::vector<Annotation> &All) {
   if (IsExtern)
-    return "`@test` marks a function written in Turf, not an `extern fn`.";
+    return annotationProblem("I cannot run an `extern fn` as a test: `@test` marks a function "
+                             "written in Turf.",
+                             "Put `@test` on a Turf function that calls it.");
   size_t Count = 0;
   for (const auto &A : All)
     Count += A.Name == Name;
   if (Count > 1)
-    return "A function has one `@test`; write its outcome in that one.";
+    return annotationProblem("I found more than one `@test` on this function.",
+                             "Keep one `@test` and write the outcome in it.");
   Spec S;
   if (std::string Why = parse(Ann, S); !Why.empty())
     return Why;
   annotationProblemAt() = {};
   if (!Params.empty())
-    return "A test takes no parameters: `turf test` calls it with none.";
+    return annotationProblem("I cannot call a test that takes parameters: `turf test` calls it "
+                             "with none.",
+                             "Remove the parameters, and set their values up inside the test.");
   const bool ReturnsVoid = !ReturnType || ReturnType->isVoid();
   bool ReturnsFallibleVoid = false;
   if (ReturnType && ReturnType->isErrorUnion())
     if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(ReturnType.get()))
       ReturnsFallibleVoid = EU->getSuccessType() && EU->getSuccessType()->isVoid();
   if (!ReturnsVoid && !ReturnsFallibleVoid)
-    return "A test returns `void` or `!void`, not `" + ReturnType->getName() + "`.";
+    return annotationProblem("I cannot run a test that returns `" + ReturnType->getName() + "`.",
+                             "Make the test return `void`, or `!void` to return an error.");
   if (S.Kind == Outcome::Error && !ReturnsFallibleVoid)
-    return "A test with an `error` outcome returns `!void`, so it can return the error.";
+    return annotationProblem("I expected a test with an `error` outcome to return `!void`, so "
+                             "it can return the error.",
+                             "Declare it as `fn name(): !void { ... }`.");
   return "";
 }
 

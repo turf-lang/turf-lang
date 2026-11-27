@@ -110,6 +110,7 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
       continue;
     }
     annotationProblemAt() = {};
+    annotationProblemHint().clear();
     std::string Problem =
         Spec->Validate(Ann, Params, ReturnType, IsExtern, Decl.getAnnotations());
     // The argument the problem is about, when the validator named one.
@@ -118,7 +119,8 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
     if (!Problem.empty())
       InvalidAnnotationError(
           ProblemAt, Problem,
-          Ann.Name == TestAnnotation::Name
+          !annotationProblemHint().empty() ? annotationProblemHint()
+          : Ann.Name == TestAnnotation::Name
               ? std::string("Put `@test`, or `@test(<outcome>, <options>)`, on a function that "
                             "takes nothing and returns `void` or `!void`. The outcomes are ") +
                     TestAnnotation::OutcomeList + "; the options are " +

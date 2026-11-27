@@ -72,6 +72,19 @@ inline SourceLocation &annotationProblemAt() {
   return At;
 }
 
+/// The hint for a validator's last complaint, when it has one of its own (the
+/// Resolver clears it before each validation and uses it in place of the
+/// annotation's general hint). annotationProblem() sets it and returns the
+/// message, so a validator writes `return annotationProblem(Msg, Hint);`.
+inline std::string &annotationProblemHint() {
+  static std::string Hint;
+  return Hint;
+}
+inline std::string annotationProblem(std::string Message, std::string Hint) {
+  annotationProblemHint() = std::move(Hint);
+  return Message;
+}
+
 
 /// Mixin for every declaration an annotation may precede (a function or an
 /// `extern fn`), beside VisibleDecl. Repeatable: one declaration may carry

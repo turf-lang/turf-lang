@@ -1792,11 +1792,11 @@ static void testAnnotationDiagnostics() {
        "E146", "the `@ownership` argument `error:`", "on a declaration it describes"},
       {"malformed is still a syntax error", "@ownership(1 + 2)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
        "E103", "I expected a word or a string", ""},
-      // TDP-2-006: `@test`'s own hint lists the outcomes.
+      // TDP-2-006: each `@test` problem has a hint of its own.
       {"test outcome", "@test(skipped)\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
-       "E146", "`skipped` is not an outcome of `@test`", "The outcomes are compile_error"},
+       "E146", "I do not know the `@test` outcome `skipped`", "Use one of the outcomes: compile_error"},
       {"test code kind", "@test(compile_error, E172, \"\")\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
-       "E146", "`E172` is a warning's code", "The outcomes are"},
+       "E146", "`E172` is a warning's", "Write `@test(warning, E172"},
   };
   for (const auto &C : Cases) {
     auto R = turf::analyze({{"ann.tr", C.Source}});
