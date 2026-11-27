@@ -613,7 +613,7 @@ greet.tr (1 error)
   More: turf explain E040
 ```
 
-The line after `Fix:` says the edit in words: `replace 'a' with 'b'`, `remove 'pub'`, `insert ';' at the end of line 12`, `insert '<T>' after 'fn'`, or, for a few errors, a phrase of its own (`move 'pub' to just before 'fn'`). The `~~~~` marks the text the edit wrote.
+The line after `Fix:` says the edit in words: `replace 'a' with 'b'`, `remove 'pub'`, `insert ';' at the end of line 12`, `insert '<T>' after 'fn'`, or, for a few errors, a phrase of its own (`move 'pub' to just before 'fn'`). The `━━━` under it marks the text the edit wrote.
 
 A `Fix:` is printed in every build, with no flag and no model. It is **checked** before it is shown: the compiler applies the edit to a copy of your program in memory, analyses that copy as it would any program (type checking, lint and flow analysis), and prints the fix only if the original error is gone from that line and the copy has no error your program did not already have. A fix that does not pass is not printed. Your files are never changed; to get the fixed program, use `--smart-write-fix=<path>`.
 
