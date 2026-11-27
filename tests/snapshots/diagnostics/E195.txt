@@ -10,7 +10,7 @@ tests/04_control_flow/warn_for_loop_var_never_advances.tr (3 warnings)
 
   More: turf explain E163
 
-● The loop variable `i` is never changed by this loop's `step` or its body, so the loop runs forever, because `i` starts below the end value and never changes.
+● Neither the `step` nor the body of this loop changes its variable `i`, so the loop never ends: `i` stays below the end value.
   warning [E164] loop variable never changes · tests/04_control_flow/warn_for_loop_var_never_advances.tr:20:5
 
   20 │     for i in 0..10 step j += 10 {

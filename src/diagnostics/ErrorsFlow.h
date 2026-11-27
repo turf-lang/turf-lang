@@ -325,10 +325,9 @@ public:
       : TurfWarning(
             Loc,
             TurfWarning::WarningLabel() +
-                "The loop variable `" + Colors::CYAN + VarName +
-                Colors::BRIGHT_YELLOW +
-                "` is never changed by this loop's `step` or its body, so " +
-                Outcome + Colors::RESET,
+                "Neither the `step` nor the body of this loop changes its variable `" +
+                Colors::CYAN + VarName + Colors::BRIGHT_YELLOW + "`, so " + Outcome +
+                Colors::RESET,
             "Make `step`, or something in the body, update `" +
                 VarName +
                 "`. If a different variable is meant to control when the "

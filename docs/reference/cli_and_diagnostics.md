@@ -1303,7 +1303,7 @@ A few more warnings come from simpler checks that look at one expression or stat
 | E166 | `` `x` is compared with itself, so the result is always true (unless the value can be NaN). `` | `x == x`, `x < x` and so on |
 | E155 | `` `b == true` is the same as `b`. `` | `x == true`, `x != false` |
 | E152 | `` This new `n` hides an older one. `` | a local that shadows another in an enclosing scope |
-| E164 | `` The loop variable `i` is never changed by this loop's `step` or its body, ... `` | a `for` whose variable nothing advances |
+| E164 | `` Neither the `step` nor the body of this loop changes its variable `i`, ... `` | a `for` whose variable nothing advances |
 | E162 | `This loop never reaches its end: 5..1 counts down, but the step counts up.` | a `for` range whose step moves away from its end |
 | E165 | `` The `then` branch is empty. `` | an `if` or `else` with no statements |
 | E168 | `` Both branches of this `if` do the same thing. `` | an `if` and `else` with identical bodies |

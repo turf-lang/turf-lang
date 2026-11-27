@@ -585,8 +585,8 @@ static void LintFor(const ForExprAST *For) {
     // start/end aren't both literals (the common case), fall back to the
     // honest "one or the other, can't tell which" phrasing.
     std::string Outcome =
-        "the loop either runs forever or never runs at all, depending on how `" +
-        VarName + "` compares to the end value.";
+        "the loop either never ends or never runs, depending on where `" + VarName +
+        "` starts.";
 
     auto *StartLit = dynamic_cast<const NumberExprAST *>(For->getStart());
     auto *EndLit = dynamic_cast<const NumberExprAST *>(For->getEnd());
@@ -598,14 +598,11 @@ static void LintFor(const ForExprAST *For) {
                         ? static_cast<double>(EndLit->getIntVal())
                         : EndLit->getDoubleVal();
       if (StartV < EndV)
-        Outcome = "the loop runs forever, because `" + VarName +
-                  "` starts below the end value and never changes.";
+        Outcome = "the loop never ends: `" + VarName + "` stays below the end value.";
       else if (StartV > EndV)
-        Outcome = "the loop runs forever, because `" + VarName +
-                  "` starts above the end value and never changes.";
+        Outcome = "the loop never ends: `" + VarName + "` stays above the end value.";
       else
-        Outcome = "the body never runs, because `" + VarName +
-                  "` already equals the end value at the start.";
+        Outcome = "the body never runs: `" + VarName + "` starts at the end value.";
     }
 
     StuckForLoopVariableWarning(For->getLoc(), VarName, Outcome).warn();
