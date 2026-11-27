@@ -208,8 +208,8 @@ Give every assertion a message. It is what you read when a test fails in a long
 file. The failures look like this:
 
 ```text
-a.tr:4: Oops! An assertion failed here.
-Hint: Assertions are checks that make sure your code is running exactly as you expect. This one didn't pass.
+a.tr:4: assert failed: its condition is false.
+Hint: Give the check a message, `assert(cond, "what should hold")`, so a failure says which one it was.
 
 a.tr:4: one is not above two
 
