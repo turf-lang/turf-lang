@@ -809,6 +809,21 @@ bool HasRawPointerCapability(const std::string &Path) {
   return g_AllowUnsafeModules;
 }
 
+std::string RawPointerHintFor(const std::string &Path, std::string Fallback) {
+  if (Path.empty() || !Compile.UnsafeModuleFiles.count(CanonicalOrOriginal(Path)) ||
+      HasRawPointerCapability(Path))
+    return Fallback;
+  if (g_PackageGraph.Active) {
+    const PackageInfo *P = g_PackageGraph.packageOf(Path);
+    if (!P)
+      return Fallback;
+    return "List `" + P->Name + "` in the root `turf.toml` as `[unsafe] allow = [\"" + P->Name +
+           "\"]`: a dependency's `unsafe module;` counts only when the root package allows it.";
+  }
+  return "Compile with `--allow-unsafe-modules`: outside the standard library, a file's "
+         "`unsafe module;` counts only with that flag.";
+}
+
 // LANG-002: called as the very first thing after a top-level parse loop's
 // initial getNextToken() (ParseFile() below; main.cpp's two mirrored
 // loops), i.e. only ever sees a file's FIRST real token. Checks for and

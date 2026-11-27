@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E057
+// EXPECT-DIAG: I cannot use `!` on a `!void`: its operand must be a `bool`.
+// EXPECT-DIAG: handle it with `recover`, as in `f() recover run { ... };`.
+// A `!void` fails as an error, not as `false`, so the hint points at `recover`
+// instead of a comparison (#337).
+import fs;
+
+fn main(): int {
+    if !fs::mkdir("/nonexistent_dir/sub") {
+        return 1;
+    }
+    return 0;
+}

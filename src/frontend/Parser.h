@@ -285,6 +285,13 @@ std::string TurfInstallRoot();
 // it without linking against llvm::sys::fs directly.
 bool HasRawPointerCapability(const std::string &Path);
 
+// #337: the E130 hint for a file that begins with `unsafe module;` the build
+// does not honour, saying how to grant it (`--allow-unsafe-modules` in a
+// single-file compile, the root manifest's `[unsafe] allow` for a dependency).
+// Returns @p Fallback for a file with no `unsafe module;`, or one that has the
+// capability.
+std::string RawPointerHintFor(const std::string &Path, std::string Fallback);
+
 // OVH-012: true if @p Path (canonicalized) falls under THIS install's
 // `lib/std` specifically -- a strict subset of TurfInstallRoot() (excludes
 // a sibling `lib/usr` user package, which is not "stdlib" for this check's

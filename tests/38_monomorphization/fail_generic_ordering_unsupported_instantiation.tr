@@ -1,6 +1,7 @@
 // EXPECT-DIAG: E124
 // EXPECT-DIAG: In this instantiation: I cannot compare a `P` with a `P` using `<`.
 // EXPECT-DIAG: return max_of(p, p).x;
+// EXPECT-DIAG: Order by a field, e.g. `a.x < b.x`, or declare `operator <(a: P, b: P): bool` for `P`.
 // EXPECT-DIAG: In this instantiation: I cannot compare a `P` with a `P` using `<`.
 // The template is fine; `max_of<P>` is not, since `P` has no `<`. Reported at
 // the call that asked for it, with the code `<` on a struct has anywhere.

@@ -423,12 +423,8 @@ std::string spelledType(const TurfType *T) {
 } // namespace
 
 
-namespace {
-// E147 (F-S4a: raised by the TypeChecker, so `--check` sees it): the walk
-// emitDefaultValueRec() (CodegenCore.cpp) makes to build `S::default()`,
-// without building anything. Every `&` field gets a fresh default value, so
-// a struct that reaches itself through `&` fields has none. Returns the
-// struct whose default was asked for and the one reached again, or nulls.
+// The struct @p T names: a TurfStructType itself, or the registered struct a
+// NamedType or GenericType stands for (TypeCheckerInternal.h).
 const TurfStructType *defaultStructOf(const TurfType *T) {
   if (auto *ST = dynamic_cast<const TurfStructType *>(T))
     return ST;
@@ -442,6 +438,13 @@ const TurfStructType *defaultStructOf(const TurfType *T) {
         Monomorphize::instantiatedDeclName(GT->getBaseName(), GT->getTypeArgs()));
   return dynamic_cast<const TurfStructType *>(Registered.get());
 }
+
+namespace {
+// E147 (F-S4a: raised by the TypeChecker, so `--check` sees it): the walk
+// emitDefaultValueRec() (CodegenCore.cpp) makes to build `S::default()`,
+// without building anything. Every `&` field gets a fresh default value, so
+// a struct that reaches itself through `&` fields has none. Returns the
+// struct whose default was asked for and the one reached again, or nulls.
 
 std::pair<const TurfStructType *, const TurfStructType *>
 defaultReferenceCycle(const TurfType *T, std::vector<const TurfStructType *> &InProgress) {

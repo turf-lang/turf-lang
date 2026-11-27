@@ -374,7 +374,14 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
     reportError(Node.getLoc(), ErrCode::ArithmeticOperand,
                 "I cannot use `!` on " + SpanLabels::aType(LhsTy) +
                     ": its operand must be a `bool`.",
-                {}, "Write a comparison, e.g. `n == 0` instead of `!n`.");
+                {},
+                LhsTy->isErrorUnion()
+                    ? std::string("A `") + LhsTy->getName() +
+                          "` reports a failure as an error, not as `false`: handle it with "
+                          "`recover`, as in `f() recover run { ... };`."
+                : (LhsTy->isPointer() || LhsTy->isReference() || LhsTy->isNullableReference())
+                    ? std::string("Write a comparison, e.g. `p == null` instead of `!p`.")
+                    : std::string("Write a comparison, e.g. `n == 0` instead of `!n`."));
     setType(&Node, TurfBool());
     return;
   }
@@ -1620,7 +1627,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
                   "I cannot convert " + SpanLabels::aType(OperandTy) + " to the reference `" +
                       DestTy->getName() + "` outside an `unsafe` block: it may point at nothing.",
                   {},
-                  "Wrap the conversion in `unsafe { }` if the address is valid.",
+                  RawPointerHintFor(Node.getLoc().Filename, "Wrap the conversion in `unsafe { }` if the address is valid."),
                   "");
   }
 
@@ -1634,7 +1641,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
                     "` to a `string` outside an `unsafe` block: it reads the bytes it "
                     "points at as text.",
                 {},
-                "Convert a field or an element instead, e.g. `r.x to string`.",
+                RawPointerHintFor(Node.getLoc().Filename, "Convert a field or an element instead, e.g. `r.x to string`."),
                 "");
 
   // SEM-002 (docs/archive/ARCHITECTURE_OVERHAUL.md §8): 'to'-cast

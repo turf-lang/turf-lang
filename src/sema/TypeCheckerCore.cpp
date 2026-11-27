@@ -433,11 +433,12 @@ bool TypeChecker::checkUnsafeGate(const TurfType *T, SourceLocation Loc,
       "I cannot use the raw pointer type `" + T->getName() +
           "` outside an `unsafe` block.",
       {},
-      PtrTy && PtrTy->getPointee()->isVoid()
-          ? std::string("Wrap this in `unsafe { }`: an untyped pointer has no "
-                        "safe reference to use instead.")
-          : "Wrap this in `unsafe { }`, or use the safe reference `" + SuggestedRef +
-                "` if it is never null.",
+      RawPointerHintFor(Loc.Filename,
+                        PtrTy && PtrTy->getPointee()->isVoid()
+                            ? std::string("Wrap this in `unsafe { }`: an untyped pointer has no "
+                                          "safe reference to use instead.")
+                            : "Wrap this in `unsafe { }`, or use the safe reference `" +
+                                  SuggestedRef + "` if it is never null."),
       "");
   return true;
 }
@@ -471,7 +472,7 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
           "The parameter `" + Param.Name + "` of `" + Node.getName() +
               "` cannot have the raw pointer type `" + Param.Type->getName() + "`.",
           {},
-          RawPointerSignatureHint,
+          RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
           "");
     }
   }
@@ -482,7 +483,7 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
         "`" + Node.getName() + "` cannot return the raw pointer type `" +
             Node.getReturnType()->getName() + "`.",
         {},
-        RawPointerSignatureHint,
+        RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
         "");
   }
 }
@@ -1023,11 +1024,28 @@ TurfTypePtr TypeChecker::inferRelationalType(SourceLocation Loc, int Op,
   if (LhsTy->isNumeric() && RhsTy->isNumeric())
     return TurfBool();
 
+  // #337: two values of one type that has no order get a hint about that
+  // type; converting with `to` only helps operands of different types.
+  std::string OrderHint =
+      "Compare two operands of the same type, converting one with `to` where they differ.";
+  if (LhsTy->getName() == RhsTy->getName()) {
+    const std::string OpText = OpToDisplayString(Op);
+    if (const auto *ST = defaultStructOf(LhsTy)) {
+      const std::string Field = ST->getFields().empty() ? "" : ST->getFields().front().Name;
+      OrderHint = (Field.empty() ? std::string("Order by a field")
+                                 : "Order by a field, e.g. `a." + Field + " " + OpText + " b." +
+                                       Field + "`") +
+                  ", or declare `operator " + OpText + "(a: " + ST->getName() + ", b: " +
+                  ST->getName() + "): bool` for `" + ST->getName() + "`.";
+    } else {
+      OrderHint = "Only numbers, `char`s, `string`s and types that declare `operator " + OpText +
+                  "` have an order; compare something of one of those types instead.";
+    }
+  }
   reportError(Loc, ErrCode::InvalidComparison,
               "I cannot compare " + SpanLabels::aType(LhsTy) + " with " +
                        SpanLabels::aType(RhsTy) + " using `" +
                        OpToDisplayString(Op) + "`.",
-              {}, "Compare two operands of the same type, converting one with "
-                  "`to` where they differ.");
+              {}, OrderHint);
   return TurfBool(); // continue with bool
 }
