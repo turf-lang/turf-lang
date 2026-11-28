@@ -558,9 +558,9 @@ bool takeLookaheadToken(int &Tok);
 // hit. A typed TurfError gets its code from its C++ class; this untyped path
 // has no class, so the call site names the KIND of mistake instead. Making the
 // parameter mandatory (and not defaulted) is the point: a new raw diagnostic
-// that forgets its code is a compile error, not a silent dead end. Warnings
-// never come through here (they are TurfWarning, or a "Warning:" message that
-// isMessageWarning() recognises and which carries no code by design).
+// that forgets its code is a compile error, not a silent dead end. A warning
+// is a TurfWarning class with its own registry row; a "Warning:" message that
+// isMessageWarning() recognises here still carries the Code its site names.
 //
 // `Hints` (optional) is the same structured payload a typed TurfError carries
 // (TurfError::Hints_): the way for a raw site that knows the exact fix, such as

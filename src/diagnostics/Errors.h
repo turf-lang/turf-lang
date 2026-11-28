@@ -446,7 +446,7 @@ public:
 
   void warn() const {
     DiagnosticEngine::add(Loc, Message, Hint_, /*IsWarning=*/true,
-                          RelatedLocations_, Category_);
+                          RelatedLocations_, Category_, getCode(), Hints_);
   }
 
   static std::string formatRankedSuggestions(const RankedSuggestions &Suggestions) {
@@ -573,12 +573,10 @@ public:
                      Replacement);
   }
 
-  // Mirrors TurfError::getCode() exactly (see its own doc comment) -- added
-  // for HYG-001, the first warning classes (UnreachableBlockWarning,
-  // DeadBranchWarning) to register a real "E0NN" code. Every other warning
-  // class predates this and has no registry entry, so this still returns ""
-  // for them, same as before this method existed (printDiag() only prints
-  // a "[E0NN]" tag when Code is non-empty).
+  // Mirrors TurfError::getCode() exactly (see its own doc comment). Every
+  // warning class has a row in AllErrorCodes, so every warning prints its
+  // "[E0NN]" and `--allow`/`--warn`/`--deny` can name it; the test runner
+  // fails a test whose output shows a warning without one.
   std::string getCode() const {
     const ErrorCodeEntry *Entry =
         ErrorCodes::lookupByClassName(demangleTypeName(typeid(*this).name()));

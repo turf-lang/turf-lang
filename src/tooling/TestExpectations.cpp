@@ -513,8 +513,11 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
   const std::string FirstEmitted = Emitted.empty() ? "" : *Emitted.begin();
 
   // NO-CODE: an `error` line with no `[Exxx]` is a plain error, so the
-  // beginner has no `--explain` page for it. (A warning has a code too, but is never judged here.)
+  // beginner has no `--explain` page for it.
   int Codeless = 0;
+  // Every warning has a code, so `--allow`/`--warn`/`--deny` and `[lints]`
+  // can name it. A codeless warning has no register: it is a defect.
+  int CodelessWarnings = 0;
   // GENERIC-CODE entries are written by hand: a diagnostic has no banner
   // (DIAGNOSTICS_STYLE.md rule 4), so no line of the output says that an E066
   // is a more specific mistake wearing the type-mismatch code. An entry is
@@ -529,11 +532,14 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
     // An error's second line: `  error [E042] unknown type · f.tr:3:12`, or
     // `  error · f.tr:3:12` for one with no code.
     const std::regex ErrHeaderRe("^  error( |$)");
+    const std::regex WarnHeaderRe("^  warning( |$)");
     const std::regex HasCodeRe("\\[E[0-9]{3}\\]");
     const std::regex CountRe("^[^ ]+ \\(([0-9]+) errors?\\)");
     for (const auto &L : PlainLines) {
       if (std::regex_search(L, ErrHeaderRe) && !std::regex_search(L, HasCodeRe))
         ++Codeless;
+      if (std::regex_search(L, WarnHeaderRe) && !std::regex_search(L, HasCodeRe))
+        ++CodelessWarnings;
       std::smatch M;
       if (std::regex_search(L, M, CountRe)) {
         ActualErrors += std::stoi(M[1].str());
@@ -601,6 +607,15 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
     Out.push_back("  The compiler emitted: " + EmittedOrNone + ".");
     Out.push_back("  Pin the code the test is MEANT to produce. If the compiler emits a different one, "
                   "list it as WRONG-REASON; if none, as NO-CODE.");
+    Bad = true;
+  }
+
+  // --- a warning with no code --------------------------------------------
+  if (CodelessWarnings > 0) {
+    Out.push_back("DIAG-POLICY: " + Key + " makes the compiler print " +
+                  std::to_string(CodelessWarnings) +
+                  " warning(s) with no [Exxx] code. Every warning has a code: give its "
+                  "class a row in src/diagnostics/ErrorCodes.h.");
     Bad = true;
   }
 
