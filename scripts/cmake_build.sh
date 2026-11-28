@@ -56,7 +56,10 @@ if [ -f "$BUILD_DIR/compile_commands.json" ] && [ ! -L "compile_commands.json" ]
   ln -sf "$BUILD_DIR/compile_commands.json" compile_commands.json
 fi
 echo -e "${GREEN}[2 / 3]${RESET} ${BOLD}Building...${RESET}"
-NPROC=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 2)
+# TURF_BUILD_JOBS caps parallel compile jobs (default: every core). Each job can
+# take ~0.5-1 GB, so a machine with little RAM per core sets it low, e.g.
+# TURF_BUILD_JOBS=2. CI leaves it unset.
+NPROC=${TURF_BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 2)}
 cmake --build "$BUILD_DIR" --config "$BUILD_TYPE" -- -j"$NPROC"
 echo -e "${GREEN}[3 / 3]${RESET} ${BOLD}Verifying build...${RESET}"
 # On Windows/MinGW the output binary is turfc.exe, not turfc. This verifies the
