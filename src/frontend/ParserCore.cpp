@@ -355,7 +355,8 @@ static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base);
 // `SawTypeKeyword` whether the list names a built-in type (`int`, `string`,
 // ...), which no operand can be. Only tokens that can appear in a type are
 // read, at most a few dozen, and none is consumed (peekToken()).
-static int TypeArgListFollower(bool *SawTypeKeyword = nullptr) {
+static int TypeArgListFollower(bool *SawTypeKeyword = nullptr,
+                               size_t *FollowerAt = nullptr) {
   constexpr size_t MaxTokens = 64;
   int Depth = 1;
   bool Keyword = false;
@@ -382,6 +383,8 @@ static int TypeArgListFollower(bool *SawTypeKeyword = nullptr) {
     if (Depth == 0) {
       if (SawTypeKeyword)
         *SawTypeKeyword = Keyword;
+      if (FollowerAt)
+        *FollowerAt = I + 1;
       return peekToken(I + 1);
     }
     if (Depth < 0)
@@ -397,6 +400,34 @@ static int TypeArgListFollower(bool *SawTypeKeyword = nullptr) {
 // programs rejected before change meaning.
 static bool TypeArgsThenScopeAhead() {
   return TypeArgListFollower() == TOK_SCOPE;
+}
+
+// LG-7: is the `(` at peekToken(At) an argument list no parenthesised
+// operand can be: `()`, or a `,` outside any nested bracket? Turf has no
+// tuples, so `less < P > (a, b)` cannot be a comparison.
+static bool ParenIsArgumentListAt(size_t At) {
+  constexpr size_t MaxTokens = 256;
+  if (peekToken(At + 1) == ')')
+    return true;
+  int Depth = 0;
+  for (size_t I = At; I < At + MaxTokens; ++I) {
+    switch (peekToken(I)) {
+    case '(': case '[': case '{': ++Depth; break;
+    case ')': case ']': case '}':
+      if (--Depth == 0)
+        return false;
+      break;
+    case ',':
+      if (Depth == 1)
+        return true;
+      break;
+    case ';': case TOK_EOF:
+      return false;
+    default:
+      break;
+    }
+  }
+  return false;
 }
 
 // A type-argument list, `<T1, T2, ...>`, CurTok at its '<'. Shared by a
@@ -993,10 +1024,13 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
 
     // LG-7: `identity<int>(3)`, a generic function's type arguments without
     // the `::`. A list naming a built-in type cannot be operands of `<` and
-    // `>`, so this is never a comparison; the fix writes the `::`.
+    // `>`, and neither can `less<P>(a, b)`, whose `(...)` holds a `,` or
+    // nothing, so this is never a comparison; the fix writes the `::`.
     if (!LeftType && Parser().CurTok == '<' && !Parser().InPatternHeader) {
       bool SawTypeKeyword = false;
-      if (TypeArgListFollower(&SawTypeKeyword) == '(' && SawTypeKeyword) {
+      size_t ParenAt = 0;
+      if (TypeArgListFollower(&SawTypeKeyword, &ParenAt) == '(' &&
+          (SawTypeKeyword || ParenIsArgumentListAt(ParenAt))) {
         SyntaxError(Lex().CurLoc, ErrCode::ExpectedKeyword,
                     "I read `" + IdName + "<` as a comparison, but the type arguments of a "
                     "generic function are written after `::`.",

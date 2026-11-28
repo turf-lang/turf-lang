@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E110
+// EXPECT-DIAG: Type parameters come right after `fn`, before the name.
+// EXPECT-DIAG: fn<T> twice(
+// `fn twice<T>(...)`, the Rust/C#/TypeScript order: the hint shows Turf's.
+
+fn twice<T>(x: T): T {
+    return x;
+}
+
+fn main(): int {
+    return 0;
+}

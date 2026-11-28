@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: Turf does not declare variables with `let`.
+// EXPECT-FIX: replace 'let' with 'immut'
+// EXPECT-NO-DIAG: E102
+// `let` from Rust, Swift or JavaScript: one error naming `immut`/`mut`,
+// not "missing `;`" at the variable's name.
+
+fn main(): int {
+    let y: int = 3;
+    return y - 3;
+}

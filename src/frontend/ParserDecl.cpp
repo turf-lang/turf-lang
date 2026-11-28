@@ -1133,6 +1133,16 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   const std::string FnHead = AsLambda ? "fn" : "fn " + FuncName;
 
   // Expect '('
+  if (Parser().CurTok != '(' && Parser().CurTok == '<' && !AsLambda) {
+    // `fn twice<T>(...)`: type parameters written after the name, the way
+    // Rust, C# and TypeScript write them. Turf writes them after `fn`.
+    SyntaxError(Lex().CurLoc, ErrCode::ExpectedKeyword,
+                "I expected a `(` after the function name `" + FuncName +
+                    "`. Type parameters come right after `fn`, before the name.",
+                "Write `fn<T> " + FuncName + "(x: T): T { ... }`.")
+        .raise();
+    return nullptr;
+  }
   if (Parser().CurTok != '(') {
     LogErrorAt(FnLoc, ErrCode::MissingOpeningDelimiter, "I expected a `(` after the function name `" + FuncName + "`.", SLM::ErrorCategory::DECLARATION);
     return nullptr;

@@ -192,6 +192,24 @@ std::unique_ptr<ExprAST> ParseBlock() {
     std::string PossibleKeyword = "";
     if (Parser().CurTok == TOK_IDENTIFIER) {
       PossibleKeyword = Lex().IdentifierStr;
+      // `let y: int = 3;`, `var y = 3;`: another language's declaration
+      // keyword. Two names in a row begin no Turf statement, so this is never
+      // a valid program; say what Turf writes instead of "missing `;`".
+      static const std::map<std::string, std::string> ForeignDecl = {
+          {"let", "immut"}, {"const", "immut"}, {"val", "immut"},
+          {"auto", "immut"}, {"var", "mut"}};
+      auto It = ForeignDecl.find(PossibleKeyword);
+      if (It != ForeignDecl.end() && peekToken(0) == TOK_IDENTIFIER) {
+        SyntaxError(Lex().CurLoc, ErrCode::UnexpectedToken,
+                    "Turf does not declare variables with `" + PossibleKeyword +
+                        "`.",
+                    "Write `immut` for a value that never changes or `mut` for one "
+                    "that does, as in `immut y: int = 3;` or `mut count = 0;`.")
+            .withTokenFixIt(Lex().CurLoc, PossibleKeyword, It->second)
+            .withFixReason("Turf declares a variable with `immut` or `mut`.")
+            .raise();
+        return nullptr;
+      }
     }
 
     auto Expr = ParseExpression();
