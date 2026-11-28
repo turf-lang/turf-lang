@@ -98,13 +98,18 @@ bool TypeChecker::checkUnsizedArrayPlacement(const TurfType *T, bool AllowAtTop,
   if (Bad != T)
     Msg += " (inside `" + T->getName() + "`)";
   Msg += ".";
+  // `{E}` in a caller's hint is the element type, `int` for an `int[]`.
+  std::string Shown = Hint;
+  const std::string Elem = Bad->getElementType()->getName();
+  for (size_t At = Shown.find("{E}"); At != std::string::npos; At = Shown.find("{E}", At))
+    Shown.replace(At, 3, Elem), At += Elem.size();
   reportError(Loc, ErrCode::UnsizedArrayPlacement, Msg, {},
               Hint.empty()
                   ? "Give the array its size, e.g. `" +
                     Bad->getElementType()->getName() + "[5]`: `" + Bad->getName() +
                     "` is only a parameter's type, where it takes an array of "
                     "any length."
-                  : Hint,
+                  : Shown,
               "");
   return true;
 }

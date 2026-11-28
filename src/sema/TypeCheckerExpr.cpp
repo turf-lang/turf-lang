@@ -722,10 +722,12 @@ bool TypeChecker::rejectOperatorTemporaryWrite(const ExprAST *Place,
     if (T && T->isPointer())
       return false;
   }
-  if (!operatorIndexTemporaryRoot(Place))
+  const ExprAST *Root = operatorIndexTemporaryRoot(Place);
+  if (!Root)
     return false;
 #ifndef TYPECHECKER_NO_ERRORS
-  OperatorTemporaryWriteError(Loc, What).raise();
+  TurfTypePtr ElemTy = getType(Root);
+  OperatorTemporaryWriteError(Loc, What, ElemTy ? ElemTy->getName() : "T").raise();
 #else
   throw std::runtime_error("OperatorTemporaryWriteError");
 #endif

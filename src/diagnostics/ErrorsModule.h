@@ -165,10 +165,11 @@ public:
 // the copy and mutate that, silently losing the write.
 class OperatorTemporaryWriteError : public TurfError {
 public:
-  OperatorTemporaryWriteError(SourceLocation Loc, const std::string &Problem)
+  OperatorTemporaryWriteError(SourceLocation Loc, const std::string &Problem,
+                              const std::string &ElemType)
       : TurfError(Loc, Colors::BRIGHT_RED + Problem + Colors::RESET,
                   "Read the element into a variable, change that, and store it "
-                  "back: `mut e: T = x[i]; e.field = v; x[i] = e;`. `x[i]` "
+                  "back: `mut e: " + ElemType + " = x[i]; e.field = v; x[i] = e;`. `x[i]` "
                   "returns the element by value, so a write would change only "
                   "a copy. Writing through a pointer or reference element, or "
                   "into a nested list (`grid[i][j] = v`), is fine.") {
@@ -686,7 +687,7 @@ public:
       break;
     case Where::WithExport:
       What = "I cannot combine `" + Pub + "` with `export`.";
-      Hint_ = "Remove `export` and write `pub immut NAME: T = value;`: `pub` "
+      Hint_ = "Remove `export` and write `pub immut LIMIT: int = 3;`: `pub` "
               "alone makes the constant visible to importers.";
       break;
     case Where::OnOperator:
@@ -705,7 +706,7 @@ public:
       What = "I cannot apply `" + Pub + "` to a variable.";
       Hint_ = "Remove `pub` from a local variable, which is never visible "
               "outside its function. Declare a module constant at the top "
-              "level with `pub immut NAME: T = value;`.";
+              "level with `pub immut LIMIT: int = 3;`.";
       break;
     case Where::OnEnumVariant:
       What = "I cannot apply `" + Pub + "` to an enum variant.";
@@ -921,7 +922,7 @@ public:
           Hint_ += ", ...";
           break;
         }
-        Hint_ += (Shown++ ? ", " : "") + Alt;
+        Hint_ += (Shown++ ? ", `" : "`") + Alt + "`";
       }
       Hint_ += ".";
     }

@@ -6,7 +6,7 @@ tests/48_unsized_array_params/fail_unsized_struct_field.tr (1 error)
   6 │     values: int[]
     │             ━━━ this array needs a size
 
-  Hint: Give the field a size, e.g. `int[5]`, or use a `List<T>` for a collection that grows.
+  Hint: Give the field a size, e.g. `int[5]`, or use a `List<int>` for a collection that grows.
 
   More: turf explain E140
 

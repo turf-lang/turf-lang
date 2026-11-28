@@ -1345,7 +1345,7 @@ public:
       if (auto Key = NullablePlace::fieldPathKey(Op)) {
         markChecked(Op);
         if (DoReport && !OnTrue.hasPath(*Key))
-          UnnarrowedNullableCastError(NullablePlace::location(Op), NullablePlace::spelling(Op), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(Op), NullablePlace::spelling(Op), ToValue, Dest ? Dest->getName() : "")
               .raise();
       }
     }
@@ -1356,7 +1356,7 @@ public:
         const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
         if (Sym && isTrackedNullableRef(Sym) && Tracked.count(Sym) && !OnTrue.count(Sym) &&
             DoReport)
-          UnnarrowedNullableCastError(NullablePlace::location(BaseVar), BaseVar->getName(), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(BaseVar), BaseVar->getName(), ToValue, Dest->getName())
               .raise();
       }
     }

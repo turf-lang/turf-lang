@@ -28,6 +28,16 @@
 
 #include <algorithm>
 
+// `path, ` for the first @p Listed fields: the part of a pattern already
+// written, before the `..` a hint adds.
+template <typename Fields>
+static std::string listedFields(const Fields &F, size_t Listed) {
+  std::string S;
+  for (size_t I = 0; I < Listed && I < F.size(); ++I)
+    S += F[I].Name + ", ";
+  return S;
+}
+
 namespace {
 
 // An error-variant pattern is underlined on its `Type::Variant` path.
@@ -376,7 +386,7 @@ bool TypeChecker::checkPattern(
                 std::string(N - Listed > 1 ? "s " : " ") + Missing + " of `" + Full +
                 "`.",
             "List every field, or end the pattern with `..` to ignore the ones "
-            "you do not need: `" + Full + "(" + (Listed ? "... , " : "") + "..)`.")
+            "you do not need: `" + Full + "(" + listedFields(Info->Fields, Listed) + "..)`.")
             .raise();
         return false;
       }

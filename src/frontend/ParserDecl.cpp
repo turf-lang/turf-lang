@@ -788,7 +788,7 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
   if (Parser().CurTok == '{') {
     // At the body, which is what is not allowed.
     LogErrorAt(Lex().CurLoc, ErrCode::ExternFunctionBody,
-               "I cannot accept a body on an `extern` function declaration.\n  Hint: End the declaration of `" + Name + "` with `;` and no body: `extern fn " + Name + "(...): T;`. To write the body in Turf, remove `extern`.", SLM::ErrorCategory::DECLARATION);
+               "I cannot accept a body on an `extern` function declaration.\n  Hint: End the declaration of `" + Name + "` with `;` and no body: `extern fn " + Name + "(...): " + RetType->getName() + ";`. To write the body in Turf, remove `extern`.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
 
@@ -881,7 +881,7 @@ std::unique_ptr<ExprAST> ParseModuleConstant(SourceLocation ExportLoc, bool IsPu
                "I do not support `" + Word + "mut` yet, because a module-level "
                "variable is a constant declared with `immut`."
                "\n  Hint: Write `" + (IsPublic ? std::string("pub ") : std::string()) +
-                   "immut NAME: T = value;` for a constant, or keep the variable in "
+                   "immut LIMIT: int = 3;` for a constant, or keep the variable in "
                    "a function or a struct if it has to change.",
                SLM::ErrorCategory::DECLARATION);
     SkipRestOfBrokenStatement();
@@ -1329,7 +1329,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   if (Parser().CurTok == ';') {
     // At the `;` that stands where the body belongs.
     LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
-               (AsLambda ? std::string("The lambda") : Named) + " has no body, and a function needs a `{ ... }` body.\n  Hint: Replace the `;` with a body, as in `" + FnHead + "(...): T { ... }`, or declare it with `extern fn` to call a C function.",
+               (AsLambda ? std::string("The lambda") : Named) + " has no body, and a function needs a `{ ... }` body.\n  Hint: Replace the `;` with a body, as in `" + FnHead + "(...): " + RetType->getName() + " { ... }`, or declare it with `extern fn` to call a C function.",
                SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
@@ -1586,7 +1586,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
         LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration,
                    "`operator " + OpSpelling +
                        "` has no unary form, so it must take exactly 2 "
-                       "parameters (a binary overload).\n  Hint: Take two parameters: `operator " + OpSpelling + "(a: T, b: T): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+                       "parameters (a binary overload).\n  Hint: Take two parameters: `operator " + OpSpelling + "(a: " + Params[0].Type->getName() + ", b: " + Params[0].Type->getName() + "): " + Params[0].Type->getName() + " { ... }`.", SLM::ErrorCategory::DECLARATION);
         return nullptr;
       }
     } else if (Params.size() == 2) {
@@ -1594,7 +1594,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
         LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration,
                    "`operator " + OpSpelling +
                        "` has no binary form, so it must take exactly 1 "
-                       "parameter (a unary overload).\n  Hint: Remove the second parameter: `operator " + OpSpelling + "(a: T): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+                       "parameter (a unary overload).\n  Hint: Remove the second parameter: `operator " + OpSpelling + "(a: " + Params[0].Type->getName() + "): " + Params[0].Type->getName() + " { ... }`.", SLM::ErrorCategory::DECLARATION);
         return nullptr;
       }
     } else {
@@ -1623,7 +1623,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   // Same null-Body hazard as ParseFunction's `;` case: no consumer accepts it.
   if (Parser().CurTok == ';') {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
-               "`operator " + FuncName.substr(8) + "` has no body, and an operator needs a `{ ... }` body.\n  Hint: Replace the `;` with a body: `operator " + FuncName.substr(8) + "(...): T { ... }`.",
+               "`operator " + FuncName.substr(8) + "` has no body, and an operator needs a `{ ... }` body.\n  Hint: Replace the `;` with a body: `operator " + FuncName.substr(8) + "(...): " + RetType->getName() + " { ... }`.",
                SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }

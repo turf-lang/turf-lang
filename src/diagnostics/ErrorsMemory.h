@@ -138,8 +138,9 @@ public:
 
   /// @p CopyOut: the cast copies the value out (`r to T`) rather than making
   /// a `&T`; the message says which.
+  /// @p DestName: the type written after `to`, shown in the hint's example.
   UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name,
-                              bool CopyOut = false)
+                              bool CopyOut = false, const std::string &DestName = "")
       : TurfError(Loc,
                   Colors::BRIGHT_RED +
                       (CopyOut ? "I cannot copy `" + Colors::CYAN + Name +
@@ -149,7 +150,7 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   "Narrow it first with a direct null check, for example `if " +
                       Name + " != null { ... " + Name +
-                      (CopyOut ? " to T" : " to &T") +
+                      " to " + (DestName.empty() ? (CopyOut ? "T" : "&T") : DestName) +
                       " ... }`, so the cast runs only where it is "
                       "known to be safe.") {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
@@ -195,9 +196,16 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   "Store it in a variable, check it, and cast inside the "
                   "check, because a null check works only on a variable or a field (`a.next`): "
-                  "`mut r: " + TypeName + " = ...; if r != null { ... r " +
-                      (CopyOut ? "to T" : "to &T") + " ... }`.") {
+                  "`mut r: " + TypeName + " = ...; if r != null { ... r to " +
+                      nonNullOf(TypeName, CopyOut) + " ... }`.") {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
+  }
+
+private:
+  // `&?Node` -> `&Node` (a non-null reference) or `Node` (a copy).
+  static std::string nonNullOf(const std::string &Nullable, bool CopyOut) {
+    const std::string Inner = Nullable.rfind("&?", 0) == 0 ? Nullable.substr(2) : Nullable;
+    return CopyOut ? Inner : "&" + Inner;
   }
 };
 // `recover as err run { ... }` on a call whose only possible failure(s) are

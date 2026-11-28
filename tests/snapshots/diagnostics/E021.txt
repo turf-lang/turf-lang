@@ -6,7 +6,7 @@ tests/07_functions_modules/fail_export_mut_not_supported.tr (1 error)
   5 │ export mut COUNTER: int = 0;
     │ ━━━━━━ this exported variable can be changed
 
-  Hint: Write `pub immut NAME: T = value;` for a constant, or keep the variable in a function or a struct if it has to change.
+  Hint: Write `pub immut LIMIT: int = 3;` for a constant, or keep the variable in a function or a struct if it has to change.
 
   More: turf explain E021
 

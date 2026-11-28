@@ -707,7 +707,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
       Node.getReturnType(), /*AllowAtTop=*/false,
       Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
       "The return type of `" + Node.getName() + "`",
-      "Return a sized array, e.g. `int[5]`, or a `List<T>` instead: a "
+      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
       "returned slice would view storage that no longer exists.");
 
   // A generic type named only by this signature (`fn f(p: Box<int>)` with no
@@ -852,7 +852,7 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
         Field.Type.get(), /*AllowAtTop=*/false,
         Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
         "The field `" + Field.Name + "` of `" + Node.getName() + "`",
-        "Give the field a size, e.g. `int[5]`, or use a `List<T>` for a "
+        "Give the field a size, e.g. `{E}[5]`, or use a `List<{E}>` for a "
         "collection that grows.");
 
   // TYPE-002 (S15/D2): a generic type used only as a struct FIELD (no
@@ -1199,8 +1199,8 @@ void TypeChecker::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
   // E140 (issue #260): C has no slice type, so an `extern fn` can't take or
   // return a `T[]` at all -- not even as a parameter's own type.
   const std::string ExternHint =
-      "Declare the C parameter as a pointer, `T*`, plus a separate length, "
-      "and pass `arr to T*` inside `unsafe { }`: C has no unsized-array type.";
+      "Declare the C parameter as a pointer, `{E}*`, plus a separate length, "
+      "and pass `arr to {E}*` inside `unsafe { }`: C has no unsized-array type.";
   for (size_t I = 0; I < Node.getParams().size(); ++I)
     if (const auto &[PName, PType] = Node.getParams()[I];
         checkUnsizedArrayPlacement(PType.get(), /*AllowAtTop=*/false,
