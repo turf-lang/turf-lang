@@ -6,7 +6,7 @@ tests/45_pattern_matching/fail_pattern_unknown_field.tr (1 error)
   9 │         matches P { z, .. }: return z; done
     │                     ━ no field of this name
 
-  Hint: Use a name from this file: `x`, `y`
+  Hint: Check the spelling, or declare `z` as a field of `P`.
 
   More: turf explain E068
 

@@ -1,12 +1,12 @@
 tests/14_cfg_analysis/fail_42_statement_after_return_is_e012.tr (1 error)
 
-● This code comes after a return/break/continue, so I can never reach it.
+● This code comes after a `return`, so I can never reach it.
   error [E012] statement after terminator · tests/14_cfg_analysis/fail_42_statement_after_return_is_e012.tr:8:5
 
   8 │     return 0;
     │     ━━━━━━ nothing after the statement before this runs
 
-  Hint: Delete this code or move it before the `return/break/continue` statement.
+  Hint: Delete this code or move it before the `return` statement.
 
   More: turf explain E012
 

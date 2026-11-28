@@ -70,7 +70,7 @@ public:
                            "I cannot export `" + Colors::CYAN + Name +
                            Colors::BRIGHT_RED +
                            "` as `export mut`, which is not supported yet.",
-                  "Write `export immut " + Name + ": <type> = <value>;` "
+                  "Write `pub immut " + Name + ": int = 0;` "
                   "instead: only a shared compile-time constant can be "
                   "exported.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
@@ -83,11 +83,11 @@ class ExportNonConstantInitializerError : public TurfError {
 public:
   ExportNonConstantInitializerError(SourceLocation Loc, const std::string &Name)
       : TurfError(Loc, Colors::BRIGHT_RED +
-                           "I cannot compute `export immut " + Colors::CYAN + Name +
+                           "I cannot compute the module constant `" + Colors::CYAN + Name +
                            Colors::BRIGHT_RED +
-                           "` at compile time, which an exported constant needs.",
+                           "` at compile time, which a module constant needs.",
                   "Initialise it with a plain literal: a number (which may "
-                  "start with `-`), a string or a bool, like `export immut " +
+                  "start with `-`), a string or a bool, like `pub immut " +
                   Name + ": int = 42;`. An expression or a call to another "
                   "function does not work.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
@@ -909,7 +909,7 @@ public:
                 "declared in module `" + ModuleShown + "` without `pub`");
 
     const std::string File = DeclaringFileName(DeclLoc, Module);
-    Hint_ = "Mark `" + Shown + "` as `pub` in " + File + " with " + Fix +
+    Hint_ = "Mark `" + Shown + "` as `pub` in `" + File + "` with " + Fix +
             ", if other modules are meant to use it.";
     if (PublicAlternatives.empty()) {
       Hint_ += " " + Subject + " has no public " + Noun + " to use instead.";
@@ -957,7 +957,7 @@ public:
                                  DisplayModuleName(Module) + "` without `pub`");
     const std::string File = DeclaringFileName(TypeDeclLoc, Module);
     Hint_ = "Make the type public with `pub " + TypeKeyword + " " +
-            TypeName + "` in " + File + ", or keep " +
+            TypeName + "` in `" + File + "`, or keep " +
             (IsField ? "the field" : "the " + ItemKind) +
             " internal by removing its `pub`. Other modules would otherwise "
             "receive values of `" + TypeName + "`, a type they cannot name.";
@@ -1024,7 +1024,9 @@ public:
                        const std::string &Message)
       : TurfWarning(Loc, TurfWarning::WarningLabel() + "`" + Colors::CYAN +
                              Name + Colors::BRIGHT_YELLOW +
-                             "` is deprecated: " + Message + Colors::RESET) {
+                             "` is deprecated: " + Message + Colors::RESET,
+                    "Change this use the way the deprecation says. To keep it for now, "
+                    "pass `--allow E172`.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
   }
 };

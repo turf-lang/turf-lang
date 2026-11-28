@@ -1552,7 +1552,10 @@ void TypeChecker::visitCast(CastExprAST &Node) {
                           std::to_string(ET->numVariants() - 1) + ".",
                       {},
                       "Use one of the variants of `" + ET->getName() +
-                          "` by name, e.g. `" + ET->getName() + "::...`.",
+                          "` by name, e.g. `" + ET->getName() + "::" +
+                          (ET->getVariants().empty() ? std::string("...")
+                                                     : ET->getVariants().front()) +
+                          "`.",
                       "");
         }
       }

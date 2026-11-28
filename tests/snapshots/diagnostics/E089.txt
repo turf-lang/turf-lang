@@ -9,7 +9,7 @@ tests/07_functions_modules/visibility/fail_private_in_public_field_module.tr (1 
   8 │     pub inner: Inner
     │         ━━━━━ this type is private, and the signature is `pub`
 
-  Hint: Make the type public with `pub struct Inner` in fail_private_in_public_field_module.tr, or keep the field internal by removing its `pub`. Other modules would otherwise receive values of `Inner`, a type they cannot name.
+  Hint: Make the type public with `pub struct Inner` in `fail_private_in_public_field_module.tr`, or keep the field internal by removing its `pub`. Other modules would otherwise receive values of `Inner`, a type they cannot name.
 
   Read this one in full before you patch it: turf explain E089
 

@@ -190,8 +190,14 @@ std::unique_ptr<ExprAST> ParseBlock() {
     }
 
     std::string PossibleKeyword = "";
+    // A name followed by `::`, `.`, `[` or `=` is used as one
+    // (`io::printline(...)`), so it is no misspelled keyword. A `(` is not
+    // a sign either way: `iff (x > 5)` is a misspelled `if`.
+    bool UsedAsName = false;
     if (Parser().CurTok == TOK_IDENTIFIER) {
       PossibleKeyword = Lex().IdentifierStr;
+      const int Next = peekToken(0);
+      UsedAsName = Next == TOK_SCOPE || Next == '.' || Next == '[' || Next == TOK_ASSIGN;
       // `let y: int = 3;`, `var y = 3;`: another language's declaration
       // keyword. Two names in a row begin no Turf statement, so this is never
       // a valid program; say what Turf writes instead of "missing `;`".
@@ -216,7 +222,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
     if (!Expr) return nullptr;
     if (Parser().CurTok != ';') {
       std::string Hint = "";
-      if (!PossibleKeyword.empty()) {
+      if (!PossibleKeyword.empty() && !UsedAsName) {
         static const std::vector<std::string> Keywords = {
             "if", "while", "for", "mutable", "immutable", "mut", "immut", 
             "return", "compare", "do", "fn", "struct", "enum"};
@@ -347,7 +353,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
     return nullptr;
 
   if (Parser().CurTok != TOK_WHILE) {
-    LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword, "I expected `while` after the body of this `do` loop.\n  Hint: End the loop with its condition: `do { ... } while (cond);`.", SLM::ErrorCategory::CONTROL_FLOW);
+    LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword, "I expected `while` after the body of this `do` loop.\n  Hint: End the loop with its condition: `do { ... } while cond;`.", SLM::ErrorCategory::CONTROL_FLOW);
     return nullptr;
   }
   getNextToken(); // eat 'while'

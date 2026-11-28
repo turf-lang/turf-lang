@@ -543,8 +543,8 @@ static void handleExplainFlagIfPresent(int argc, char **argv) {
     const ErrorCodeEntry *Entry = ErrorCodes::lookupByCode(Code);
     if (!Entry) {
       std::cerr << "Unknown error code: " << Code
-                << "\nRun `turf --explain E0NN` with a code shown in an "
-                   "error's \"[E0NN]\" header, e.g. `turf --explain E001`.\n";
+                << "\nRun `turf explain E0NN` with a code a diagnostic shows in its "
+                   "\"[E0NN]\", e.g. `turf explain E001`.\n";
       std::exit(ExitUsage);
     }
 

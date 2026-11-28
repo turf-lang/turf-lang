@@ -109,7 +109,7 @@ inline bool outcomeOf(const std::string &Word, Outcome &Out) {
 }
 
 inline const char *OutcomeList =
-    "compile_error, warning, no_warnings, panic, exit and error";
+    "`compile_error`, `warning`, `no_warnings`, `panic`, `exit` and `error`";
 
 /// Reads @p Ann into @p Out. Returns what is wrong with its arguments, or ""
 /// when they are well formed. Shape only: whether the function under it can

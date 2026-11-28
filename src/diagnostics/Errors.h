@@ -455,11 +455,16 @@ public:
     bool hasModule = !Suggestions.Module.empty();
 
     if (hasLocal) {
-      result += "\n  " + Colors::BRIGHT_GREEN + "Use a name from this file: ";
+      // The candidates are whatever the lookup could have meant: a local, a
+      // function, a field, a variant, a member of the module the call names,
+      // a built-in type. So the hint names them, not where they come from.
+      const bool One = Suggestions.Local.size() == 1;
+      result += "\n  " + Colors::BRIGHT_GREEN + (One ? "Write " : "Write one of these instead: ");
       for (size_t i = 0; i < Suggestions.Local.size(); ++i) {
         result += Colors::BRIGHT_YELLOW + "`" + Suggestions.Local[i] + "`" + Colors::BRIGHT_GREEN;
         if (i != Suggestions.Local.size() - 1) result += ", ";
       }
+      result += One ? " instead." : ".";
     }
     
     if (hasModule) {

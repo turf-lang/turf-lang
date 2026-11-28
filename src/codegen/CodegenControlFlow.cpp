@@ -314,7 +314,9 @@ Value *DeferExprAST::codegen() {
     // its own children codegen (immediately above). Kept as a defensive
     // diagnostic rather than a crash, mirroring BreakExprAST/
     // ContinueExprAST's identical "used outside of a loop" shape below.
-    ControlFlowError(Loc, "'defer' used outside of any block").raise();
+    ControlFlowError(Loc, "I cannot use `defer` outside of a block.",
+                     "Move the `defer` into the function body whose exit it should run at.")
+        .raise();
     return nullptr;
   }
   PendingDeferFrames.back().push_back(Stmt.get());
@@ -1043,7 +1045,9 @@ Value *CompareExprAST::codegen() {
 
 Value *BreakExprAST::codegen() {
   if (LoopBlocks.empty()) {
-    ControlFlowError(Loc, "'break' used outside of a loop").raise();
+    ControlFlowError(Loc, "I cannot use `break` outside of a loop.",
+                     "Move the `break` into the loop it should leave, or remove it.")
+        .raise();
     return nullptr;
   }
 
@@ -1067,7 +1071,10 @@ Value *BreakExprAST::codegen() {
 
 Value *ContinueExprAST::codegen() {
   if (LoopBlocks.empty()) {
-    ControlFlowError(Loc, "'continue' used outside of a loop").raise();
+    ControlFlowError(Loc, "I cannot use `continue` outside of a loop.",
+                     "Move the `continue` into the loop whose next round it should start, "
+                     "or remove it.")
+        .raise();
     return nullptr;
   }
 
@@ -1091,7 +1098,9 @@ Value *ContinueExprAST::codegen() {
 // ReturnExprAST::codegen
 Value *ReturnExprAST::codegen() {
   if (CurrentFunction == nullptr) {
-    ControlFlowError(Loc, "'return' used outside of a function").raise();
+    ControlFlowError(Loc, "I cannot use `return` outside of a function.",
+                     "Move the `return` into a function body.")
+        .raise();
     return nullptr;
   }
 

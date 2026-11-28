@@ -97,7 +97,7 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
     if (!Spec) {
       std::string List;
       for (size_t I = 0; I < Names.size(); ++I)
-        List += (I ? ", @" : "@") + Names[I];
+        List += (I ? ", `@" : "`@") + Names[I] + "`";
       auto Near = SuggestionIndex::suggestVisible(Ann.Name, Names);
       std::string Hint = Near.empty()
                              ? "Use one of the known annotations: " + List + "."
@@ -125,9 +125,13 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
                             "takes nothing and returns `void` or `!void`. The outcomes are ") +
                     TestAnnotation::OutcomeList + "; the options are " +
                     TestAnnotation::OptionList + "."
-              : std::string("Put the annotation on a declaration it describes, as in "
-                            "`@ownership(acquires)` on a function that returns a "
-                            "fresh allocation."))
+              : Ann.Name == "ownership"
+                  ? std::string("Write `@ownership(acquires)` on a function that returns a "
+                                "fresh allocation, or `@ownership(releases: p)` on one that "
+                                "frees its parameter `p`.")
+                  : std::string("Put the annotation on a declaration it describes, as in "
+                                "`@ownership(acquires)` on a function that returns a "
+                                "fresh allocation."))
           .raise();
   }
 }
@@ -455,7 +459,10 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       SourceLocation ErrLoc = Param.Loc;
       if (Prev) {
         SourceLocation PrevLoc{Prev->DeclLoc.Line, Prev->DeclLoc.Col};
-        DuplicateDeclarationError(ErrLoc, Param.Name, PrevLoc).raise();
+        DuplicateDeclarationError(ErrLoc, Param.Name, PrevLoc)
+            .withHint("Rename one of the two parameters: each parameter of a "
+                      "function needs a name of its own.")
+            .raise();
       } else {
         SyntaxError(ErrLoc, ErrCode::DuplicateDeclaration, "I found `" + Param.Name + "` declared twice.").raise();
       }
@@ -592,19 +599,22 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
       const TurfType *T = Field.Type.get();
       std::string Why;
       if (T->isErrorUnion())
-        Why = "a '!T' (a fallible value)";
+        Why = "a fallible type, `" + T->getName() + "`";
       else if (T->isVoid())
-        Why = "'void'";
+        Why = "`void`";
       else if (const auto *NT = dynamic_cast<const NamedType *>(T);
                NT && SymTable_.isErrorTypeName(NT->getName()))
-        Why = "the error type '" + TypeIdentity::bareName(NT->getName()) + "'";
+        Why = "the error type `" + TypeIdentity::bareName(NT->getName()) + "`";
       if (!Why.empty())
         ErrorPayloadError(
             Field.Loc,
-            "field '" + Field.Name + "' of '" + Where + "' is " + Why + ".",
-            "An error value carries data describing what went wrong, not "
-            "another failure. Use the information itself -- a `string`, an "
-            "`int`, a struct -- as the field's type.")
+            "I cannot give the field `" + Field.Name + "` of `" + Where + "` " + Why + ".",
+            T->isVoid()
+                ? "Give the field a type that holds a value, such as `string` or `int`, "
+                  "or remove it."
+                : "Give the field the information itself, such as a `string`, an `int` "
+                  "or a struct: an error value describes what went wrong, and does not "
+                  "hold another failure.")
             .raise();
     }
   }

@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E044
-// EXPECT-DIAG: Call the called function with exactly 1 argument.
+// EXPECT-DIAG: Pass exactly 1 argument to the called function.
 // A call through an expression is checked like a call through a variable.
 fn inc(x: int): int { return x + 1; }
 fn make(): fn(int): int { return inc; }

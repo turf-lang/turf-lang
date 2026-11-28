@@ -6,7 +6,7 @@ tests/24_first_class_functions/fail_wrong_arity_indirect_call.tr (1 error)
   7 │     return f(x, x);
     │            ━ this call has the wrong number of arguments
 
-  Hint: Call `f` with exactly 1 argument.
+  Hint: Pass exactly 1 argument to `f`.
 
   More: turf explain E044
 

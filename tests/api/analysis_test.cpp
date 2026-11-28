@@ -1342,7 +1342,7 @@ extern fn strlen(s: string): int;
       {"qualified call", "fn main(): int { return vislib::helper(); }",
        "`pub fn helper(...)`"},
       {"symbol import", "import vislib::helper;\nfn main(): int { return 0; }",
-       "in vislib.tr"},
+       "in `vislib.tr`"},
       {"list import", "import vislib::[api, helper];\nfn main(): int { return 0; }",
        "public functions that `vislib` offers: api, pick"},
       {"type annotation",
@@ -1436,23 +1436,23 @@ static void testPrivateInPublic(const ScratchDir &Dir) {
   const Case Cases[] = {
       {"return type",
        "struct Hidden { pub n: int }\npub fn make(): Hidden { return Hidden::default(); }",
-       "public function `make`", "`pub struct Hidden` in pipmod.tr"},
+       "public function `make`", "`pub struct Hidden` in `pipmod.tr`"},
       {"parameter",
        "enum Mode { A }\npub fn start(m: Mode): int { return 1; }",
-       "public function `start`", "`pub enum Mode` in pipmod.tr"},
+       "public function `start`", "`pub enum Mode` in `pipmod.tr`"},
       {"field",
        "struct Inner { pub n: int }\npub struct Outer { pub inner: Inner }",
        "public field `Outer.inner`", "keep the field internal by removing its `pub`"},
       {"generic argument",
        "import list::List;\nstruct H { pub n: int }\npub fn all(): List<H> { return List::default(); }",
-       "public function `all`", "`pub struct H` in pipmod.tr"},
+       "public function `all`", "`pub struct H` in `pipmod.tr`"},
       {"method",
        "struct Token { pub id: int }\npub struct Lexer { pub pos: int }\n"
        "pub fn Lexer.accept(t: Token): int { return t.id; }",
        "public method `Lexer.accept`", "keep the method internal"},
       {"error union",
        "struct R { pub n: int }\npub fn try_make(): !R { return R::default(); }",
-       "public function `try_make`", "`pub struct R` in pipmod.tr"},
+       "public function `try_make`", "`pub struct R` in `pipmod.tr`"},
   };
   for (const auto &C : Cases) {
     Dir.write("pipmod.tr", C.Module);
@@ -1785,16 +1785,16 @@ static void testAnnotationDiagnostics() {
       {"unknown name", "@ownrship(acquires)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
        "E146", "I do not know an annotation named `@ownrship`", "Write `@ownership` instead"},
       {"argument does not fit", "@ownership(acquires)\nfn n(): int { return 0; }\nfn main(): int { return 0; }\n",
-       "E146", "does not return a pointer", "on a declaration it describes"},
+       "E146", "does not return a pointer", "on a function that returns a fresh allocation"},
       {"ffi on a function", "@ffi(macos: x)\nfn g(): int { return 0; }\nfn main(): int { return 0; }\n",
        "E146", "only sit on an `extern fn`", "on a declaration it describes"},
       {"keyword key reaches the owning pass", "@ownership(error: x)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
-       "E146", "the `@ownership` argument `error:`", "on a declaration it describes"},
+       "E146", "the `@ownership` argument `error:`", "`@ownership(releases: p)`"},
       {"malformed is still a syntax error", "@ownership(1 + 2)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
        "E103", "I expected a word or a string", ""},
       // TDP-2-006: each `@test` problem has a hint of its own.
       {"test outcome", "@test(skipped)\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
-       "E146", "I do not know the `@test` outcome `skipped`", "Use one of the outcomes: compile_error"},
+       "E146", "I do not know the `@test` outcome `skipped`", "Use one of the outcomes: `compile_error`"},
       {"test code kind", "@test(compile_error, E172, \"\")\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
        "E146", "`E172` is a warning's", "Write `@test(warning, E172"},
   };
@@ -1951,7 +1951,7 @@ static void testErrorPayloadDiagnostics() {
        "E096", "test for it in a `compare` with `matches IOError::NotFound(..):`"},
       {"field that is an error type",
        "error Outer { Wrapped(cause: IOError) }\nfn main(): int { return 0; }", "E096",
-       "not another failure"},
+       "does not hold another failure"},
       {"bare variant pattern over a fielded variant",
        "fn f(): int { immut v: int = open(\"x\") recover as err run { compare err { "
        "matches IOError::NotFound: return 1; done otherwise: return 2; } }; return v; }\n"

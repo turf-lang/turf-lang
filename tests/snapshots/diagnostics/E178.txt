@@ -16,5 +16,7 @@ tests/49_annotations/deprecated_warns_on_call.tr (2 warnings)
   18 │     return add_old(1, 2) - 3;
      │            ━━━━━━━ this is deprecated
 
+  Hint: Change this use the way the deprecation says. To keep it for now, pass `--allow E172`.
+
   More: turf explain E172
 

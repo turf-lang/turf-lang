@@ -6,7 +6,7 @@ tests/15_enums/fail_cast_out_of_range.tr (1 error)
   15 │     immut c: Color = 99 to Color;
      │                      ━━ this value is not a variant of the enum
 
-  Hint: Use one of the variants of `Color` by name, e.g. `Color::...`.
+  Hint: Use one of the variants of `Color` by name, e.g. `Color::Red`.
 
   More: turf explain E127
 

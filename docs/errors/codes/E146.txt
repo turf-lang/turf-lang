@@ -3,7 +3,7 @@ An annotation the declaration under it cannot carry
     @ownrship(acquires)
     pub extern fn malloc(size: int): void*;
     // ERROR [E146]: I do not know an annotation named `@ownrship`.
-    //   Hint: Write `@ownership` instead, or use one of the known annotations: @ownership, @ffi.
+    //   Hint: Write `@ownership` instead, or use one of the known annotations: `@ownership`, `@ffi`.
 
 An annotation, `@name(arguments)` written on the line before a function or an
 `extern fn`, tells the compiler a fact about that declaration. The compiler

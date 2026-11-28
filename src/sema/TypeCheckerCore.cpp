@@ -859,11 +859,17 @@ bool TypeChecker::inferArithmeticType(SourceLocation Loc, int Op,
     // this call passed an int. Naming both possibilities here avoids the
     // false impression that no '+' overload exists at all when one
     // actually does, just not for this exact pairing.
+    // The result type is the operator's to choose; the struct operand's own
+    // type is the likeliest, and a real type reads better than a placeholder.
+    const std::string Result = (LhsTy->isStruct() ? LhsTy : RhsTy)->getName();
+    const bool Numeric = (LhsTy->isInt() || LhsTy->isDouble() || RhsTy->isInt() ||
+                          RhsTy->isDouble());
     Hint = "Declare `operator " + OpToDisplayString(Op) + "(a: " +
-           LhsTy->getName() + ", b: " + RhsTy->getName() +
-           "): T { ... }`, or make the operands match an existing overload's "
-           "parameter types exactly: an operator never converts an `int` to a "
-           "`double`.";
+           LhsTy->getName() + ", b: " + RhsTy->getName() + "): " + Result +
+           " { ... }`, or make the operands match an existing overload's "
+           "parameter types exactly" +
+           std::string(Numeric ? ": an operator never converts an `int` to a `double`."
+                               : ".");
   }
   reportError(Loc,
               codeForMismatch(LhsTy, RhsTy, ErrCode::ArithmeticOperand),

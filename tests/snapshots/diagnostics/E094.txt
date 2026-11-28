@@ -13,13 +13,13 @@ tests/45_pattern_matching/20_unreachable_arm_after_catch_all_warns.tr (2 warning
 
   More: turf explain E094
 
-● I can never reach the code in `compare.end` inside `main`.
+● I can never reach the code after this `compare` in `main`.
   warning [E074] unreachable block · tests/45_pattern_matching/20_unreachable_arm_after_catch_all_warns.tr:19:5
 
   19 │     return 0;
      │     ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this code.
 
   More: turf explain E074
 

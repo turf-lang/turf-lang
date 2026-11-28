@@ -10,13 +10,13 @@ tests/14_cfg_analysis/33_do_while_nested_true_inner_break_outer_warns.tr (2 warn
 
   More: turf explain E159
 
-● I can never reach the code in `dowhile.end` inside `main`.
+● I can never reach the code after this `do ... while` loop in `main`.
   warning [E074] unreachable block · tests/14_cfg_analysis/33_do_while_nested_true_inner_break_outer_warns.tr:26:5
 
   26 │     return 0;
      │     ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: The loop before it never ends: give it a `break` or a condition that can become false, or remove the code after it.
 
   More: turf explain E074
 

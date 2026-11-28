@@ -1,12 +1,12 @@
 tests/14_cfg_analysis/41_unreachable_block_and_dead_branch_warn.tr (4 warnings)
 
-● I can never reach the code in `while.end` inside `pick`.
+● I can never reach the code after this `while` loop in `pick`.
   warning [E074] unreachable block · tests/14_cfg_analysis/41_unreachable_block_and_dead_branch_warn.tr:11:5
 
   11 │     if x > 0 {
      │     ━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: The loop before it never ends: give it a `break` or a condition that can become false, or remove the code after it.
 
   More: turf explain E074
 
@@ -20,23 +20,23 @@ tests/14_cfg_analysis/41_unreachable_block_and_dead_branch_warn.tr (4 warnings)
 
   More: turf explain E075
 
-● I can never reach the code in `if.then` inside `pick`.
+● I can never reach the body of this `if` in `pick`.
   warning [E074] unreachable block · tests/14_cfg_analysis/41_unreachable_block_and_dead_branch_warn.tr:12:9
 
   12 │         return 2;
      │         ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this code.
 
   More: turf explain E074
 
-● I can never reach the code in `if.end` inside `pick`.
+● I can never reach the code after this `if` in `pick`.
   warning [E074] unreachable block · tests/14_cfg_analysis/41_unreachable_block_and_dead_branch_warn.tr:14:5
 
   14 │     return 3;
      │     ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this code.
 
   More: turf explain E074
 

@@ -6,7 +6,7 @@ tests/55_compiler_fixes/fail_fix_none_when_ambiguous.tr (1 error)
   8 │     return cax - 1;
     │            ━━━ nothing of this name is in scope
 
-  Hint: Use a name from this file: `car`, `cat`
+  Hint: Write one of these instead: `car`, `cat`.
 
   More: turf explain E040
 

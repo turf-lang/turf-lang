@@ -6,7 +6,7 @@ tests/04_control_flow/fail_do_while_missing_while.tr (1 error)
   9 │ }
     │ ━ something else is expected here
 
-  Hint: End the loop with its condition: `do { ... } while (cond);`.
+  Hint: End the loop with its condition: `do { ... } while cond;`.
 
   More: turf explain E110
 

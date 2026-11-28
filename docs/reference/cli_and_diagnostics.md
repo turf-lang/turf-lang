@@ -605,7 +605,7 @@ greet.tr (1 error)
   6 │     printline("Hello, " + nmae + "!");
     │                           ━━━━ nothing of this name is in scope
 
-  Hint: Use a name from this file: `name`
+  Hint: Write `name` instead.
   Fix: replace 'nmae' with 'name'
   6 │     printline("Hello, " + name + "!");
     │                           ━━━━
@@ -669,7 +669,7 @@ Output that matches the text of diagnostics (a script, an editor extension) will
 
 ```text
 $ turfc main.tr --check --diagnostics=json
-{"category":"undeclared variable","code":"E040","denied":false,"file":"main.tr","fix":{"description":"replace 'nmae' with 'name'","edits":[{"file":"main.tr","replacement":"name","span":{"end":{"column":16,"line":4},"start":{"column":12,"line":4}}}],"flags":[],"tier":"proven"},"hint":"Use a name from this file: `name`","label":"nothing of this name is in scope","message":"I cannot find anything named `nmae`.","related":[],"severity":"error","span":{"end":{"column":16,"line":4},"start":{"column":12,"line":4}},"title":null,"version":"1.2"}
+{"category":"undeclared variable","code":"E040","denied":false,"file":"main.tr","fix":{"description":"replace 'nmae' with 'name'","edits":[{"file":"main.tr","replacement":"name","span":{"end":{"column":16,"line":4},"start":{"column":12,"line":4}}}],"flags":[],"tier":"proven"},"hint":"Write `name` instead.","label":"nothing of this name is in scope","message":"I cannot find anything named `nmae`.","related":[],"severity":"error","span":{"end":{"column":16,"line":4},"start":{"column":12,"line":4}},"title":null,"version":"1.2"}
 ```
 
 | Field | Value |
@@ -762,7 +762,7 @@ typo.tr (1 error)
   3 │     return contaner;
     │            ━━━━━━━━ nothing of this name is in scope
 
-  Hint: Use a name from this file: `container`
+  Hint: Write `container` instead.
   Fix: replace 'contaner' with 'container'
   3 │     return container;
     │            ━━━━━━━━━
@@ -1017,13 +1017,13 @@ fn main(): int {
 ```
 
 ```text
-● This code comes after a return/break/continue, so I can never reach it.
+● This code comes after a `return`, so I can never reach it.
   error [E012] statement after terminator · main.tr:2:5
 
   2 │     return 0;
     │     ━━━━━━ nothing after the statement before this runs
 
-  Hint: Delete this code or move it before the `return/break/continue` statement.
+  Hint: Delete this code or move it before the `return` statement.
 ```
 
 ### Unreachable code (E074)
@@ -1044,13 +1044,13 @@ fn main(): int {
 ```
 
 ```text
-● I can never reach the code in `while.end` inside `pick`.
+● I can never reach the code after this `while` loop in `pick`.
   warning [E074] unreachable block · main.tr:5:5
 
   5 │     return 2;
     │     ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: The loop before it never ends: give it a `break` or a condition that can become false, or remove the code after it.
 
   More: turf explain E074
 ```
@@ -1298,7 +1298,7 @@ A few more warnings come from simpler checks that look at one expression or stat
 
 | Code | Warning | Fires on |
 |---|---|---|
-| E167 | `I found '/' used with zero, which will crash at runtime.` | a literal `0` as the divisor of `/` or `%` |
+| E167 | `I found '/' with a zero on its right, so this panics every time it runs.` | a literal `0` as the divisor of `/` or `%` |
 | E156 | `` `k` is assigned to itself, so this does nothing. `` | `k = k;` |
 | E166 | `` `x` is compared with itself, so the result is always true (unless the value can be NaN). `` | `x == x`, `x < x` and so on |
 | E155 | `` `b == true` is the same as `b`. `` | `x == true`, `x != false` |

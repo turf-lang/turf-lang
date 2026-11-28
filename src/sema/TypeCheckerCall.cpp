@@ -1466,9 +1466,9 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
                           std::to_string(ParamTypes.size()) + " argument" +
                           (ParamTypes.size() == 1 ? "" : "s") + ", and this call passes " +
                           std::to_string(ArgCount) + ".",
-                      {}, "Call " + ShownIn + " with exactly " +
+                      {}, "Pass exactly " +
                           std::to_string(ParamTypes.size()) + " argument" +
-                          (ParamTypes.size() == 1 ? "" : "s") + ".",
+                          (ParamTypes.size() == 1 ? "" : "s") + " to " + ShownIn + ".",
                       "");
           setType(&Node, nullptr);
           return;
@@ -2846,9 +2846,15 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                               std::to_string(ArgCount) + "."
                         : "An array has no method `" + MethodName + "`.",
                     {},
-                    "Use one of the 2 methods of `" + BaseTy->getName() +
-                        "`, `length()` and `copy()`, and slice first for some "
-                        "of its elements: `arr[1..3].copy()`.",
+                    IsBuiltinName
+                        ? "Call `" + MethodName + "()` with no arguments" +
+                              (MethodName == "copy"
+                                   ? std::string(". To copy some of the elements, slice "
+                                                 "first: `arr[1..3].copy()`.")
+                                   : std::string("."))
+                        : "Use one of the 2 methods of `" + BaseTy->getName() +
+                              "`, `length()` and `copy()`, and slice first for some "
+                              "of its elements: `arr[1..3].copy()`.",
                     "");
       } else if (NamedCandidates.empty()) {
         reportError(Node.getLoc(), ErrCode::MethodOnNonStruct,

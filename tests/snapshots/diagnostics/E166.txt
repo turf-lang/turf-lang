@@ -6,7 +6,7 @@ tests/18_operator_overload/19_generic_operator_user_struct_forms.tr (1 warning)
   67 │     test::assert(ci == ci, "Cell<int> == Cell<int>");
      │                     ━━ this compares a value with itself
 
-  Hint: Compare `ci` with a different variable.
+  Hint: Compare `ci` with a different value.
 
   More: turf explain E166
 

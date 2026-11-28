@@ -6,7 +6,7 @@ tests/04_control_flow/fail_break_outside_loop.tr (1 error, 1 warning)
   5 │         break;
     │         ━━━━━ this is not inside a loop or a function
 
-  Hint: Move `break` and `continue` inside a loop, and `return` inside a function.
+  Hint: Move the `break` into the loop it should leave, or remove it.
 
   More: turf explain E007
 

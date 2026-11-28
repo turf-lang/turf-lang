@@ -7,7 +7,7 @@ tests/07_functions_modules/visibility/fail_private_method_call.tr (1 error)
     │              ━━━━━━ this is private to its module
 
   Note: declared in module `visibility_lib_module` without `pub`  tests/07_functions_modules/visibility/visibility_lib_module.tr:35:10
-  Hint: Mark `Shown.hidden` as `pub` in visibility_lib_module.tr with `pub fn Shown.hidden(...)`, if other modules are meant to use it. Otherwise, use one of the public methods that `Shown` offers: get, make.
+  Hint: Mark `Shown.hidden` as `pub` in `visibility_lib_module.tr` with `pub fn Shown.hidden(...)`, if other modules are meant to use it. Otherwise, use one of the public methods that `Shown` offers: get, make.
 
   Read this one in full before you patch it: turf explain E088
 

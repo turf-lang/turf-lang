@@ -6,7 +6,7 @@ tests/55_compiler_fixes/fail_fix_unknown_method.tr (1 error)
   14 │     c.bmup();
      │       ━━━━ the struct has no method of this name
 
-  Hint: Use a name from this file: `bump`
+  Hint: Write `bump` instead.
   Fix: replace 'bmup' with 'bump'
   14 │     c.bump();
      │       ━━━━

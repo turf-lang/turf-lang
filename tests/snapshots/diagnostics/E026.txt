@@ -6,7 +6,7 @@ tests/02_resolver/fail_builtin_typo.tr (1 error)
   7 │     io::pritn("Testing builtin typo");
     │         ━━━━━ the module has no function of this name
 
-  Hint: Use a name from this file: `print`
+  Hint: Write `print` instead.
   Fix: replace 'pritn' with 'print'
   7 │     io::print("Testing builtin typo");
     │         ━━━━━

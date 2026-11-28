@@ -1033,12 +1033,16 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
     if (const auto *Prev = SymTable_.lookupCurrentFileConstant(Var.getName())) {
       DuplicateDeclarationError(NameAt, Var.getName(),
                                 toSourceLocation(Prev->DeclLoc))
+          .withHint("A module constant is declared once and never changes: remove "
+                        "this declaration, or give it a different name.")
           .raise();
       return;
     }
   } else if (const auto *Prev =
                  SymTable_.findModuleConstant(ModuleName, Var.getName())) {
     DuplicateDeclarationError(NameAt, Var.getName(), toSourceLocation(Prev->DeclLoc))
+        .withHint("A module constant is declared once and never changes: remove "
+                  "this declaration, or give it a different name.")
         .raise();
     return;
   }
@@ -1394,11 +1398,11 @@ void detectStructLayoutCycles(
         for (size_t I = Start; I + 1 < PathNames.size(); ++I) {
           const StructField *F = findField(ByName.at(PathNames[I]), PathFields[I]);
           if (F)
-            Err.withRelated(F->NameLoc, "field `" + PathNames[I] + "::" +
+            Err.withRelated(F->NameLoc, "field `" + displayStructName(PathNames[I]) + "::" +
                                             F->Name + "` has type `" +
                                             F->Type->getName() + "`");
         }
-        Err.withRelated(Field.NameLoc, "field `" + Name + "::" + Field.Name +
+        Err.withRelated(Field.NameLoc, "field `" + displayStructName(Name) + "::" + Field.Name +
                                           "` has type `" +
                                           Field.Type->getName() + "`");
         Err.raise();

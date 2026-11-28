@@ -622,7 +622,7 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
   // --- NO-CODE ---------------------------------------------------------
   if (Codeless > 0 && !Has("NO-CODE") && !Has("WRONG-REASON")) {
     Out.push_back("DIAG-POLICY: " + Key + " makes the compiler print " + std::to_string(Codeless) +
-                  " error(s) with no [Exxx] code -- a beginner cannot 'turf --explain' those.");
+                  " error(s) with no [Exxx] code -- a beginner cannot 'turf explain' those.");
     Out.push_back("  List it as NO-CODE in tests/DIAGNOSTIC_GAPS.txt (and pin its message text with "
                   "'// EXPECT-DIAG: <text>'), or give the error a code.");
     Bad = true;
@@ -653,7 +653,7 @@ std::vector<std::string> Register::checkDiagPolicy(const std::string &Source, co
   // --- GENERIC-CODE ----------------------------------------------------
   if (!CatchAll.empty() && !Has("GENERIC-CODE") && !Has("WRONG-REASON")) {
     Out.push_back("DIAG-POLICY: " + Key + " reports '" + CatchAll +
-                  "' under E066, the type-mismatch catch-all, so a beginner's 'turf --explain E066' "
+                  "' under E066, the type-mismatch catch-all, so a beginner's 'turf explain E066' "
                   "will not describe it.");
     Out.push_back("  List it as GENERIC-CODE (code=E066 title=\"" + CatchAll +
                   "\") in tests/DIAGNOSTIC_GAPS.txt, or give that mistake its own code.");

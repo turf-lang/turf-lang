@@ -6,7 +6,7 @@ tests/42_caller_location/fail_at_decorator_unsupported.tr (1 error)
   5 │ @intrinsic("foo")
     │ ━ this annotation is not valid
 
-  Hint: Use one of the known annotations: @ownership, @ffi, @deprecated, @test.
+  Hint: Use one of the known annotations: `@ownership`, `@ffi`, `@deprecated`, `@test`.
 
   More: turf explain E146
 

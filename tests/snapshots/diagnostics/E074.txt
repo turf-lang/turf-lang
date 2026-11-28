@@ -1,12 +1,12 @@
 tests/15_enums/local_type_declarations.tr (1 warning)
 
-● I can never reach the code in `compare.end` inside `classify`.
+● I can never reach the code after this `compare` in `classify`.
   warning [E074] unreachable block · tests/15_enums/local_type_declarations.tr:28:5
 
   28 │     return 99;
      │     ━━━━━━ this block never runs
 
-  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this block.
+  Hint: Check whether an `if` condition can never be true, or whether a `return` comes before this code.
 
   More: turf explain E074
 

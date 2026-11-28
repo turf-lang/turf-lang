@@ -192,6 +192,14 @@ inline std::vector<std::string> suggestFromCandidates(
   // candidates are offered: a farther one beside them is noise.
   for (auto &M : Matches)
     M.second = getDamerauLevenshteinDistance(Query, M.first);
+  // A name is offered only when at most half of the shorter of the two
+  // names differs: `Point` is not a misspelt `int`, nor `N` a misspelt `v`.
+  Matches.erase(std::remove_if(Matches.begin(), Matches.end(),
+                               [&](const auto &M) {
+                                 const size_t Shorter = std::min(Query.size(), M.first.size());
+                                 return static_cast<size_t>(M.second) * 2 > Shorter;
+                               }),
+                Matches.end());
   std::sort(Matches.begin(), Matches.end(), [](const auto &A, const auto &B) {
     if (A.second != B.second)
       return A.second < B.second;

@@ -2,6 +2,7 @@
 #define ERRORS_STRUCT_H
 
 #include "diagnostics/Errors.h"
+#include "diagnostics/InstantiationNames.h"
 
 /**
  * @brief A struct instance method call (`x.method(...)`) names a method that
@@ -328,8 +329,13 @@ public:
    *                    "A"} for a mutual A/B cycle, or {"A", "A"} for a
    *                    direct self-cycle. Rendered verbatim as "A -> B -> A".
    */
-  StructLayoutCycleError(SourceLocation Loc, const std::string &StructName,
+  StructLayoutCycleError(SourceLocation Loc, const std::string &MangledName,
                          const std::vector<std::string> &CyclePath)
+      : StructLayoutCycleError(Loc, displayStructName(MangledName), CyclePath, 0) {}
+
+private:
+  StructLayoutCycleError(SourceLocation Loc, const std::string &StructName,
+                         const std::vector<std::string> &CyclePath, int)
       : TurfError(Loc, Colors::BRIGHT_RED + "I cannot let the struct `" +
                            Colors::CYAN + StructName + Colors::BRIGHT_RED +
                            "` contain itself by value." +
@@ -338,7 +344,7 @@ public:
     std::string Path;
     for (size_t i = 0; i < CyclePath.size(); ++i) {
       if (i) Path += Colors::BRIGHT_GREEN + " -> " + Colors::CYAN;
-      Path += CyclePath[i];
+      Path += displayStructName(CyclePath[i]);
     }
     Message += "\n  " + Colors::BRIGHT_GREEN + "cycle: " + Colors::CYAN +
                Path + Colors::RESET;

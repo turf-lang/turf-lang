@@ -1362,6 +1362,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
                   "Write `immut` for a module constant (`pub immut` to share it), "
                   "or move the variable into the function that changes it.");
     Err.withCode(ErrCode::MisplacedVisibility);
+    Err.withLabel("a module-level variable cannot be `" + Word + "`");
     Err.withTokenFixIt(MutLoc, Word, "immut");
     // Past the `mut` first: recovery stops AT a `mut` (main.cpp), so raising
     // on it would find the same token again, forever.

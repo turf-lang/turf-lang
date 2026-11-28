@@ -642,7 +642,7 @@ void CFGBuilder::visitExpr(ExprAST *E) {
   // If so, statements after it are unreachable - report error immediately
   if (!CurrentBlock || CurrentBlock->hasExplicitTerminator()) {
     // Report the error using the location of the last terminator we encountered
-    StatementAfterTerminatorError(LastTerminatorLoc, "return/break/continue")
+    StatementAfterTerminatorError(LastTerminatorLoc, LastTerminatorWord)
         .raise();
     return;
   }
@@ -1285,6 +1285,7 @@ void CFGBuilder::visitReturn(ExprAST *E) {
   // After the value is computed, every enclosing scope's defers run.
   emitDeferredRuns(0);
   LastTerminatorLoc = Ret->getLoc();
+  LastTerminatorWord = "return";
   CurrentBlock->setTerminator(TerminatorKind::Return, LastTerminatorLoc);
 
   // Link to exit block
@@ -1300,13 +1301,16 @@ void CFGBuilder::visitBreak(ExprAST *E) {
     return;
 
   if (!LoopBreakTarget) {
-    ControlFlowError(Brk->getLoc(), "I cannot use `break` outside of a loop.").raise();
+    ControlFlowError(Brk->getLoc(), "I cannot use `break` outside of a loop.",
+                     "Move the `break` into the loop it should leave, or remove it.")
+        .raise();
     return;
   }
 
   emitDeferredRuns(LoopDeferDepth); // the loop body's scopes, then jump
   CurrentBlock->addStatement(Brk);
   LastTerminatorLoc = Brk->getLoc();
+  LastTerminatorWord = "break";
   CurrentBlock->setTerminator(TerminatorKind::Break, LastTerminatorLoc);
   CurrentCFG->addEdge(CurrentBlock, LoopBreakTarget);
 
@@ -1320,13 +1324,17 @@ void CFGBuilder::visitContinue(ExprAST *E) {
     return;
 
   if (!LoopContinueTarget) {
-    ControlFlowError(Cont->getLoc(), "I cannot use `continue` outside of a loop.").raise();
+    ControlFlowError(Cont->getLoc(), "I cannot use `continue` outside of a loop.",
+                     "Move the `continue` into the loop whose next round it should start, "
+                     "or remove it.")
+        .raise();
     return;
   }
 
   emitDeferredRuns(LoopDeferDepth);
   CurrentBlock->addStatement(Cont);
   LastTerminatorLoc = Cont->getLoc();
+  LastTerminatorWord = "continue";
   CurrentBlock->setTerminator(TerminatorKind::Continue, LastTerminatorLoc);
   CurrentCFG->addEdge(CurrentBlock, LoopContinueTarget);
 

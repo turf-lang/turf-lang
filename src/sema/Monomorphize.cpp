@@ -4,11 +4,13 @@
 #include "frontend/ASTDiff.h"
 #include "diagnostics/Errors.h"
 #include "diagnostics/ErrorsMonomorphize.h"
+#include "diagnostics/InstantiationNames.h"
 #include "frontend/Parser.h" // IsLibStdWarningLocation(): which hop of a chain is user code
 #include "resolve/Resolver.h"
 #include "resolve/SymbolTable.h" // Symbols() -- RegisterType()'s target, distinct from Resolver's own SymTable_
 #include "sema/TypeChecker.h"
 #include "sema/TypeWalk.h" // SMP-002: shared substitute() walker
+#include <cctype>
 #include "sema/TypeCheckerInternal.h" // recordGenericFieldInstantiations(): a clone's own generic fields
 
 #include <algorithm>
@@ -69,6 +71,17 @@ std::string describeRequest(const InstantiationRequest &Req) {
   if (Dot == std::string::npos)
     return Key + Args;
   return Key.substr(0, Dot) + Args + Key.substr(Dot);
+}
+
+// How the user writes a call of this instantiation: `twice::<bool>(...)`
+// for a free function, whose type arguments follow `::`; a method or a
+// struct reads as describeRequest() does.
+std::string describeCallOf(const InstantiationRequest &Req) {
+  if (Req.Kind != InstantiationKind::FreeFunction || Req.TypeArgs.empty())
+    return describeRequest(Req);
+  std::string S = describeRequest(Req);
+  const size_t Open = S.find('<');
+  return S.substr(0, Open) + "::" + S.substr(Open) + "(...)";
 }
 
 std::vector<std::string>
@@ -719,14 +732,29 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
     const auto Chain = Collector.chainTo(Entry);
     const size_t Anchor = anchorIndex(Chain);
 
-    std::string FullMsg = "In this instantiation: " + InnerMsg;
+    // "In this instantiation: the type `int` ...": a message opening with
+    // "The"/"An"/"A" reads on after the colon; "I" and a quoted name stay.
+    std::string Inner = InnerMsg;
+    size_t Text = 0; // past any colour codes the message starts with
+    while (Inner.compare(Text, 2, "\x1b[") == 0) {
+      const size_t End = Inner.find('m', Text);
+      if (End == std::string::npos)
+        break;
+      Text = End + 1;
+    }
+    for (const char *Lead : {"The ", "An ", "A "})
+      if (Inner.compare(Text, std::string(Lead).size(), Lead) == 0) {
+        Inner[Text] = static_cast<char>(std::tolower(static_cast<unsigned char>(Inner[Text])));
+        break;
+      }
+    std::string FullMsg = "In this instantiation: " + Inner;
     // The inner error's own hint becomes this one's; without one, say what to
     // change at the instantiation (DX-3, issue #291).
     SemanticError Err(
         Chain[Anchor]->Request.Site, FullMsg,
         !InnerHint.empty()
             ? InnerHint
-            : "Call `" + describeRequest(Entry.Request) +
+            : "Call `" + describeCallOf(Entry.Request) +
                   "` with types its body works for, or change the body of `" +
                   Entry.Request.DeclKey + "` so it accepts these types.");
     // The mistake is the inner error's (`<` on a struct is E124), not a
@@ -1481,6 +1509,7 @@ bool drainStructRequests(
     // clone (below) treats it as fully concrete, same contract as
     // FuncDefExprAST::clearTypeParams() (S12a).
     Clone->setName(instantiatedDeclName(Entry.Request.DeclKey, Entry.Request.TypeArgs));
+    recordInstantiationDisplayName(Clone->getName(), describeRequest(Entry.Request));
     Clone->clearTypeParams();
 
     // Per-instantiation acyclicity -- BEFORE registering the new type, so a

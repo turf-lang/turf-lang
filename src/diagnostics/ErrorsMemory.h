@@ -82,8 +82,8 @@ public:
                       Colors::BRIGHT_RED + "` of `" + Colors::CYAN + Name +
                       Colors::BRIGHT_RED + "`, which might be `null` here." +
                       Colors::RESET,
-                  "Add a null check first, for example `if (" + Name +
-                      " != null) { ... }`, and " + hintVerb(Kind) + " `." +
+                  "Add a null check first, for example `if " + Name +
+                      " != null { ... }`, and " + hintVerb(Kind) + " `." +
                       MemberName + (Kind == Member::Method ? "()" : "") +
                       "` only inside it.") {
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
@@ -105,7 +105,7 @@ public:
                       "`, which might be `null`." + Colors::RESET,
                   "Store it in a variable and check that, because a null check "
                   "works only on a variable or a field (`a.next`): `mut r: " + TypeName +
-                      " = ...; if (r != null) { ... r." + MemberName +
+                      " = ...; if r != null { ... r." + MemberName +
                       (Kind == Member::Method ? "()" : "") + " ... }`.") {
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
   }
@@ -147,8 +147,8 @@ public:
                                : "I cannot cast `" + Colors::CYAN + Name +
                                      Colors::BRIGHT_RED + "` to a non-null reference here") +
                       ", because it might be `null`." + Colors::RESET,
-                  "Narrow it first with a direct null check, for example `if (" +
-                      Name + " != null) { ... " + Name +
+                  "Narrow it first with a direct null check, for example `if " +
+                      Name + " != null { ... " + Name +
                       (CopyOut ? " to T" : " to &T") +
                       " ... }`, so the cast runs only where it is "
                       "known to be safe.") {
@@ -172,9 +172,12 @@ public:
                   U == Use::Deferred
                       ? "Check it inside the deferred statement and cast there: `defer if " +
                             Name + " != null { ... " + Name + " to &T ... }`."
-                      : "Check it first, `if " + Name + " != null { ... }`, and use it "
-                            "inside. A check on a field holds until the next call or "
-                            "the next write to a field of that name.") {
+                      : "Check it first, `if " + Name + " != null { ... }`, and use it inside." +
+                            std::string(Name.find('.') != std::string::npos
+                                            ? " A check on a field holds until the next call or "
+                                              "the next write to a field of that name."
+                                            : " A check on a variable holds until the variable "
+                                              "is assigned again.")) {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
   }
 
@@ -192,7 +195,7 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   "Store it in a variable, check it, and cast inside the "
                   "check, because a null check works only on a variable or a field (`a.next`): "
-                  "`mut r: " + TypeName + " = ...; if (r != null) { ... r " +
+                  "`mut r: " + TypeName + " = ...; if r != null { ... r " +
                       (CopyOut ? "to T" : "to &T") + " ... }`.") {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
   }

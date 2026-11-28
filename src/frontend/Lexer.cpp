@@ -612,7 +612,7 @@ static std::string restyle(const std::string &Text, const std::string &Base) {
 //     3 │     mut p: Piont = Point::default();
 //       │            ━━━━━ no type of this name
 //
-//     Hint: Use a name from this file: `Point`
+//     Hint: Write `Point` instead.
 //     Fix: ...
 //     More: turf explain E042
 //

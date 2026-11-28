@@ -8,7 +8,7 @@ tests/39_nullable_references/fail_deref_without_check.tr (1 error)
   8 │     return b.val;
     │            ━ this may be `null`
 
-  Hint: Add a null check first, for example `if (b != null) { ... }`, and access `.val` only inside it.
+  Hint: Add a null check first, for example `if b != null { ... }`, and access `.val` only inside it.
 
   More: turf explain E081
 

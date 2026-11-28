@@ -212,7 +212,7 @@ restore_main
 expect_rc "private function of a dependency" priv 1
 expect_out "private function of a dependency" priv "[E088"
 expect_out "private function of a dependency" priv "is private to module \`geometry\`"
-expect_out "private function of a dependency" priv "as \`pub\` in geometry.tr"
+expect_out "private function of a dependency" priv "as \`pub\` in \`geometry.tr\`"
 
 # --- the unsafe bit (F-PKG-4) ---------------------------------------------------
 printf 'unsafe module;\npub fn raw(): int {\n    mut p: int* = null;\n    return 1;\n}\n' > geometry/src/rawmod.tr
