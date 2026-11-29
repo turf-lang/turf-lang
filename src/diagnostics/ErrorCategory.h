@@ -39,7 +39,7 @@ struct DiagnosticHints {
   // in this diagnostic that are NOT already visible by reading the pinned
   // source lines -- e.g. a `guess`-inferred local's resolved type, which the
   // declaration line itself never spells out. Sourced directly from
-  // TypeChecker::NodeTypes_/VariableSymbol::WasGuessInferred at the call
+  // the TypeChecker's inferred types/VariableSymbol::WasGuessInferred at the call
   // site that already computed them, not re-inferred here.
   std::vector<std::string> KnownTypes;
 

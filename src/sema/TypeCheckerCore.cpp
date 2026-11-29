@@ -104,10 +104,11 @@ void unitTestErrorHandler(SourceLocation, const char *, const std::string &Msg,
 // ─── Constructors ─────────────────────────────────────────────────────────────
 
 TypeChecker::TypeChecker(const ResolverSymbolTable &RST)
-    : RST_(RST), ErrorHandler_(productionErrorHandler) {}
+    : TypeChecker(RST, productionErrorHandler) {}
 
 TypeChecker::TypeChecker(const ResolverSymbolTable &RST, ErrorHandler Handler)
-    : RST_(RST), ErrorHandler_(std::move(Handler)) {}
+    : RST_(RST), OwnModel_(Model() ? nullptr : std::make_unique<SemanticModel>()),
+      Model_(OwnModel_ ? OwnModel_.get() : Model()), ErrorHandler_(std::move(Handler)) {}
 
 
 void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
@@ -157,13 +158,12 @@ void TypeChecker::check(ExprAST *Node) {
 // ─── Type query helpers ───────────────────────────────────────────────────────
 
 TurfTypePtr TypeChecker::getType(const ExprAST *Node) const {
-  auto It = NodeTypes_.find(Node);
-  return It != NodeTypes_.end() ? It->second : nullptr;
+  return Node ? Model_->typeOf(Node->getNodeID()) : nullptr;
 }
 
 
 bool TypeChecker::hasType(const ExprAST *Node) const {
-  return NodeTypes_.count(Node) > 0;
+  return Node && Model_->hasType(Node->getNodeID());
 }
 
 
@@ -171,7 +171,7 @@ void TypeChecker::setType(const ExprAST *Node, TurfTypePtr Ty) {
   assert(Node && "setType: null node");
   if (AnalysisFacts *F = Facts())
     F->noteType(Node->getNodeID(), Ty && Ty->isInt());
-  NodeTypes_[Node] = std::move(Ty);
+  Model_->setType(Node->getNodeID(), std::move(Ty));
 }
 
 

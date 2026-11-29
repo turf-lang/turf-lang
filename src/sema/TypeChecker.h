@@ -16,9 +16,9 @@
  * ──────────────────
  *  - No Codegen or LLVM IR header is included here; the only LLVM include is
  *    llvm/ADT/APSInt.h, for literal folding.
- *  - Inferred types are stored in NodeTypes_ (read back with getType()); the
- *    pass also writes some results onto nodes (e.g. resolved call targets)
- *    for Codegen.
+ *  - Inferred types are stored in the compilation's SemanticModel
+ *    (SemanticModel.h, read back with getType()); the pass also writes some
+ *    results onto nodes (e.g. resolved call targets) for Codegen.
  *  - Error reporting uses a pluggable ErrorHandler callback.  The default
  *    handler raises a TypeError (Errors.h); a test can install one that
  *    throws instead.
@@ -69,6 +69,7 @@
 #include "frontend/ASTVisitor.h"
 #include "frontend/Lexer.h" // for SourceLocation, RelatedLocation
 #include "resolve/ResolverSymbolTable.h"
+#include "sema/SemanticModel.h"
 #include "sema/Types.h"
 #include "sema/TypeWalk.h"
 
@@ -221,8 +222,8 @@ public:
    * whatever push/pop pairs were mid-flight (visitFuncDef()'s
    * ReturnTypeStack_ push, visitCompare()'s MachineNarrowStack_ push,
    * visitFor()'s LoopVarTypes_ insert), leaving them non-empty/stale for
-   * the NEXT top-level declaration's type-checking. Does NOT clear
-   * NodeTypes_ or HadError_ -- those are meant to accumulate across the
+   * the NEXT top-level declaration's type-checking. Does NOT clear the
+   * recorded types or HadError_ -- those are meant to accumulate across the
    * whole checkAll() call, not reset per-declaration.
    */
   void resetForRecovery() {
@@ -894,10 +895,10 @@ private:
   /// Reference to the symbol table filled by the Resolver.
   const ResolverSymbolTable &RST_;
 
-  /// Map from AST node pointer to its inferred type.
-  /// Pointer stability: we only ever store nodes whose lifetime is managed
-  /// by the AST owning the unique_ptrs, so raw pointers are safe here.
-  std::unordered_map<const ExprAST *, TurfTypePtr> NodeTypes_;
+  /// Where inferred types go: the current compilation's model (Model()), or,
+  /// for a checker built outside any compilation (a unit test), one of its own.
+  std::unique_ptr<SemanticModel> OwnModel_;
+  SemanticModel *Model_;
 
   /// Pluggable error reporter (default = TypeError::raise()).
   ErrorHandler ErrorHandler_;

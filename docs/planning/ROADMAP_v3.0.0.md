@@ -1245,6 +1245,12 @@ calls that any TDP touching them may reopen.
 | **D-28** | Which voice and rules do diagnostics follow? | The five rules of DX-9: first person; one idea per sentence; name the types, never "value"; no exclamation marks; every hint is something the reader can do. | TDP-2-028 |
 | **D-29** | Does the compiler choose struct layout by default? | Yes, from 3.0: compact order unless `@layout(c)`; opt-in and warn-first through 2.x. Speed and memory by default may cost compile time. | TDP-2-027, B-22 |
 
+### 8.5 Decided by the owner, 2026-11-30
+
+| ID | Question | Decision | Specified in |
+|---|---|---|---|
+| **D-30** | F-S3: do the Resolver and TypeChecker keep writing their results onto the AST, or into side tables? | Side tables. The AST holds what the parser built; a `SemanticModel` owned by the compilation holds types, symbols, call targets and instantiations, keyed by node id. A monomorphized clone is a new tree with new ids. Codegen and the query facade read the model, and Codegen has no type inference of its own. | `docs/development/changes/F-S3.md` |
+
 No decision is open. A new one is added here with a recommendation and asked
 of the owner before the item it blocks starts.
 

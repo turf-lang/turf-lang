@@ -30,6 +30,7 @@
 #include "diagnostics/LintLevels.h"
 #include "analysis/UnusedDecls.h"
 #include "analysis/AnalysisFacts.h"
+#include "sema/SemanticModel.h"
 #include "analysis/MutualRecursion.h"
 #include "analysis/Analysis.h" // runProgramFlowPasses()
 #include "frontend/Lexer.h"
@@ -1949,6 +1950,9 @@ static int runCompilerMain(int argc, char **argv) {
   SymbolTableScope ProgramSymbolsScope(ProgramSymbols.get());
   AnalysisFacts ProgramFacts;
   AnalysisFactsScope ProgramFactsScope(&ProgramFacts);
+  // F-S3: what resolution and type checking decide (SemanticModel.h).
+  SemanticModel ProgramModel;
+  SemanticModelScope ProgramModelScope(&ProgramModel);
 
   // Pre-pass: hoist 'fn' function prototypes so that forward calls work.
   // We perform a second full parse of the file, i.e. only processing

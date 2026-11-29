@@ -120,8 +120,7 @@ struct ParserCompileState {
   // (splice the unsafe block's own children directly into the file's
   // top-level list, tag each one here) means none of those consumers need
   // to change at all; only the TypeChecker's unsafe-gate checks consult this
-  // set. Keyed by raw ExprAST* identity, the same idiom TypeChecker's own
-  // NodeTypes_ map already uses for per-node side-state.
+  // set. Keyed by raw ExprAST* identity.
   std::unordered_set<const ExprAST *> UnsafeTopLevelDecls;
 
   // F-1 phase 1: lambdas parsed in the current top-level declaration, in the

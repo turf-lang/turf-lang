@@ -23,6 +23,7 @@
 #include "analysis/Lint.h"
 #include "analysis/UnusedDecls.h"
 #include "analysis/AnalysisFacts.h"
+#include "sema/SemanticModel.h"
 #include "tooling/PackageGraph.h"
 #include "frontend/Parser.h"
 #include "resolve/Resolver.h"
@@ -154,12 +155,17 @@ public:
   // touched. takeSymbols() hands it to the result, whose inferred types may
   // point into what it registered.
   std::unique_ptr<SymbolTable> takeSymbols() { return std::move(Symbols_); }
+  // The analysis's SemanticModel (F-S3), handed to the result the same way:
+  // typeOf() reads the types the TypeChecker recorded there.
+  std::unique_ptr<SemanticModel> takeModel() { return std::move(Model_); }
 
 private:
   std::unique_ptr<SymbolTable> Symbols_ = std::make_unique<SymbolTable>();
   SymbolTableScope SymbolsScope_{Symbols_.get()};
   AnalysisFacts Facts_;
   AnalysisFactsScope FactsScope_{&Facts_};
+  std::unique_ptr<SemanticModel> Model_ = std::make_unique<SemanticModel>();
+  SemanticModelScope ModelScope_{Model_.get()};
 };
 
 // One analysis at a time per process: everything GlobalStateScope saves is
@@ -431,6 +437,9 @@ struct AnalysisResult::Impl {
   // analyze() returns, but types the TypeChecker inferred may point into
   // what it registered, so it lives as long as they do.
   std::unique_ptr<SymbolTable> Types;
+  // The analysis's SemanticModel (F-S3): the TypeChecker's types, which
+  // typeOf() reads.
+  std::unique_ptr<SemanticModel> Model;
   std::vector<Diagnostic> Diagnostics;
   // Module name -> the file an import of it loaded, resolved while the
   // analysis's install root was in force (see definitionOf()).
@@ -943,6 +952,7 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
   }
 
   I->Types = Scope.takeSymbols();
+  I->Model = Scope.takeModel();
   return AnalysisResult(std::move(I));
 }
 
