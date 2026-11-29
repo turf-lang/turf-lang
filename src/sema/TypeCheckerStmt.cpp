@@ -355,18 +355,11 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   // real struct type.
   //
   // LoopVarTypes_ alone is NOT enough: it is TypeChecker-private bookkeeping
-  // that only affects visitVariable()'s type-CHECKING answer. Codegen's
-  // getExprType() has no knowledge of it and reads ResolvedSymbol->Type
-  // directly -- which, without this line, stays the Resolver's hardcoded
-  // TurfInt() forever. Confirmed as a real, severe consequence, not a
-  // theoretical one: `for x in 0.0..3.0 step x += 1.0 { ... }` used to
-  // compile (once the ordering fix above was applied) but then hang
-  // indefinitely at runtime, because CompoundAssignmentExprAST::codegen()
-  // trusted getExprType()'s wrong `int` answer for `x` and emitted a raw
-  // bitcast-to-i64-then-add-1-then-bitcast-back instead of CreateFAdd --
-  // incrementing the double's raw bit pattern by 1 (an ULP-scale change)
-  // instead of its value by 1.0, so the loop condition `x < 3.0` was for all
-  // practical purposes never going to become false.
+  // that only affects visitVariable()'s answer, and the symbol's type is what
+  // the later passes read for the variable itself. Left at the Resolver's
+  // TurfInt(), `for x in 0.0..3.0 step x += 1.0 { ... }` hung at run time:
+  // `x += 1.0` added 1 to the double's bit pattern instead of 1.0 to its
+  // value.
   if (Node.ResolvedLoopVar)
     Node.ResolvedLoopVar->Type = LoopVarTy;
 
@@ -426,10 +419,8 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
     }
   }
 
-  // Same reasoning as visitFor(): LoopVarTypes_ is TypeChecker-private
-  // bookkeeping that only affects visitVariable()'s answer, but Codegen's
-  // independent getExprType() reads ResolvedSymbol->Type directly -- so
-  // both need to be updated, not just one.
+  // Same reasoning as visitFor(): LoopVarTypes_ only affects
+  // visitVariable()'s answer, so the symbols' types are updated too.
   LoopVarTypes_[Node.getValueVarName()] = ElemTy;
   if (Node.ResolvedValueVar)
     Node.ResolvedValueVar->Type = ElemTy;

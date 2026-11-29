@@ -3731,11 +3731,7 @@ void TypeChecker::visitArrayAccess(ArrayAccessExprAST &Node) {
       // Confirmed live: `printline(someList.data[0].value)` (value: string)
       // printed the raw pointer bit pattern as a number -- the `int`
       // print() overload got picked because `.value`'s type came back
-      // null here, not because anything about the VALUE itself was wrong
-      // (Codegen's independent getExprType() already resolved it
-      // correctly; this is a completely separate type-inference pass that
-      // never consults Codegen's results, same relationship as every
-      // other getExprType()/TypeChecker parity gap this session found).
+      // null here, not because anything about the VALUE itself was wrong.
       TurfTypePtr ElemTy = PtrTy->getPointee();
       // Only a raw `T*` is pointer arithmetic. A safe reference is indexed
       // like the array it refers to: a `&T[N]` by its N elements, and any

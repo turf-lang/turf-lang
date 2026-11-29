@@ -102,10 +102,9 @@ public:
   /// for a `Box<double>`): noteConstructed() replaces it then.
   bool ConstructedTypeInferred = false;
 
-  /// `typeof(x)`: the TypeChecker's type for `x`, which Codegen names. Its own
-  /// getExprType() is a separate inference that can disagree (`'a'`, and
-  /// `int32 + int32`, which is an `int`). Null when the type is still open
-  /// (a generic body) or the node is a clone; Codegen then infers it itself.
+  /// `typeof(x)`: the TypeChecker's type for `x`, which Codegen names. Null
+  /// when the type is still open (a generic body) or the node is a clone;
+  /// Codegen then reads the operand's type from the model.
   TurfTypePtr TypeOfOperand;
 
   llvm::Value *codegen() override;

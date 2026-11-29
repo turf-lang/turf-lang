@@ -313,10 +313,8 @@ Value *ArrayLiteralExprAST::codegen() {
   }
 
   // The element type TypeChecker::visitArrayLiteral() settled on (element
-  // 0's). Codegen's own getExprType() cannot type every expression -- a
-  // `give`/`otherwise` or, before e2560c1, `a.length()` as element 0 came
-  // back null and crashed here (found by turf-fuzz) -- so it is only the
-  // fallback for a literal the TypeChecker never visited.
+  // 0's); element 0's own type is the fallback for a literal the
+  // TypeChecker never visited.
   const TurfType *ElemType = nullptr;
   if (const auto *Cached = dynamic_cast<const ::ArrayType *>(CachedType.get()))
     ElemType = Cached->getElementType();

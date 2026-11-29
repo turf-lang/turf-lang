@@ -1026,7 +1026,7 @@ whole 2.x minor, with `--migrate` (register entry B-11 below).
 
 All of LG-1 … LG-7 are front-end only. Each one resolves to the **same
 monomorphized instance** that the annotated spelling produces (F-GEN-1/2;
-INV-TYPE-2 makes the two inference engines agree for monomorphized nodes).
+INV-TYPE-2: Codegen lowers the TypeChecker's types).
 Gate for each item: a test pair, annotated vs inferred, compiled with
 `--emit-llvm` at every `-O` level, whose output must be identical apart from
 names and debug locations; and `TURF_GC_STRESS` runs for the new constructors.

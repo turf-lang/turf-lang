@@ -39,7 +39,7 @@ source.tr
 | Lexer | source bytes | a stream of tokens, each carrying a `SourceLocation` |
 | Parser | token stream | an AST: a tree of `ExprAST` subclasses (every node kind listed in `TURF_AST_NODE_LIST`, `src/frontend/ASTVisitor.h`) |
 | Resolver | AST | the same AST, mutated in place: every name reference gets its resolved identity (symbol, overload candidates, owning module) written onto the node |
-| TypeChecker | resolved AST | a side table (`NodeTypes_`) mapping each node to its inferred `TurfTypePtr`, plus a few values written onto nodes |
+| TypeChecker | resolved AST | the inferred `TurfTypePtr` of each expression, in the compilation's `SemanticModel` (keyed by node id), plus a few values written onto nodes |
 | Monomorphizer | type-checked AST + the instantiation requests the TypeChecker recorded | fully concrete clones of every generic declaration actually used (section 7) |
 | Codegen | type-annotated AST | LLVM IR, then a native object file, then a linked binary (`--emit-llvm` stops at IR text) |
 
@@ -436,25 +436,20 @@ visitor: each node implements its own `codegen()`.
 ### Where inferred types live
 
 The TypeChecker walks the resolved AST bottom-up and records a type for every
-expression in a side table, keyed by node pointer:
+expression in the compilation's `SemanticModel` (`src/sema/SemanticModel.h`,
+F-S3, `docs/development/changes/F-S3.md`), keyed by `ExprAST::getNodeID()`:
+`getType()` reads it and `setType()` writes it. The driver's compile owns one
+model (`SemanticModelScope`, read with `Model()`), and so does each query-facade
+analysis. The pre-pass checker, the main-pass checker and the checker of each
+monomorphized clone all record into it; their trees never share a node id.
 
-```cpp
-std::unordered_map<const ExprAST *, TurfTypePtr> NodeTypes_;
-```
-
-read with `getType()` and written with `setType()`. A few results that Codegen
-cannot re-derive are written onto the node instead, next to the Resolver's own
-annotations: for example `RecoverExprAST::ResolvedSuccessType`, because every
-`!T` lowers to the same runtime shape whatever `T` is.
-
-**Codegen has its own type inference.** `getExprType()` (`CodegenCore.cpp`)
-re-derives "what type is this expression" by walking the AST and does not
-consult `NodeTypes_`. The two systems can disagree, and the disagreement has
-produced real wrong-answer bugs: a module-qualified call whose mangled name
-was reconstructed without its module prefix gave a wrong type for a
-string-returning function, and `==` then compared pointers instead of calling
-`strcmp`. When you read Codegen, assume a "what type is this" answer does not
-come from the TypeChecker, and when you change one inference, check the other.
+There is one type-inference engine. Codegen's `getExprType()`
+(`CodegenCore.cpp`) reads the model, resolving a declared struct, enum or error
+name to its registered type, and infers nothing itself: the type the
+TypeChecker gave an expression is the type Codegen lowers. A few other results
+are still written onto the node, next to the Resolver's own annotations: for
+example `RecoverExprAST::ResolvedSuccessType`, because every `!T` lowers to the
+same runtime shape whatever `T` is. F-S3 moves those into the model as well.
 
 ### Generic signatures in the checker
 

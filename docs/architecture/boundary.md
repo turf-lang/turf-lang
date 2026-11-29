@@ -83,9 +83,7 @@ document itself fails the check (INV-STD-2).
 exists outside `Intrinsics.h` for the whole compiler: that would mean
 enumerating every `CalleeName == "..."` comparison in `src/`, most of which are
 ordinary dispatch on an already-resolved call (`main`, the `new`/`default`
-constructors, `self`) and not a special-cased symbol. What was once a narrow
-exception here, a last-resort `malloc`/`realloc`/`free` fallback in Codegen's
-own `getExprType()`, no longer exists in the code.
+constructors, `self`) and not a special-cased symbol.
 
 ## 3. No capability is granted by file path
 
@@ -221,10 +219,9 @@ boundary from the inside:
   open `TurfGenericParamType`, substitute it, unify it against a concrete type —
   goes through the one shared walker, `src/sema/TypeWalk.h`. A bare
   `dynamic_cast<const TurfGenericParamType` anywhere else in `src/` or `include/`
-  is a hand-rolled copy of the pattern. Two exceptions are excluded on purpose:
-  the INV-GEN-1 assertion sites (`assert(!dynamic_cast<...>)`, which check that
-  none reaches Codegen) and `CodegenCore.cpp`, whose separate `getExprType()`
-  type-inference engine reimplements the pattern with raw `const TurfType *`.
+  is a hand-rolled copy of the pattern. The INV-GEN-1 assertion sites
+  (`assert(!dynamic_cast<...>)`, which check that none reaches Codegen) are
+  excluded on purpose.
 - **Check 7 (INV-API-1)**: the per-subsystem front-end state save and restore
   hooks (`PushParserCompileState`, `DiagnosticEngine::saveState`, ...) are called
   only from the query facade (`src/tooling/AnalysisFacade.cpp`), which is the one
@@ -238,6 +235,4 @@ boundary from the inside:
   pointer in manual memory (§6).
 - It does not claim the intrinsic list is mechanically total (§2).
 - It does not describe a redesign of the boundary: the document and the script
-  record and enforce what the compiler, runtime and library already do. Codegen's
-  duplicate type-inference engine (`getExprType()`) is a known wart that is
-  deliberately left alone.
+  record and enforce what the compiler, runtime and library already do.

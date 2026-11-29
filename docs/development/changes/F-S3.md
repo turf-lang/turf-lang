@@ -89,15 +89,20 @@ Written syntax stays on the node: a call's written type arguments
 Each stage is one or more commits on `feat/issue370`, and each leaves the
 compiler shippable.
 
-1. **The model and expression types.** `src/sema/SemanticModel.{h,cpp}`,
+1. **The model and expression types** (landed). `src/sema/SemanticModel.{h,cpp}`,
    `Model()` / `SemanticModelScope` (the F-S2 pattern); the driver and each
    facade analysis own one. `TypeChecker::getType()` / `setType()` read and
    write it by node id; the facade's `typeOf()` reads it.
-2. **One engine.** `getExprType()` reads the model. Done in two steps: first a
-   differential run (each `getExprType()` answer compared with the model's over
-   the corpus below), with each disagreement resolved in the TypeChecker; then
-   Codegen's own inference is deleted, and an expression with no entry is an
-   internal error naming the node.
+2. **One engine** (landed). `getExprType()` reads the model, resolving a declared
+   struct, enum or error name to its registered type, and Codegen's own
+   inference (about 840 lines, and the `FuncReturnTypes` table only it read) is
+   deleted. An expression with no entry is null, which every caller already
+   handles. Before the deletion, a differential run compared both answers at
+   every node Codegen asked about over the 815 corpus programs that compile:
+   the model had a type wherever the old inference had one; they differed only
+   in representation (the model's `&T` where the old one said `T*`, `Box<int>`
+   where it said the bare `Box`, an unresolved `NamedType` for an operator's
+   result), and none of those changed a byte of IR.
 3. **Calls and instantiations** move to the model.
 4. **Symbols** move to the model; the facade gains the symbol and call-target
    queries turf-lsp reads today, and turf-lsp moves to them.

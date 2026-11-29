@@ -469,12 +469,11 @@ Value *FuncDefExprAST::codegen() {
   Function *TheFunc = TheModule->getFunction(MangledName);
 
   if (!TheFunc) {
-    // Save param types and return type
+    // Save param types
     std::vector<TurfTypePtr> PTypes;
     for (const auto &P : Params)
       PTypes.push_back(P.Type);
     FuncParamTypes[MangledName] = PTypes;
-    FuncReturnTypes[MangledName] = ReturnType;
 
     // `main` is special: it's always the real C-ABI entry point
     // (argc: i32, argv: ptr) -> ReturnType, ExternalLinkage, with its two
@@ -910,7 +909,7 @@ Value *FuncDefExprAST::codegen() {
 // remains (CONSTITUTION.md, Article V).
 //
 // Every other extern-fn code path (call resolution, the symbol table,
-// FuncParamTypes/FuncReturnTypes) keeps treating this exactly like an
+// FuncParamTypes) keeps treating this exactly like an
 // ordinary external declaration; only this one function's LLVM IR shape
 // (defined body vs. no body) differs.
 //
@@ -1018,9 +1017,8 @@ Value *ExternFuncDeclExprAST::codegen() {
   for (auto &Arg : F->args())
     Arg.setName(Params_[Idx++].first);
 
-  // Register in the type caches so call sites can look up param/return types.
+  // Register in the type cache so call sites can look up param types.
   FuncParamTypes[Name_] = ParamTurfTypes;
-  FuncReturnTypes[Name_] = ReturnType_;
 
   // Register in the Symbols() so FuncCallExprAST can find this
   // function by its user-visible name (without mangling).

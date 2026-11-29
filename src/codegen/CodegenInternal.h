@@ -31,14 +31,11 @@
 // ── Shared global state ──────────────────────────────────────────────────
 // Defined in CodegenCore.cpp; FuncDefExprAST/ExternFuncDeclExprAST/
 // FuncCallExprAST (CodegenFunc.cpp) populate/query them, and
-// getExprType()/CastToType() (CodegenCore.cpp itself) also consult them for
-// a call expression's inferred return type.
+// CastToType() (CodegenCore.cpp itself) also consults them.
 
 /// Tracks full parameter types for every user-defined function (keyed by
 /// mangled name), so a later call site can type-check its arguments.
 extern std::map<std::string, std::vector<TurfTypePtr>> FuncParamTypes;
-/// Tracks the declared return type for every user-defined function.
-extern std::map<std::string, TurfTypePtr> FuncReturnTypes;
 
 /// Type cache for Monomorphization: maps a mangled type name to the LLVM
 /// type already generated for it. CodegenStruct.cpp (StructDeclExprAST)
@@ -189,16 +186,14 @@ TurfTypePtr getTurfTypeFromLLVM(llvm::Type *Ty);
 /// bound normalization) and CodegenExpr.cpp (BinaryExprAST).
 TurfTypePtr getCommonType(TurfTypePtr A, TurfTypePtr B);
 
-/// Best-effort static type of an arbitrary expression node, consulting
-/// NamedValues/FuncReturnTypes/the AST's own resolved-symbol fields as
-/// needed. The single most widely used helper in Codegen -- needed by
-/// every one of the 6 non-Core categories.
+/// The type the TypeChecker gave an expression, from the compilation's
+/// SemanticModel (F-S3); null when it has none. The single most widely used
+/// helper in Codegen.
 const TurfType *getExprType(const ExprAST *E);
 
 /// Casts @p Val to @p DestType, inserting whatever LLVM conversion
 /// instruction is needed (sext/trunc/fp-to-int/bitcast/...). The single
-/// most widely used helper in Codegen after getExprType() -- needed by
-/// every one of the 6 non-Core categories.
+/// most widely used helper in Codegen after getExprType().
 llvm::Value *CastToType(llvm::Value *Val, const TurfType *DestType,
                         const std::string &Name, SourceLocation Loc = {0, 0});
 llvm::Value *CastToType(llvm::Value *Val, TurfTypePtr DestType,
