@@ -30,6 +30,15 @@ fn<T> Cell.new(n: int): void {
     self.n = n;
 }
 
+// A type parameter no field uses (a phantom `T`).
+struct Holder<T> {
+    n: int
+}
+
+fn<T> Holder.new(n: int): void {
+    self.n = n;
+}
+
 fn<T> make(): T {
     mut a: T[1];
     return a[0];
@@ -67,6 +76,11 @@ fn rejects_constructor_arguments_that_disagree(): void {
 @test(compile_error, E129, "I cannot infer the type arguments of a generic type.")
 fn rejects_constructor_whose_arguments_bind_nothing(): void {
     mut h = Cell::new(4);
+}
+
+@test(compile_error, E129, "I cannot infer the type arguments of a generic type.")
+fn rejects_constructor_of_phantom_type_parameter(): void {
+    mut h = Holder::new(4);
 }
 
 // LG-4: with no written type argument and no expected type, nothing gives `T`.

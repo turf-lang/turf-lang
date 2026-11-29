@@ -272,6 +272,19 @@ void recordGenericFieldInstantiations(const TurfTypePtr &Ty, SourceLocation Loc,
   }
 }
 
+// A generic struct with no type arguments: the template itself, which a
+// monomorphized instantiation never is (its TurfStructType lists no type
+// parameters). `struct Holder<T> { n: int }` has no field for
+// containsUninstantiatedGenericParam() to find open, so
+// `mut h = Holder::new(4);` is caught only here.
+bool TypeChecker::isGenericTemplate(const TurfTypePtr &Ty) const {
+  TurfTypePtr Struct = Ty;
+  if (const auto *NT = dynamic_cast<const NamedType *>(Ty.get()); NT && Symbols())
+    Struct = Symbols()->LookupType(NT->getName());
+  const auto *ST = dynamic_cast<const TurfStructType *>(Struct.get());
+  return ST && !ST->getTypeParams().empty();
+}
+
 // `mut l = List::default();` builds a generic struct with nothing to name
 // its type arguments. A `::new(...)` whose arguments bind every one of them
 // never gets here (LG-3, inferConstructedType()), so the hint shows the two
@@ -417,7 +430,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
-    if (containsUninstantiatedGenericParam(InitTy.get())) {
+    if (containsUninstantiatedGenericParam(InitTy.get()) || isGenericTemplate(InitTy)) {
       reportNothingToInferGeneric(Node);
       setType(&Node, nullptr);
       return;

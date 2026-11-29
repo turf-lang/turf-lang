@@ -339,6 +339,8 @@ public:
   /// E129 for a `guess` declaration whose initializer is a generic struct
   /// with no type arguments and nothing to infer them from.
   void reportNothingToInferGeneric(const VarDeclExprAST &Node);
+  /// @p Ty is a generic struct with no type arguments (the template).
+  bool isGenericTemplate(const TurfTypePtr &Ty) const;
   void visitMethodCall(MethodCallExprAST &Node) override;
   /// Resolution proper; visitMethodCall() adds the check that needs its result.
   void visitMethodCallImpl(MethodCallExprAST &Node);
