@@ -110,10 +110,10 @@ public:
   void visitVariable(VariableExprAST &N) override {
     printIndent(Depth_);
     std::cout << "VariableExpr(" << N.getName() << ")";
-    if (!N.ResolvedModuleName.empty())
-      printModuleBadge(N.ResolvedModuleName);
+    if (!N.resolvedModuleName().empty())
+      printModuleBadge(N.resolvedModuleName());
     else
-      printResolvedBadge(N.ResolvedSymbol.get());
+      printResolvedBadge(N.resolvedSymbol().get());
     printTypeBadge(&N);
     std::cout << "\n";
   }
@@ -122,7 +122,7 @@ public:
     printIndent(Depth_);
     std::cout << "VarDecl(" << N.getName() << " : "
               << (N.getType() ? N.getType()->getName() : "?") << ")";
-    printResolvedBadge(N.ResolvedSymbol.get());
+    printResolvedBadge(N.resolvedSymbol().get());
     printTypeBadge(&N);
     std::cout << "\n";
     if (N.getInitializer()) {
@@ -246,7 +246,7 @@ public:
   void visitFor(ForExprAST &N) override {
     printIndent(Depth_);
     std::cout << "ForExpr(var=" << N.getVarName() << ")";
-    printResolvedBadge(N.ResolvedLoopVar.get());
+    printResolvedBadge(N.resolvedLoopVar().get());
     std::cout << "\n";
     descend();
     print(const_cast<ExprAST *>(N.getStart()), Depth_);
@@ -263,7 +263,7 @@ public:
     if (N.hasIndexVar())
       std::cout << ", index=" << N.getIndexVarName();
     std::cout << ")";
-    printResolvedBadge(N.ResolvedValueVar.get());
+    printResolvedBadge(N.resolvedValueVar().get());
     std::cout << "\n";
     descend();
     print(const_cast<ExprAST *>(N.getIterable()), Depth_);
@@ -392,7 +392,7 @@ public:
               << (N.getReturnType() ? N.getReturnType()->getName() : "?")
               << ", params=" << N.getParams().size()
               << (N.isPublic() ? ", pub" : "") << ")";
-    printFuncDefBadge(N.ResolvedDef.get());
+    printFuncDefBadge(N.resolvedDef().get());
     std::cout << "\n";
     descend();
     for (const auto &P : N.getParams()) {
@@ -408,7 +408,7 @@ public:
     printIndent(Depth_);
     std::cout << "FuncCall(args=" << N.getArgs().size() << ")";
     printFuncCandidatesBadge(N.callCandidates());
-    printCallTargetBadge(N.ResolvedCallTarget.get());
+    printCallTargetBadge(N.resolvedCallTarget().get());
     printTypeBadge(&N);
     std::cout << "\n";
     descend();
@@ -422,7 +422,7 @@ public:
     printIndent(Depth_);
     std::cout << "MethodCall(." << N.getMethod()
               << ", args=" << N.getArgs().size() << ")";
-    printCallTargetBadge(N.ResolvedCallTarget.get());
+    printCallTargetBadge(N.resolvedCallTarget().get());
     printTypeBadge(&N);
     std::cout << "\n";
     descend();
@@ -462,7 +462,7 @@ public:
     std::cout << "ArrayDecl(" << N.getName() << "["
               << (N.getElementType() ? N.getElementType()->getName() : "?")
               << "], size=" << N.getSize() << ")";
-    printResolvedBadge(N.ResolvedSymbol.get());
+    printResolvedBadge(N.resolvedSymbol().get());
     std::cout << "\n";
     if (!N.getInitList().empty()) {
       descend();

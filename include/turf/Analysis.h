@@ -53,6 +53,9 @@
 class ExprAST;
 class TurfType;
 class ResolverSymbolTable;
+struct VariableSymbol;
+struct ResolverFunctionSymbol;
+enum class ScopeAccessKind; // sema/SemanticModel.h
 
 namespace turf {
 
@@ -254,6 +257,21 @@ public:
   // The TypeChecker's inferred type for any node in program(); null when
   // it inferred none.
   const TurfType *typeOf(const ExprAST *Node) const;
+  // What the Resolver decided a node in program() names; null (Unresolved)
+  // when it decided nothing there. The AST holds what the parser built, and
+  // these read what resolution decided about it (F-S3).
+  //  - symbolOf(): the variable a name use (VariableExprAST) refers to, or
+  //    the one a declaration, `for` loop, for-each loop (its value variable)
+  //    or pattern binding declares. indexSymbolOf(): a for-each loop's index
+  //    variable.
+  //  - functionOf(): the function a call or method call calls (after
+  //    overload resolution), a `fn` declaration registers, or a bare name
+  //    used as a function value names.
+  //  - scopeKindOf(): what a `Left::Right` (ScopeAccessExprAST) is.
+  const VariableSymbol *symbolOf(const ExprAST *Node) const;
+  const VariableSymbol *indexSymbolOf(const ExprAST *Node) const;
+  const ResolverFunctionSymbol *functionOf(const ExprAST *Node) const;
+  ScopeAccessKind scopeKindOf(const ExprAST *Node) const;
 
   struct Impl;
 

@@ -185,10 +185,15 @@ public:
   const ExprAST *getEnd() const { return End.get(); }
   const ExprAST *getStep() const { return Step.get(); }
 
-  /// Populated by the Resolver after successfully declaring the induction variable.
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedLoopVar;
-  const VariableSymbol *getResolvedLoopVar() const { return ResolvedLoopVar.get(); }
+  /// The induction variable the Resolver declared, in the SemanticModel
+  /// (F-S3); a clone has none until it is resolved.
+  const std::shared_ptr<VariableSymbol> &resolvedLoopVar() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedLoopVar(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedLoopVar() const { return resolvedLoopVar().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFor(*this); }
@@ -196,7 +201,6 @@ public:
     return std::make_unique<ForExprAST>(
         Loc, VarName, CloneExprAST(Start.get()), CloneExprAST(End.get()),
         CloneExprAST(Step.get()), CloneExprAST(Body.get()));
-    // Note: ResolvedLoopVar intentionally NOT copied. ✓
   }
 };
 
@@ -227,13 +231,22 @@ public:
   /// Where the value and index variable names are written.
   SourceLocation ValueVarLoc, IndexVarLoc;
 
-  /// Populated by the Resolver after successfully declaring the loop
-  /// variable(s). Nulled by clone() semantics (fresh node, default nullptr).
-  /// Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedValueVar;
-  std::shared_ptr<VariableSymbol> ResolvedIndexVar;
-  const VariableSymbol *getResolvedValueVar() const { return ResolvedValueVar.get(); }
-  const VariableSymbol *getResolvedIndexVar() const { return ResolvedIndexVar.get(); }
+  /// The loop variable(s) the Resolver declared, in the SemanticModel
+  /// (F-S3); a clone has none until it is resolved.
+  const std::shared_ptr<VariableSymbol> &resolvedValueVar() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedValueVar(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedValueVar() const { return resolvedValueVar().get(); }
+  const std::shared_ptr<VariableSymbol> &resolvedIndexVar() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Index);
+  }
+  void setResolvedIndexVar(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Index, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedIndexVar() const { return resolvedIndexVar().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitForEach(*this); }
@@ -244,7 +257,6 @@ public:
     Cloned->ValueVarLoc = ValueVarLoc;
     Cloned->IndexVarLoc = IndexVarLoc;
     return Cloned;
-    // Note: ResolvedValueVar/ResolvedIndexVar intentionally NOT copied. ✓
   }
 };
 

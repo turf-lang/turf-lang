@@ -110,7 +110,7 @@ fields takes exactly one, its message. The Resolver decides the argument count
 and the TypeChecker each argument's type, both as E096 (`Invalid error payload`),
 naming the declared fields. A bare `E::V` for a variant that has fields is E096
 too — it has no payload to fill in — except as a direct operand of `==`/`!=`
-(`ScopeAccessExprAST::IsTagOperand`, set by `Resolver::visitBinary()`) and as a
+(`ScopeAccessExprAST::isTagOperand()`, set by `Resolver::visitBinary()`) and as a
 pattern head. An error value's payload is an ordinary value, so storing a
 reference to a local in one is an escape (E086, `pointers_and_references.md` §1.9).
 
@@ -211,7 +211,7 @@ mut x: int = divide(10, 0) recover as err run {
 
 Equality compares **variant identity only**, never the message or payload;
 `err == MathError::DivisionByZero` is true whatever message `err` carries, and a
-variant with fields may be compared by its bare name here (`IsTagOperand`).
+variant with fields may be compared by its bare name here (`isTagOperand()`).
 
 **`err.message`** reads the `string` attached at construction (§1.2a), or `""` for
 a bare reference:
@@ -400,12 +400,11 @@ The driver (`src/driver/main.cpp`) runs a **pre-pass** (its own Resolver,
 TypeChecker and Codegen sub-passes over function bodies) before the main pass
 that the rest of the pipeline treats as authoritative; see
 `compiler_pipeline.md`. Each pass runs a full Resolver→TypeChecker sequence on its
-*own*, separately parsed AST, so a fact the TypeChecker records in its side table
-(`NodeTypes_`) on one tree is not visible to Codegen reading the other. That is
-why Codegen never reads the inferred-type map for the error system and relies on
-data attached directly to AST nodes: `ScopeAccessExprAST::ResolvedKind`,
-`RecoverExprAST::ResolvedSuccessType`, `TryExprAST::ResolvedSuccessType`,
-`ReturnExprAST::PassesThroughFallible`.
+*own*, separately parsed AST. What the two decide is kept in the compilation's
+`SemanticModel` by node id, so Codegen reads what was decided about the tree it
+lowers and never a fact recorded on the other: the error system reads
+`ScopeAccessExprAST::resolvedKind()`, `RecoverExprAST::ResolvedSuccessType`,
+`TryExprAST::ResolvedSuccessType` and `ReturnExprAST::PassesThroughFallible`.
 
 ### 2.2 Lexer
 
@@ -440,7 +439,7 @@ non-callable, mirroring `EnumVariant`. It is its own kind, not a reuse of
 
 **`ScopeAccessKind::ErrorVariantConstruct`** is the *callable* sibling, set when
 `Left::Right(...)` names a declared error type's variant with an argument count the
-variant accepts (§1.2a/§1.2b). `ScopeAccessExprAST::IsTagOperand` marks a bare
+variant accepts (§1.2a/§1.2b). `ScopeAccessExprAST::isTagOperand()` marks a bare
 reference that may name a variant with fields (an `==`/`!=` operand or a pattern
 head). It is a kind of its own, not a flag on `ErrorVariantRef`, because the two
 dispatch completely differently downstream: the Resolver's arity gate, the
@@ -577,7 +576,7 @@ inside imported module bodies.
 (`NoSuchVariantError`, for any arity), then by the variant's declared field count
 *N* (`TurfUserErrorType::getVariantInfo()`): *N = 0* with exactly one argument (the
 message), or *N ≥ 1* with *N* or *N+1* arguments, sets
-`ResolvedKind = ErrorVariantConstruct`. Any other count sets `ErrorVariantRef` and
+`resolvedKind()` to `ErrorVariantConstruct`. Any other count sets `ErrorVariantRef` and
 raises E135 for a variant with no fields (mirroring the `EnumVariant` rejection
 just above) or `ErrorPayloadError` (E096, listing the declared fields) for one
 with fields. Arguments are resolved unconditionally at the top of
@@ -606,13 +605,13 @@ becomes an `ErrorVariantPatternExprAST`; a parsed `Name::Name(...)` pattern whos
 as, so `matches strings::to_upper(x):` keeps its value-pattern meaning
 (`tests/45_pattern_matching/19_module_call_header_unchanged.tr`).
 `resolveArmPattern()` then resolves the head as an ordinary scope access (marked
-`IsTagOperand`) and each sub-pattern as a struct pattern's field is.
+`isTagOperand()`) and each sub-pattern as a struct pattern's field is.
 
 **`visitScopeAccess()`**'s error-type branch (`ResolverCall.cpp`): the bare
-(non-call) reference sets `ResolvedKind = ErrorVariantRef` and validates the
+(non-call) reference sets `resolvedKind()` to `ErrorVariantRef` and validates the
 variant exists, with suggestions on a near-miss. There are no fields to validate
 here (a bare reference to a variant with fields is the TypeChecker's E096, except
-as an `IsTagOperand`).
+as an `isTagOperand()`).
 
 **`CollectReturnedErrorTypeNames()`** (`src/resolve/ResolverCore.cpp`) is a
 conservative, non-interprocedural structural scan of a function body's `return`
@@ -655,7 +654,7 @@ consumers:
    `PossibleErrorTypeNames`, filters through `isErrorTypeName()`, and raises
    `BareErrorAsBindingError` if the resulting set is non-empty and every entry is
    bare-form. If the callee is ambiguous (an unresolved overload, no unique
-   `ResolvedCallTarget`), has `ReturnsReboundError`, or has an empty filtered set,
+   `resolvedCallTarget()`), has `ReturnsReboundError`, or has an empty filtered set,
    the check is skipped: conservative under-flagging, the posture `MutatesSelfField()`
    also takes for a hard-error gate.
 
@@ -671,7 +670,7 @@ expression in the current scope. `Run`/`AsRun` give the block its own scope
 **`visitScopeAccess()`**'s `ErrorVariantRef` branch (`src/sema/TypeCheckerCall.cpp`)
 sets the node's type from `GlobalSymbolTable->LookupType(LeftName)`, the real
 `TurfUserErrorType`. A bare reference to a variant that has fields (and is not an
-`IsTagOperand`) is E096.
+`isTagOperand()`) is E096.
 
 **`visitFuncCall()`**'s `ErrorVariantConstruct` branch is short-circuited
 immediately after the `DefaultConstruct` short-circuit, for the same reason: the
@@ -853,8 +852,8 @@ then `LoadErrorValueField(ErrVal, /*FieldIdx=*/1, ...)`.
 structural recognizers for dispatch: `IsErrorTagExpr` for `BinaryExprAST`'s
 equality special case, `IsErrorConstructionExpr` for deciding a `return`ed value's
 wrap direction. Both check a bare `ErrorVariantRef`, or a `FuncCallExprAST` whose
-callee is a `ScopeAccessExprAST` with `ResolvedKind == ErrorVariantConstruct` (or,
-for a variable, its Resolver-set `ResolvedSymbol->Type`), using Resolver data rather
+callee is a `ScopeAccessExprAST` with `resolvedKind() == ErrorVariantConstruct` (or,
+for a variable, its Resolver-set `resolvedSymbol()->Type`), using Resolver data rather
 than the TypeChecker's, per §2.1.
 
 **Variant patterns** (`emitPatternTest()`, `CodegenPattern.cpp`): the compare
@@ -967,7 +966,7 @@ value.
 | File | Role |
 |---|---|
 | `src/frontend/Lexer.h`, `Lexer.cpp` | `TOK_ERROR`/`TOK_RECOVER`/`TOK_PRODUCE`/`TOK_RUN`/`TOK_AS`/`TOK_TRY` |
-| `src/frontend/ASTDecl.h`, `ASTStmt.h`, `ASTExpr.h`, `ASTAccess.h` | `ErrorDeclExprAST`; `RecoverExprAST`, `RecoverKind`, `TryExprAST`; `ErrorVariantPatternExprAST`; `ScopeAccessKind::ErrorVariantRef` / `ErrorVariantConstruct`, `IsTagOperand` |
+| `src/frontend/ASTDecl.h`, `ASTStmt.h`, `ASTExpr.h`, `ASTAccess.h` | `ErrorDeclExprAST`; `RecoverExprAST`, `RecoverKind`, `TryExprAST`; `ErrorVariantPatternExprAST`; `ScopeAccessKind::ErrorVariantRef` / `ErrorVariantConstruct`, `isTagOperand()` |
 | `src/sema/Types.h` | `TurfUserErrorType`, `TurfErrorUnionType`, `AnyErrorType`, `isUserError()`/`isErrorUnion()`/`isAnyError()` |
 | `src/frontend/ParserDecl.cpp`, `ParserCore.cpp`, `ParserStmt.cpp` | `ParseErrorDecl()`; `ParseType()`'s `!` branch, `ParseExpression()`'s `recover` dispatch, `ParseUnary()`'s `try`; `ParsePattern()`, `ParseErrorVariantPatternBody()` |
 | `src/resolve/ResolverCall.cpp`, `ResolverCore.cpp`, `ResolverDecl.cpp`, `ResolverStmt.cpp`, `ResolverExpr.cpp`, `ResolverTypeIdentity.cpp` | `visitFuncCall`/`visitScopeAccess` error-type branches; `visitRecoverExpr` (incl. the bare-error restriction); `visitTry`; `CollectReturnedErrorTypeNames`; `visitFuncDef`'s `NeverReturnsErrorWarning`; `visitErrorDecl`; `visitReturn`; `normalizeHeaderPattern`/`resolveArmPattern`; `resolveDeclarationSpellingsIn` |

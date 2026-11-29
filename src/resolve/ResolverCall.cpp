@@ -157,7 +157,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // An inferred local (`mut g = sq;`) is still `guess` here: the
       // TypeChecker infers it, and judges the call once it knows the type.
       if (VarSym->Type && (VarSym->Type->isFunc() || VarSym->Type->isGuess())) {
-        const_cast<VariableExprAST *>(VarCallee)->ResolvedSymbol = VarSym;
+        const_cast<VariableExprAST *>(VarCallee)->setResolvedSymbol(VarSym);
         return;
       }
       const std::string VarType = VarSym->Type ? VarSym->Type->getName() : "unknown";
@@ -251,7 +251,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
 
     if (SymTable_.isEnumName(LeftName)) {
       // e.g. `Color::Red(...)` -- a real enum, but variants aren't callable.
-      ScopeCallee->ResolvedKind = ScopeAccessKind::EnumVariant;
+      ScopeCallee->setResolvedKind(ScopeAccessKind::EnumVariant);
       TypeError(Node.getLoc(), ErrCode::NotCallable, "I cannot call `" + LeftName + "::" + CalleeName +
                                    "`, which is an enum variant and not a function.",
                 "Remove the `(...)`, because `" + LeftName + "::" + CalleeName +
@@ -289,13 +289,13 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
 
       if (FieldCount == 0) {
         if (ArgCount == 1) {
-          ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantConstruct;
+          ScopeCallee->setResolvedKind(ScopeAccessKind::ErrorVariantConstruct);
           return;
         }
         // e.g. `MathError::DivisionByZero(...)` with no message or several --
         // a variant with no fields is a value, not a function, exactly like a
         // plain `enum` variant just above.
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+        ScopeCallee->setResolvedKind(ScopeAccessKind::ErrorVariantRef);
         TypeError(Node.getLoc(), ErrCode::NotCallable, "I cannot call `" + Full + "`, which is an error variant and not a function.",
                   "Remove the `(...)`, or pass exactly one `string` message, as in `" +
                       Full + "(\"...\")`.")
@@ -304,7 +304,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       }
 
       if (ArgCount == FieldCount || ArgCount == FieldCount + 1) {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantConstruct;
+        ScopeCallee->setResolvedKind(ScopeAccessKind::ErrorVariantConstruct);
         return;
       }
 
@@ -312,7 +312,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       for (size_t I = 0; I < Info->Fields.size(); ++I)
         Sig += (I ? ", " : "") + Info->Fields[I].Name + ": " +
                Info->Fields[I].Type->getName();
-      ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+      ScopeCallee->setResolvedKind(ScopeAccessKind::ErrorVariantRef);
       ErrorPayloadError(
           Node.getLoc(),
           "`" + Full + "` declares " + std::to_string(FieldCount) + " field" +
@@ -363,7 +363,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       }
 
       if (CalleeName == "default") {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::DefaultConstruct;
+        ScopeCallee->setResolvedKind(ScopeAccessKind::DefaultConstruct);
         const int DefaultArgCount = static_cast<int>(Node.getArgs().size());
         if (DefaultArgCount != 0) {
           DefaultConstructorArityError(Node.getLoc(), LeftName, DefaultArgCount).raise();
@@ -372,7 +372,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       }
 
       if (CalleeName == "new") {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ConstructorCall;
+        ScopeCallee->setResolvedKind(ScopeAccessKind::ConstructorCall);
         const int NewArgCount = static_cast<int>(Node.getArgs().size());
         const std::string OwningModule = SymTable_.getTypeOwningModule(LeftName);
         const std::string CtorKey = LeftName + ".new";
@@ -452,7 +452,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
             Node.mutCallCandidates().push_back(Cand);
         }
         if (Node.callCandidates().size() == 1)
-          Node.ResolvedCallTarget = Node.callCandidates()[0];
+          Node.setResolvedCallTarget(Node.callCandidates()[0]);
         rejectTestCall(Node);
         return;
       }
@@ -469,7 +469,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // Qualified access is never gated by bare-type visibility (2.7.1 in
       // the architecture doc) -- isKnownStruct() alone (existence) is the
       // only requirement, exactly like a qualified type annotation.
-      ScopeCallee->ResolvedKind = ScopeAccessKind::StaticMethodRef;
+      ScopeCallee->setResolvedKind(ScopeAccessKind::StaticMethodRef);
       // `Module::StructName::method(...)` -- the parser reinterprets a
       // second consecutive '::' the same way it does for
       // Module::EnumName::Variant (see ParsePrimaryBase()'s TOK_SCOPE
@@ -526,7 +526,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       if (!requireModuleImported(LeftName, currentModuleName(),
                                  ScopeCallee->getLeftLoc(), CalleeName))
         return;
-      ScopeCallee->ResolvedKind = ScopeAccessKind::ModuleFunctionRef;
+      ScopeCallee->setResolvedKind(ScopeAccessKind::ModuleFunctionRef);
       // A 3-part `ModuleQualifier::LeftName::RightName` chain only has a
       // defined meaning when LeftName is an enum or struct (Module owns
       // it -- validated above/below); modules aren't nested inside other
@@ -570,7 +570,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // this shape (written for the old dot-based module-call syntax) but was
     // never actually wired up anywhere -- confirmed by grep, dead code until
     // now.
-    if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::ModuleFunctionRef) {
+    if (ScopeCallee && ScopeCallee->resolvedKind() == ScopeAccessKind::ModuleFunctionRef) {
       const std::string &LeftName = ScopeCallee->getLeftName();
       RankedSuggestions Suggestions;
       Suggestions.Local = SuggestionIndex::suggestVisible(
@@ -586,7 +586,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // Reuses StructMethodNotFoundError, the exact class the INSTANCE
     // (`instance.method()`) not-found path already raises, for one
     // consistent message regardless of which call form the user wrote.
-    if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::StaticMethodRef) {
+    if (ScopeCallee && ScopeCallee->resolvedKind() == ScopeAccessKind::StaticMethodRef) {
       const std::string &LeftName = ScopeCallee->getLeftName();
       const std::string Prefix = LeftName + ".";
       std::vector<std::string> AllNames = SymTable_.getAllCurrentFileFunctionNames();
@@ -781,7 +781,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   // (e.g. add(int,int) and add(double,double)).  In that case TypeChecker
   // narrows to one via type compatibility and sets ResolvedCallTarget itself.
   if (Node.callCandidates().size() == 1) {
-    Node.ResolvedCallTarget = Node.callCandidates()[0];
+    Node.setResolvedCallTarget(Node.callCandidates()[0]);
   }
   rejectTestCall(Node);
 }
@@ -845,7 +845,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
     if (ExistingVar) {
       // Base is a declared variable — resolve it directly (equivalent to
       // what visitVariable() would do, without re-running its lookup).
-      BaseVar->ResolvedSymbol = ExistingVar;
+      BaseVar->setResolvedSymbol(ExistingVar);
       return;
     }
     if (SymTable_.hasModule(BaseVar->getName())) {
@@ -1013,7 +1013,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   const std::string &RightName = Node.getRightName();
 
   if (SymTable_.isEnumName(LeftName)) {
-    Node.ResolvedKind = ScopeAccessKind::EnumVariant;
+    Node.setResolvedKind(ScopeAccessKind::EnumVariant);
     // Module::EnumName::Variant -- the parser already reinterpreted the
     // module-qualified enum name into ModuleQualifier/LeftName by the time
     // this runs; validate it the same way a qualified type/struct-literal
@@ -1039,7 +1039,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
     // Mirrors the EnumVariant branch above: a bare variant is a complete
     // value -- unless it declares payload fields (LEC-004), in which case it
     // has no value of its own, only an identity.
-    Node.ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+    Node.setResolvedKind(ScopeAccessKind::ErrorVariantRef);
     auto ET = SymTable_.lookupErrorType(LeftName);
     if (!ET)
       return; // Should not happen -- isErrorTypeName() just confirmed it.
@@ -1056,7 +1056,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
     // legal where only its identity is read -- `err == E::V`, never looking at
     // a payload -- which Resolver::visitBinary() marks, and as a pattern head.
     const ErrorVariantInfo *Info = ET->getVariantInfo(RightName);
-    if (Info && !Info->Fields.empty() && !Node.IsTagOperand) {
+    if (Info && !Info->Fields.empty() && !Node.isTagOperand()) {
       const std::string Full = TypeIdentity::bareName(LeftName) + "::" + RightName;
       std::string Sig;
       for (size_t I = 0; I < Info->Fields.size(); ++I)
@@ -1084,8 +1084,8 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
         raisePrivateConstant(Node.getLoc(), LeftName, *Const);
         return;
       }
-      Node.ResolvedKind = ScopeAccessKind::ModuleConstantRef;
-      Node.ResolvedConstant = Const;
+      Node.setResolvedKind(ScopeAccessKind::ModuleConstantRef);
+      Node.setResolvedConstant(Const);
       return;
     }
     // A module name IS real, but a function value is spelled by its bare
@@ -1103,7 +1103,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   if (SymTable_.isKnownStruct(LeftName)) {
     // A struct name IS real, but a static method is only ever called; it
     // has no value form.
-    Node.ResolvedKind = ScopeAccessKind::StaticMethodRef;
+    Node.setResolvedKind(ScopeAccessKind::StaticMethodRef);
     TypeError(Node.getLoc(), ErrCode::NotAValue, "I cannot use `" + LeftName + "::" + RightName +
                                  "` as a value, because a static method can only be called.",
               "Wrap the call in a plain function and use that function's name "

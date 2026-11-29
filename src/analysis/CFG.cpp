@@ -307,10 +307,10 @@ static bool blockContainsSelfCall(const TurfBasicBlock *BB,
         // fallback's bare name check and produce the same false positive
         // all over again.
         bool IsSelfCall = false;
-        if (Call->ResolvedCallTarget) {
+        if (Call->resolvedCallTarget()) {
           IsSelfCall = !MangledFuncName.empty()
-              ? (Call->ResolvedCallTarget->mangledName() == MangledFuncName)
-              : (Call->ResolvedCallTarget->BaseName == FuncName);
+              ? (Call->resolvedCallTarget()->mangledName() == MangledFuncName)
+              : (Call->resolvedCallTarget()->BaseName == FuncName);
         } else if (const auto *Var =
                        dynamic_cast<const VariableExprAST *>(Call->getCallee())) {
           // Fallback: no resolved target at all -- match by bare callee name.
@@ -397,8 +397,8 @@ std::vector<std::string> CFG::calledFunctions() const {
   std::vector<std::string> Out;
   for (const auto &BB : Blocks)
     blockCallsAny(BB.get(), [&](const FuncCallExprAST *Call) {
-      if (Call->ResolvedCallTarget)
-        Out.push_back(Call->ResolvedCallTarget->mangledName());
+      if (Call->resolvedCallTarget())
+        Out.push_back(Call->resolvedCallTarget()->mangledName());
       return false; // see every call
     });
   return Out;
@@ -409,8 +409,8 @@ bool CFG::allPathsCallAnyOf(const std::unordered_set<std::string> &Targets) cons
   std::unordered_set<const TurfBasicBlock *> CallBlocks;
   for (const auto &BB : Blocks)
     if (blockCallsAny(BB.get(), [&](const FuncCallExprAST *Call) {
-          return Call->ResolvedCallTarget &&
-                 Targets.count(Call->ResolvedCallTarget->mangledName());
+          return Call->resolvedCallTarget() &&
+                 Targets.count(Call->resolvedCallTarget()->mangledName());
         }))
       CallBlocks.insert(BB.get());
   return allPathsThrough(CallBlocks);

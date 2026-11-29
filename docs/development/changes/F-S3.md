@@ -112,11 +112,24 @@ compiler shippable.
    construction call's type. The node getters and setters (`callCandidates()`,
    `operatorTarget()`, `setGenericSubstitution()`, ...) read and write the
    current model by node id; a clone has new ids, so nothing is copied for it.
-   A call's chosen function (`ResolvedCallTarget`) stays on the node: turf-lsp
-   reads it after the analysis, when no model is current, so it moves with
-   the symbols.
-4. **Symbols and call targets** move to the model; the facade gains the symbol
-   and call-target queries turf-lsp reads today, and turf-lsp moves to them.
+   A call's chosen function moved with the symbols (stage 4): turf-lsp read
+   it after the analysis, when no model is current.
+4. **Symbols and call targets** (landed). The model holds the variable each
+   name use, declaration, loop variable and pattern binding resolves to (by
+   `SymbolSlot`: a for-each loop's value and index variable), the function a
+   declaration registers or a bare name used as a value names, a call's and a
+   method call's chosen function, a `Left::Right`'s `ScopeAccessKind`, a
+   module constant read, the module a method call's base names, the
+   struct-name and tag-operand facts, and a lambda's captures. A
+   monomorphized clone of a generic lambda gets its template's captures,
+   substituted, from the Monomorphizer, under its own id. A capture's reads
+   (`VariableExprAST::CaptureReads`) stay on the tree: they are nodes the
+   Resolver synthesizes, which every pass walks like the rest of the body.
+   The facade answers `symbolOf()`, `indexSymbolOf()`, `functionOf()` and
+   `scopeKindOf()` from the result's own model, and its `typeAt()`,
+   `definitionOf()` and `typeOf()` read that model too, never the current
+   compilation's (another analysis may be running on another thread);
+   turf-lsp reads them instead of AST fields.
 5. **Written types**: the Resolver and Monomorphizer record resolved types
    instead of replacing the node's; a generic struct's field types are read from
    its `TurfStructType` only.

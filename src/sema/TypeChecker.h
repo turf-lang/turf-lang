@@ -637,7 +637,7 @@ private:
    * coercion" applies to the implicit receiver binding specifically, not the
    * whole call.
    *
-   * On success: sets Node.ResolvedCallTarget + Node.resolvedViaUFCS() and the
+   * On success: sets Node.resolvedCallTarget() + Node.resolvedViaUFCS() and the
    * node's type, then returns true. On failure (no UFCS candidate matches
    * either): returns false and reports NOTHING -- the caller is expected to
    * raise whatever tier-1 diagnostic it already would have, so UFCS never

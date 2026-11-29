@@ -11,7 +11,7 @@
  *
  * Before this class existed, TypeChecker::visitMethodCall()'s struct-method
  * branch had a deliberate "be permissive" fallback for this exact case
- * (Node.ResolvedCallTarget simply stayed null, with a comment saying so).
+ * (Node.resolvedCallTarget() simply stayed null, with a comment saying so).
  * That silence propagated all the way to Codegen: MethodCallExprAST::
  * codegen()'s struct-method path does `if (!CalleeF) return nullptr;` with
  * NO diagnostic of its own either. The net effect, confirmed via

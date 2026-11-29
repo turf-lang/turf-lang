@@ -588,13 +588,13 @@ Value *CallOperator(Function *F, const ResolverFunctionSymbol &Target,
 /// True if `E` is an error-tag-shaped operand for `==`/`!=`
 /// (docs/architecture/errors_and_recover.md): either a bare
 /// `ErrorType::Variant` reference, or a variable already known (via its
-/// Resolver-set ResolvedSymbol, not TypeChecker's type map -- see
+/// Resolver-set resolvedSymbol(), not TypeChecker's type map -- see
 /// IsErrorConstructionExpr's doc comment for why) to hold an error tag -- `err`
 /// inside `recover as err run { ... }` being the only way such a variable is
 /// ever created today.
 bool IsErrorTagExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef;
+    return SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef;
   // STD-002: `ErrorType::Variant("msg")` -- a FuncCallExprAST wrapping the
   // same ScopeAccessExprAST callee shape, mirroring how ConstructorCall/
   // DefaultConstruct are ALSO FuncCallExprAST-wrapped (§2.8.1a of
@@ -603,7 +603,7 @@ bool IsErrorTagExpr(const ExprAST *E) {
   // reference) but not illegal -- handled here rather than left to crash.
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct;
+      return SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct;
   }
   if (auto *Var = dynamic_cast<const VariableExprAST *>(E)) {
     if (const auto *Sym = Var->getResolvedSymbol())
@@ -627,12 +627,12 @@ bool IsErrorTagExpr(const ExprAST *E) {
 /// `TurfErrorValue*` now, so its tag needs an actual field read.
 Value *GetErrorTagValue(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E)) {
-    if (SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef)
+    if (SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef)
       return BuildBareTagString(SA->getLeftName(), SA->getRightName());
   }
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee())) {
-      if (SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct)
+      if (SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct)
         return BuildBareTagString(SA->getLeftName(), SA->getRightName());
     }
   }
@@ -653,13 +653,13 @@ Value *GetErrorTagValue(const ExprAST *E) {
 /// codegens function bodies in a pre-pass that runs its own full pipeline
 /// on its own AST instance -- see main.cpp's "Pre-pass sub-pass 2b"
 /// comment -- so only structural info set directly on the AST node by the
-/// Resolver, like ResolvedKind, is safe to depend on here).
+/// Resolver, like resolvedKind(), is safe to depend on here).
 bool IsErrorConstructionExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef;
+    return SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef;
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct;
+      return SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct;
   }
   return false;
 }
@@ -723,7 +723,7 @@ llvm::StructType *getLambdaEnvLLVMType(const FuncDefExprAST &Lambda,
   if (auto *Existing = llvm::StructType::getTypeByName(*TheContext, Name))
     return Existing;
   std::vector<llvm::Type *> Fields;
-  for (const auto &C : Lambda.Captures)
+  for (const auto &C : Lambda.captures())
     Fields.push_back(getLLVMType(C.Type.get()));
   return llvm::StructType::create(*TheContext, Fields, Name);
 }

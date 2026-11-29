@@ -27,6 +27,31 @@ const GenericSubstitutionMap &SemanticModel::substitution(uint64_t NodeId) const
   return It != Substitutions_.end() ? It->second : None;
 }
 
+const std::shared_ptr<VariableSymbol> &SemanticModel::symbol(uint64_t NodeId,
+                                                            SymbolSlot S) const {
+  static const std::shared_ptr<VariableSymbol> None;
+  auto It = Symbols_.find(NodeId * 2 + static_cast<uint64_t>(S));
+  return It != Symbols_.end() ? It->second : None;
+}
+
+const std::shared_ptr<ResolverFunctionSymbol> &SemanticModel::function(uint64_t NodeId) const {
+  static const std::shared_ptr<ResolverFunctionSymbol> None;
+  auto It = Functions_.find(NodeId);
+  return It != Functions_.end() ? It->second : None;
+}
+
+const std::string &SemanticModel::moduleName(uint64_t NodeId) const {
+  static const std::string None;
+  auto It = ModuleNames_.find(NodeId);
+  return It != ModuleNames_.end() ? It->second : None;
+}
+
+const std::vector<LambdaCapture> &SemanticModel::captures(uint64_t NodeId) const {
+  static const std::vector<LambdaCapture> None;
+  auto It = Captures_.find(NodeId);
+  return It != Captures_.end() ? It->second : None;
+}
+
 SemanticModel *Model() { return CurrentModel; }
 
 SemanticModelScope::SemanticModelScope(SemanticModel *M) : Saved(CurrentModel) {

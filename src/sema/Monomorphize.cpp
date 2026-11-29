@@ -554,7 +554,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // pure function of (base name, type arguments, source module) (§9.5),
   // so every call site rewritten to the SAME instantiation independently
   // agrees on this name -- not that anything else needs to independently
-  // compute it: every rewrite below reads it directly off Clone->ResolvedDef.
+  // compute it: every rewrite below reads it directly off Clone->resolvedDef().
   //
   // TYPE-002 (S15/D5): Entry.Request.SourceModule is passed here -- two
   // DIFFERENT modules declaring the same-named generic free function
@@ -649,8 +649,8 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // label %or.merge") -- found live, not a hypothetical. instantiatedDeclName()
   // already makes the clone's OWN name globally unique (Monomorphize.h), so
   // it needs no module qualifier at all once renamed.
-  if (Clone->ResolvedDef)
-    Clone->ResolvedDef->SourceModule.clear();
+  if (Clone->resolvedDef())
+    Clone->resolvedDef()->SourceModule.clear();
 
   // Re-typecheck the clone -- THIS is where an instantiation-site error
   // (§9.5, "where errors are reported") is discovered. A custom error
@@ -812,7 +812,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // concrete function/method. Safe to append while the caller's loop keeps
   // running (nothing else iterates PrePassASTs until 2c starts, strictly
   // after sub-pass 2b.5 returns).
-  auto ClonedSymbol = Clone->ResolvedDef; // set by PreR.resolve() above
+  auto ClonedSymbol = Clone->resolvedDef(); // set by PreR.resolve() above
   PrePassASTs.push_back(std::move(ClonedUP));
   return ClonedSymbol;
 }
@@ -861,11 +861,11 @@ void retargetOperatorSite(ExprAST *Site, const std::string &DeclKey,
 void rewriteNewFuncCallSites(InstantiationEntry &Entry) {
   for (size_t i = Entry.SitesRewritten; i < Entry.Sites.size(); ++i) {
     if (auto *FC = dynamic_cast<FuncCallExprAST *>(Entry.Sites[i]))
-      FC->ResolvedCallTarget = Entry.ClonedSymbol;
+      FC->setResolvedCallTarget(Entry.ClonedSymbol);
     else if (auto *VE = dynamic_cast<VariableExprAST *>(Entry.Sites[i]))
-      VE->ResolvedFunctionRef = Entry.ClonedSymbol; // a generic fn as a value
+      VE->setResolvedFunctionRef(Entry.ClonedSymbol); // a generic fn as a value
     else if (auto *MC = dynamic_cast<MethodCallExprAST *>(Entry.Sites[i]))
-      MC->ResolvedCallTarget = Entry.ClonedSymbol; // `x.f()`, a generic fn via UFCS
+      MC->setResolvedCallTarget(Entry.ClonedSymbol); // `x.f()`, a generic fn via UFCS
     else
       retargetOperatorSite(Entry.Sites[i], Entry.Request.DeclKey,
                            Entry.ClonedSymbol);
@@ -879,7 +879,7 @@ void rewriteNewFuncCallSites(InstantiationEntry &Entry) {
 void rewriteNewMethodCallSites(InstantiationEntry &Entry) {
   for (size_t i = Entry.SitesRewritten; i < Entry.Sites.size(); ++i) {
     if (auto *MC = dynamic_cast<MethodCallExprAST *>(Entry.Sites[i]))
-      MC->ResolvedCallTarget = Entry.ClonedSymbol;
+      MC->setResolvedCallTarget(Entry.ClonedSymbol);
   }
   Entry.SitesRewritten = Entry.Sites.size();
 }
@@ -1003,13 +1003,17 @@ bool drainFreeFunctionRequests(
       Param.Type = substituteConcreteTypes(Param.Type, Subst);
     Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
     substituteTypesInBody(Clone->getBody(), Subst);
-    // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::Captures).
-    for (auto &C : Clone->Captures)
+    // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::captures()).
+    // The clone is a new node: it gets the template's, without the
+    // template's symbols (the Resolver makes the clone's own), substituted.
+    for (const auto &C : Template->captures())
+      Clone->mutCaptures().push_back({C.Name, C.Type, C.OuterImmutable, nullptr, nullptr});
+    for (auto &C : Clone->mutCaptures())
       C.Type = substituteConcreteTypes(C.Type, Subst);
     if (const auto *Seen = lambdaCaptureTypes(Template, Entry.Request.TypeArgs))
-      for (size_t I = 0; I < Clone->Captures.size() && I < Seen->size(); ++I)
+      for (size_t I = 0; I < Clone->captures().size() && I < Seen->size(); ++I)
         if ((*Seen)[I])
-          Clone->Captures[I].Type = (*Seen)[I];
+          Clone->mutCaptures()[I].Type = (*Seen)[I];
 
     auto ClonedSymbol = finishInstantiation(Template, Clone, std::move(ClonedUP),
                                             Entry, PrePassASTs, Collector, PreR);

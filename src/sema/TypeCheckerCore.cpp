@@ -655,9 +655,9 @@ TypeChecker::tryFoldUntypedIntConstant(const ExprAST *E, bool IsTopLevel) {
   // the same conversion at Codegen time.
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
     const std::string *Digits = nullptr;
-    if (VE->ResolvedConstant && VE->ResolvedConstant->Type &&
-        VE->ResolvedConstant->Type->isNamed("int")) {
-      Digits = &VE->ResolvedConstant->IntVal;
+    if (VE->resolvedConstant() && VE->resolvedConstant()->Type &&
+        VE->resolvedConstant()->Type->isNamed("int")) {
+      Digits = &VE->resolvedConstant()->IntVal;
     } else if (const VariableSymbol *VS = VE->getResolvedSymbol()) {
       if (VS->IsImmutable && VS->HasFoldedIntConstant)
         Digits = &VS->FoldedIntConstant;

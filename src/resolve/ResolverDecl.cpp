@@ -483,7 +483,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
 
   auto Sym = std::make_shared<ResolverFunctionSymbol>(
       buildFunctionSymbol(Node, currentModuleName()));
-  Node.ResolvedDef = Sym;
+  Node.setResolvedDef(Sym);
 
   registerFunctionSignature(Node, currentModuleName());
 
@@ -505,14 +505,14 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // gets its own copies of them, typed by the substitution.
   if (Node.IsLambda) {
     if (InMonomorphizedClone_) {
-      for (auto &C : Node.Captures) {
+      for (auto &C : Node.mutCaptures()) {
         C.Inner = std::make_shared<VariableSymbol>(
             C.Name, C.Type, ResolverSourceLocation{Node.getLoc().Line, Node.getLoc().Col},
             /*ScopeDepth=*/1, /*IsImmutable=*/true);
         C.Inner->IsCapture = true;
       }
     } else {
-      Node.Captures.clear();
+      Node.mutCaptures().clear();
     }
   }
 
@@ -1110,8 +1110,7 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    Node.ResolvedSymbol =
-        SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable());
+    Node.setResolvedSymbol(SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable()));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getName());
     if (Prev) {

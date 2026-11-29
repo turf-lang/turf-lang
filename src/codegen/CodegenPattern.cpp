@@ -99,8 +99,8 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
     return true;
 
   if (auto *B = dynamic_cast<BindingPatternExprAST *>(Pat)) {
-    const TurfType *BTy = B->ResolvedVar && B->ResolvedVar->Type
-                              ? B->ResolvedVar->Type.get()
+    const TurfType *BTy = B->resolvedVar() && B->resolvedVar()->Type
+                              ? B->resolvedVar()->Type.get()
                               : Ty;
     Value *V = Builder->CreateLoad(getLLVMType(BTy), Addr, B->getName());
     Builder->CreateStore(V, Slots.at(B->getName()));

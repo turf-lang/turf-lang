@@ -335,7 +335,7 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   // references the loop variable directly (`step x += 1`, `step x++`), and
   // visitVariable() only returns the correctly-inferred type (int or double,
   // just computed above) by checking LoopVarTypes_ FIRST -- if that lookup
-  // misses, it falls back to Node.ResolvedSymbol->Type, which is the
+  // misses, it falls back to Node.resolvedSymbol()->Type, which is the
   // Resolver's registration of the loop variable and is UNCONDITIONALLY
   // TurfInt() regardless of the range's real type (Resolver::visitFor()
   // doesn't do type inference; that's this pass's job). Visiting Step before
@@ -347,11 +347,11 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   LoopVarTypes_[Node.getVarName()] = LoopVarTy;
 
   // Also commit the inferred type back onto the actual VariableSymbol the
-  // Resolver created for this loop variable (Node.ResolvedLoopVar) -- the
+  // Resolver created for this loop variable (Node.resolvedLoopVar()) -- the
   // same shared_ptr<VariableSymbol> instance every VariableExprAST reference
   // to the loop variable gets via SymTable_.lookupVariable(), so mutating it
   // here propagates everywhere, mirroring how visitVarDecl() already
-  // corrects Node.ResolvedSymbol->Type when resolving a NamedType to its
+  // corrects Node.resolvedSymbol()->Type when resolving a NamedType to its
   // real struct type.
   //
   // LoopVarTypes_ alone is NOT enough: it is TypeChecker-private bookkeeping
@@ -360,8 +360,8 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   // TurfInt(), `for x in 0.0..3.0 step x += 1.0 { ... }` hung at run time:
   // `x += 1.0` added 1 to the double's bit pattern instead of 1.0 to its
   // value.
-  if (Node.ResolvedLoopVar)
-    Node.ResolvedLoopVar->Type = LoopVarTy;
+  if (Node.resolvedLoopVar())
+    Node.resolvedLoopVar()->Type = LoopVarTy;
 
   if (Node.getStep())
     const_cast<ExprAST *>(Node.getStep())->accept(*this);
@@ -422,10 +422,10 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   // Same reasoning as visitFor(): LoopVarTypes_ only affects
   // visitVariable()'s answer, so the symbols' types are updated too.
   LoopVarTypes_[Node.getValueVarName()] = ElemTy;
-  if (Node.ResolvedValueVar)
-    Node.ResolvedValueVar->Type = ElemTy;
-  if (Node.hasIndexVar() && Node.ResolvedIndexVar)
-    Node.ResolvedIndexVar->Type = TurfInt();
+  if (Node.resolvedValueVar())
+    Node.resolvedValueVar()->Type = ElemTy;
+  if (Node.hasIndexVar() && Node.resolvedIndexVar())
+    Node.resolvedIndexVar()->Type = TurfInt();
 
   if (Node.getBody()) {
     ControlScope Scope(*this, /*Loop=*/true);

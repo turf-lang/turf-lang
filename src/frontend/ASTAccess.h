@@ -42,12 +42,15 @@ public:
   /// narrowing callCandidates() to one match (arity + type compatible).
   /// For bare intrinsics (typeof, sizeof, …) this is left null — the
   /// TypeChecker still sets the node's type directly.
-  /// Still a field until turf-lsp reads it through the facade (F-S3 stage 4):
-  /// it reads it after the analysis's model is no longer current.
-  /// clone() returns a fresh node, so this is null in cloned trees.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedCallTarget;
+  /// A tool reads it through the facade (AnalysisResult::functionOf()).
+  const std::shared_ptr<ResolverFunctionSymbol> &resolvedCallTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Call);
+  }
+  void setResolvedCallTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Call, std::move(Fn));
+  }
   const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return ResolvedCallTarget.get();
+    return resolvedCallTarget().get();
   }
 
   /// Which language-level bare intrinsic (`heap`, `typeof`, `gc_alloc`, ...)
@@ -119,49 +122,14 @@ public:
                                                     CloneExprList(Args));
     Cloned->ArgSpans = ArgSpans; // where the source writes it, like Loc
     return Cloned;
-    // Note: ResolvedCallTarget is intentionally NOT copied — a cloned AST is
-    // stale until re-resolved, and its model entries are its own.
+    // What the passes decided is not copied: a clone's model entries are
+    // its own, made when it is resolved and checked.
   }
 };
 
-// What a `Left::Right` scope-access expression turns out to mean, decided
-// by the Resolver (the parser stays fully agnostic -- see ScopeAccessExprAST
-// below). Unresolved is the state every node starts in; a fresh clone()
-// resets back to it since a cloned tree is stale until re-resolved, same
-// convention as FuncDefExprAST::ResolvedDef.
-enum class ScopeAccessKind {
-    Unresolved,
-    EnumVariant,      // Color::Red
-    ModuleFunctionRef, // io::printline (as a call target)
-    ModuleTypeRef,     // list::List<int> (in type position)
-    StaticMethodRef,   // StructName::method(...) (as a call target, no instance)
-    ModuleConstantRef, // math::PI -- a qualified reference to an `export immut` constant
-    ConstructorCall,   // StructName::new(...) (as a call target)
-    DefaultConstruct,  // StructName::default() (as a call target)
-    // ErrorType::Variant -- a bare, non-callable reference to a user-
-    // declared `error` type's variant
-    // (docs/architecture/errors_and_recover.md), e.g. the
-    // `MathError::DivisionByZero` in `err == MathError::DivisionByZero` or
-    // `return MathError::DivisionByZero;`. Semantically identical to
-    // EnumVariant (bare name, no payload, rejected if called) -- kept as a
-    // separate kind rather than reusing EnumVariant only because error types
-    // lower differently in Codegen (a tag string, not an integer ordinal) and
-    // participate in `!T`/`recover`/AnyErrorType comparisons that plain enums
-    // don't.
-    ErrorVariantRef,
-    // `ErrorType::Variant(args)` -- the construction of an error value, as a
-    // call target. A variant with N >= 1 declared payload fields takes those N
-    // arguments, or N + 1 where the extra trailing `string` is the message
-    // (LEC-004, FREEZE.md §6.18); a variant with no fields takes exactly one
-    // argument, its message (STD-002, ARCHITECTURE_OVERHAUL.md
-    // §8/§15.6(c)). Any other count is rejected by Resolver::visitFuncCall()'s
-    // isErrorTypeName() branch (ResolverCall.cpp). Reuses `Left::Right(args)`'s
-    // existing generic call parsing (§2.3/§2.5 of errors_and_recover.md) with
-    // zero new grammar, exactly like ConstructorCall/DefaultConstruct above.
-    // (Named ErrorVariantConstructWithMessage until LEC-004 gave variants
-    // fields of their own.)
-    ErrorVariantConstruct,
-};
+// ScopeAccessKind (what a `Left::Right` turns out to mean) is in
+// sema/SemanticModel.h: the Resolver decides it, and the model holds it.
+
 
 // `Left::Right` -- the general namespace-resolution operator. Originally
 // only ever meant an enum-variant reference (EnumName::Variant); now also
@@ -196,25 +164,35 @@ class ScopeAccessExprAST : public ExprAST {
     // identity is its bare spelling, so the text alone can't say "done".
     bool LeftIsTypeIdentity = false;
 public:
-    // Set by the Resolver (visitScopeAccess / visitFuncCall for the call
-    // form) once it decides what this node actually refers to. A future
-    // LSP driving the same Resolver can read this post-resolution to know
-    // what kind of hover/go-to-definition target this is.
-    ScopeAccessKind ResolvedKind = ScopeAccessKind::Unresolved;
+    // What the Resolver (visitScopeAccess / visitFuncCall for the call
+    // form) decided this node refers to, in the SemanticModel (F-S3).
+    // Unresolved until then, and in a clone until it is resolved. A tool
+    // reads it through the facade (AnalysisResult::scopeKindOf()).
+    ScopeAccessKind resolvedKind() const { return ReadModel().scopeKind(getNodeID()); }
+    void setResolvedKind(ScopeAccessKind K) const { WriteModel().setScopeKind(getNodeID(), K); }
 
     /// Set by the Resolver on a bare `ErrorType::Variant` that is a direct
     /// operand of `==`/`!=` or the head of a pattern, where only the variant's
     /// IDENTITY is read. Only there may it name a variant that has payload
     /// fields: anywhere else a bare reference is a value, and a variant with
     /// fields has no value without its payload (LEC-004, FREEZE.md §6.18).
-    /// Resolve-time state: never copied by clone().
-    bool IsTagOperand = false;
+    bool isTagOperand() const {
+      return ReadModel().fact(getNodeID(), SemanticModel::NameFact::TagOperand);
+    }
+    void setTagOperand(bool On) const {
+      WriteModel().setFact(getNodeID(), SemanticModel::NameFact::TagOperand, On);
+    }
 
-    /// Populated by the Resolver when ResolvedKind == ModuleConstantRef
-    /// (a qualified `module::CONST` value reference) -- see
-    /// VariableExprAST::ResolvedConstant's doc comment for the storage-
+    /// The constant a `module::CONST` value reference reads, when
+    /// resolvedKind() == ModuleConstantRef -- see
+    /// VariableExprAST::resolvedConstant()'s doc comment for the storage-
     /// lifetime reasoning, identical here.
-    const ResolverConstantSymbol *ResolvedConstant = nullptr;
+    const ResolverConstantSymbol *resolvedConstant() const {
+      return ReadModel().constant(getNodeID());
+    }
+    void setResolvedConstant(const ResolverConstantSymbol *C) const {
+      WriteModel().setConstant(getNodeID(), C);
+    }
 
     ScopeAccessExprAST(SourceLocation Loc, std::string LeftName,
                        SourceLocation LeftLoc, std::string RightName,
@@ -450,11 +428,17 @@ public:
   const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return Args; }
 
   /// The single overload selected by TypeChecker::visitMethodCall() after
-  /// narrowing module-qualified candidates (e.g. io.printline).
-  /// null until TypeChecker runs; also null in cloned trees (not copied). ✓
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedCallTarget;
+  /// narrowing module-qualified candidates (e.g. io.printline), in the
+  /// SemanticModel (F-S3). A tool reads it through the facade
+  /// (AnalysisResult::functionOf()).
+  const std::shared_ptr<ResolverFunctionSymbol> &resolvedCallTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Call);
+  }
+  void setResolvedCallTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Call, std::move(Fn));
+  }
   const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return ResolvedCallTarget.get();
+    return resolvedCallTarget().get();
   }
 
   // How this call lowers, decided by TypeChecker::visitMethodCall() and kept
@@ -521,8 +505,8 @@ public:
     Cloned->TypeArgs = TypeArgs;
     Cloned->ArgSpans = ArgSpans;
     return Cloned;
-    // Note: ResolvedCallTarget is intentionally NOT copied — a cloned AST is
-    // stale until re-resolved, and its model entries are its own.
+    // What the passes decided is not copied: a clone's model entries are
+    // its own, made when it is resolved and checked.
   }
 
 private:

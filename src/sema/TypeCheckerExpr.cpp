@@ -241,12 +241,12 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   // arguments have nothing to bind. (As a call's callee the name has neither
   // a symbol nor a function reference; visitFuncCall() checks the count.)
   if (!Node.TypeArgs.empty() &&
-      !(Node.ResolvedFunctionRef && !Node.ResolvedFunctionRef->TypeParams.empty()) &&
-      (Node.ResolvedFunctionRef || Node.ResolvedSymbol || Node.ResolvedConstant ||
+      !(Node.resolvedFunctionRef() && !Node.resolvedFunctionRef()->TypeParams.empty()) &&
+      (Node.resolvedFunctionRef() || Node.resolvedSymbol() || Node.resolvedConstant() ||
        LoopVarTypes_.count(Name))) {
     reportError(Node.getLoc(), ErrCode::WrongTypeArgumentCount,
                 "`" + Name + "` " +
-                    (Node.ResolvedFunctionRef
+                    (Node.resolvedFunctionRef()
                          ? std::string("is not generic, so it takes no type arguments.")
                          : std::string("is a variable, not a generic function, so it "
                                        "takes no type arguments.")),
@@ -268,15 +268,15 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   // 2. Read the type from the ResolvedSymbol pointer that the Resolver already
   //    attached to this node (Issue #5).  This is the primary lookup path
   //    in production (after the Resolver has run):
-  if (Node.ResolvedSymbol && Node.ResolvedSymbol->Type) {
-    setType(&Node, Node.ResolvedSymbol->Type);
+  if (Node.resolvedSymbol() && Node.resolvedSymbol()->Type) {
+    setType(&Node, Node.resolvedSymbol()->Type);
     return;
   }
 
   // 2a. An `export immut` constant (no ResolvedSymbol -- see its field's
   //     doc comment in AST.h; the Resolver sets ResolvedConstant instead).
-  if (Node.ResolvedConstant && Node.ResolvedConstant->Type) {
-    setType(&Node, Node.ResolvedConstant->Type);
+  if (Node.resolvedConstant() && Node.resolvedConstant()->Type) {
+    setType(&Node, Node.resolvedConstant()->Type);
     return;
   }
 
@@ -284,14 +284,14 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   //     Resolver to a real `fn` used as a VALUE (see ResolvedFunctionRef's
   //     doc comment in AST.h). Its type is the FuncType matching that
   //     function's own signature.
-  if (Node.ResolvedFunctionRef) {
+  if (Node.resolvedFunctionRef()) {
     typeCaptureReads(Node);
-    if (!Node.ResolvedFunctionRef->TypeParams.empty()) {
+    if (!Node.resolvedFunctionRef()->TypeParams.empty()) {
       typeGenericFunctionValue(Node);
       return;
     }
-    setType(&Node, std::make_shared<FuncType>(Node.ResolvedFunctionRef->ReturnType,
-                                              Node.ResolvedFunctionRef->paramTypes()));
+    setType(&Node, std::make_shared<FuncType>(Node.resolvedFunctionRef()->ReturnType,
+                                              Node.resolvedFunctionRef()->paramTypes()));
     return;
   }
 
@@ -307,7 +307,7 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
 
   // 3. Module qualifier (e.g. `io` in `io.printline(...)`).
   //    Module names have no variable type — leave the type as null (unknown).
-  if (!Node.ResolvedModuleName.empty()) {
+  if (!Node.resolvedModuleName().empty()) {
     setType(&Node, nullptr);
     return;
   }
@@ -328,12 +328,12 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
     if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->getSize() < 0)
       StackReferenceCaptureError(SpanLabels::spanOf(&Node, Node.getLoc()), Read->getName(),
                                  /*IsView=*/true)
-          .withRelated(toSourceLocation(Read->ResolvedSymbol->DeclLoc), "declared here")
+          .withRelated(toSourceLocation(Read->resolvedSymbol()->DeclLoc), "declared here")
           .raise();
 #endif
   }
-  auto *Lambda = const_cast<FuncDefExprAST *>(Node.ResolvedFunctionRef->Decl);
-  if (!Lambda || Lambda->Captures.size() != Node.CaptureReads.size())
+  auto *Lambda = const_cast<FuncDefExprAST *>(Node.resolvedFunctionRef()->Decl);
+  if (!Lambda || Lambda->captures().size() != Node.CaptureReads.size())
     return;
   // A generic lambda's captures are typed where its template is written (in
   // the generic function's own template, so `T` where `T` is captured); an
@@ -350,7 +350,7 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
   }
   for (size_t I = 0; I < Node.CaptureReads.size(); ++I)
     if (TurfTypePtr T = getType(Node.CaptureReads[I].get()))
-      Lambda->Captures[I].Type = T;
+      Lambda->mutCaptures()[I].Type = T;
 }
 
 bool TypeChecker::isHandleType(const TurfType *T) {
@@ -377,13 +377,13 @@ bool TypeChecker::isHandleType(const TurfType *T) {
 
 void TypeChecker::rejectCaptureWrite(const VariableExprAST *Root, const ExprAST *Target,
                                      SourceLocation Loc) {
-  if (!Root || !Root->ResolvedSymbol || !Root->ResolvedSymbol->IsCapture)
+  if (!Root || !Root->resolvedSymbol() || !Root->resolvedSymbol()->IsCapture)
     return;
-  if (Target != Root && isHandleType(Root->ResolvedSymbol->Type.get()))
+  if (Target != Root && isHandleType(Root->resolvedSymbol()->Type.get()))
     return;
 #ifndef TYPECHECKER_NO_ERRORS
   CapturedVariableAssignmentError(SpanLabels::spanOf(Root, Loc), Root->getName())
-      .withRelated(toSourceLocation(Root->ResolvedSymbol->DeclLoc), "declared here")
+      .withRelated(toSourceLocation(Root->resolvedSymbol()->DeclLoc), "declared here")
       .raise();
 #else
   throw std::runtime_error("CapturedVariableAssignmentError: " + Root->getName());
@@ -954,8 +954,8 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
 #ifndef TYPECHECKER_NO_ERRORS
         {
           NullAssignmentError Err(Node.getLoc(), VarName, LhsTy->getName());
-          if (LHSIsBareVariable && LHSVar && LHSVar->ResolvedSymbol)
-            Err.withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
+          if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol())
+            Err.withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
                             "declared here");
           Err.raise();
         }
@@ -969,7 +969,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
     if (!typesCompatible(RhsTy.get(), LhsTy.get()) &&
         !literalAcquiresType(Node.getRHS(), LhsTy.get())) {
       std::vector<RelatedLocation> Related;
-      if (LHSIsBareVariable && LHSVar && LHSVar->ResolvedSymbol) {
+      if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol()) {
         // SEM-003 (§11.6's worked example): a `guess`-inferred variable's
         // declaration doesn't show its type in the source the way an
         // explicit annotation does, so the generic "declared here" note
@@ -977,7 +977,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
         // name the inferred type directly instead.
         // DX-5: a written type is where the expectation came from, and
         // the span points at it.
-        const VariableSymbol &Sym = *LHSVar->ResolvedSymbol;
+        const VariableSymbol &Sym = *LHSVar->resolvedSymbol();
         if (Sym.WasGuessInferred) {
           Related.push_back({toSourceLocation(Sym.DeclLoc),
                              "'" + LHSVar->getName() + "' was inferred as '" +
@@ -1004,13 +1004,13 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
       // model no matter how much surrounding context it is shown.
       SLM::DiagnosticHints Hints;
       const auto *RHSVar = dynamic_cast<const VariableExprAST *>(Node.getRHS());
-      if (LHSIsBareVariable && LHSVar && LHSVar->ResolvedSymbol &&
-          LHSVar->ResolvedSymbol->WasGuessInferred)
+      if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol() &&
+          LHSVar->resolvedSymbol()->WasGuessInferred)
         Hints.KnownTypes.push_back(
             "'" + LHSVar->getName() + "' (assignment target) was declared "
             "with 'guess' and inferred as '" + LhsTy->getName() + "'.");
-      if (RHSVar && RHSVar->ResolvedSymbol &&
-          RHSVar->ResolvedSymbol->WasGuessInferred)
+      if (RHSVar && RHSVar->resolvedSymbol() &&
+          RHSVar->resolvedSymbol()->WasGuessInferred)
         Hints.KnownTypes.push_back(
             "'" + RHSVar->getName() + "' (assigned value) was declared "
             "with 'guess' and inferred as '" + RhsTy->getName() + "'.");
@@ -1059,24 +1059,24 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
-    if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
+    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc))
+              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->ResolvedConstant) {
+    } else if (LHSVar->resolvedConstant()) {
       // `export immut` constants are always immutable (export mut isn't
       // supported yet -- see ExportMutNotSupportedError) and have no
       // ResolvedSymbol to hang the check above off of.
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1284,8 +1284,8 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
       if (!typesCompatible(ResultTy.get(), LhsTy.get())) {
         const VariableExprAST *LHSVar_early = findRootVariable(Node.getLHS());
         std::vector<RelatedLocation> Related;
-        if (LHSVar_early && LHSVar_early->ResolvedSymbol)
-          Related.push_back({toSourceLocation(LHSVar_early->ResolvedSymbol->DeclLoc),
+        if (LHSVar_early && LHSVar_early->resolvedSymbol())
+          Related.push_back({toSourceLocation(LHSVar_early->resolvedSymbol()->DeclLoc),
                              "declared here"});
         reportError(Node.getLoc(), ErrCode::TypeMismatch,
                     "I cannot store " + SpanLabels::aType(ResultTy) + " back in " +
@@ -1301,21 +1301,21 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
-    if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
+    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc))
+              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->ResolvedConstant) {
+    } else if (LHSVar->resolvedConstant()) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1472,21 +1472,21 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getOperand(), Node.getLoc());
-    if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
+    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->ResolvedSymbol->DeclLoc))
+              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->ResolvedConstant) {
+    } else if (LHSVar->resolvedConstant()) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->ResolvedConstant->DeclLoc),
+          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();

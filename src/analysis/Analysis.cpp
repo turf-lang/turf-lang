@@ -54,9 +54,9 @@ const VariableExprAST *inPlaceArrayRoot(const ExprAST *E,
     }
   }
   const auto *Root = dynamic_cast<const VariableExprAST *>(Cur);
-  if (!Root || !Root->ResolvedSymbol || Steps.empty())
+  if (!Root || !Root->resolvedSymbol() || Steps.empty())
     return nullptr;
-  const TurfType *T = Root->ResolvedSymbol->Type.get();
+  const TurfType *T = Root->resolvedSymbol()->Type.get();
   const auto *RootArr = dynamic_cast<const ::ArrayType *>(T);
   if (!RootArr || RootArr->getSize() <= 0)
     return nullptr;
@@ -105,8 +105,8 @@ public:
       : onRead(onRead), onDef(onDef) {}
 
   void visitVariable(VariableExprAST &Node) override {
-    if (Node.ResolvedSymbol)
-      onRead(Node.getLoc(), Node.ResolvedSymbol.get());
+    if (Node.resolvedSymbol())
+      onRead(Node.getLoc(), Node.resolvedSymbol().get());
     ASTChildWalker::visitVariable(Node); // a lambda's capture reads
   }
 
@@ -115,15 +115,15 @@ public:
     // Only mark as "defined" when there is an explicit initializer.
     // Primitive locals declared without an initializer (e.g. `mut x: int;`)
     // are intentionally left out so the DAP catches reads before assignment.
-    if (Node.getInitializer() && Node.ResolvedSymbol)
-      onDef(Node.getLoc(), Node.ResolvedSymbol.get());
+    if (Node.getInitializer() && Node.resolvedSymbol())
+      onDef(Node.getLoc(), Node.resolvedSymbol().get());
   }
 
   void visitAssignment(AssignmentExprAST &Node) override {
     visitChild(Node.getRHS());
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      if (L->ResolvedSymbol)
-        onDef(Node.getLoc(), L->ResolvedSymbol.get());
+      if (L->resolvedSymbol())
+        onDef(Node.getLoc(), L->resolvedSymbol().get());
     } else if (std::vector<const ExprAST *> Indices;
                const VariableExprAST *Root = inPlaceArrayRoot(Node.getLHS(), Indices)) {
       // An element write (`arr[i] = v`, and a nested one, `g[1][2] = v` or
@@ -142,8 +142,8 @@ public:
       // pointer).
       for (const ExprAST *I : Indices)
         visitChild(I);
-      onRead(Node.getLoc(), Root->ResolvedSymbol.get());
-      onDef(Node.getLoc(), Root->ResolvedSymbol.get());
+      onRead(Node.getLoc(), Root->resolvedSymbol().get());
+      onDef(Node.getLoc(), Root->resolvedSymbol().get());
     } else {
       visitChild(Node.getLHS());
     }
@@ -152,9 +152,9 @@ public:
   void visitCompoundAssignment(CompoundAssignmentExprAST &Node) override {
     visitChild(Node.getRHS());
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      if (L->ResolvedSymbol) {
-        onRead(Node.getLoc(), L->ResolvedSymbol.get());
-        onDef(Node.getLoc(),  L->ResolvedSymbol.get());
+      if (L->resolvedSymbol()) {
+        onRead(Node.getLoc(), L->resolvedSymbol().get());
+        onDef(Node.getLoc(),  L->resolvedSymbol().get());
       }
     } else {
       visitChild(Node.getLHS());
@@ -163,9 +163,9 @@ public:
 
   void visitPostfixExpr(PostfixExprAST &Node) override {
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getOperand())) {
-      if (L->ResolvedSymbol) {
-        onRead(Node.getLoc(), L->ResolvedSymbol.get());
-        onDef(Node.getLoc(),  L->ResolvedSymbol.get());
+      if (L->resolvedSymbol()) {
+        onRead(Node.getLoc(), L->resolvedSymbol().get());
+        onDef(Node.getLoc(),  L->resolvedSymbol().get());
       }
     } else {
       visitChild(Node.getOperand());
@@ -190,8 +190,8 @@ public:
   // defined. A struct pattern's value sub-patterns (`x: 0`) read nothing
   // (literals and enum variants), so only the bindings matter.
   void visitBindingPattern(BindingPatternExprAST &Node) override {
-    if (Node.ResolvedVar)
-      onDef(Node.getLoc(), Node.ResolvedVar.get());
+    if (Node.resolvedVar())
+      onDef(Node.getLoc(), Node.resolvedVar().get());
   }
 
   // Struct and error-variant patterns (LEC-003/LEC-004) take the walker's
@@ -229,8 +229,8 @@ public:
     // An unsized `T[]` is a view: it is assigned by an initializer or an
     // assignment, like any other local.
     if ((!Node.getInitList().empty() || Node.getInitExpr() || Node.getSize() >= 0) &&
-        Node.ResolvedSymbol)
-      onDef(Node.getLoc(), Node.ResolvedSymbol.get());
+        Node.resolvedSymbol())
+      onDef(Node.getLoc(), Node.resolvedSymbol().get());
   }
 };
 
@@ -261,17 +261,17 @@ public:
   std::unordered_map<const VariableSymbol *, std::string> DeclFiles;
 
   void visitVarDecl(VarDeclExprAST &Node) override {
-    if (Node.ResolvedSymbol) {
-      LocalDecls.insert(Node.ResolvedSymbol.get());
-      DeclFiles[Node.ResolvedSymbol.get()] = Node.getLoc().Filename;
+    if (Node.resolvedSymbol()) {
+      LocalDecls.insert(Node.resolvedSymbol().get());
+      DeclFiles[Node.resolvedSymbol().get()] = Node.getLoc().Filename;
     }
     visitChild(Node.getInitializer());
   }
 
   void visitArrayDecl(ArrayDeclExprAST &Node) override {
-    if (Node.ResolvedSymbol) {
-      LocalDecls.insert(Node.ResolvedSymbol.get());
-      DeclFiles[Node.ResolvedSymbol.get()] = Node.getLoc().Filename;
+    if (Node.resolvedSymbol()) {
+      LocalDecls.insert(Node.resolvedSymbol().get());
+      DeclFiles[Node.resolvedSymbol().get()] = Node.getLoc().Filename;
     }
     ASTChildWalker::visitArrayDecl(Node);
   }
@@ -280,10 +280,10 @@ public:
   // this set, or DefiniteAssignmentPass treats it as parameter-like (never
   // flagged) and LivenessAnalysisPass never reports it unused.
   void visitBindingPattern(BindingPatternExprAST &Node) override {
-    if (Node.ResolvedVar) {
-      LocalDecls.insert(Node.ResolvedVar.get());
-      PatternBindings.insert(Node.ResolvedVar.get());
-      DeclFiles[Node.ResolvedVar.get()] = Node.getLoc().Filename;
+    if (Node.resolvedVar()) {
+      LocalDecls.insert(Node.resolvedVar().get());
+      PatternBindings.insert(Node.resolvedVar().get());
+      DeclFiles[Node.resolvedVar().get()] = Node.getLoc().Filename;
     }
   }
   // Everything else -- including a `defer` wrapping a loop that declares its
@@ -2424,7 +2424,7 @@ public:
       recurse(I.get());
     if (Node.getInitExpr())
       recurse(Node.getInitExpr().get());
-    const VariableSymbol *Sym = Node.ResolvedSymbol.get();
+    const VariableSymbol *Sym = Node.resolvedSymbol().get();
     if (!Sym || !Sym->Type || !isValueAggregate(Sym->Type.get()))
       return;
     if (Node.getInitExpr()) {
@@ -2519,7 +2519,7 @@ public:
       // 2026-10-12, found by turf-fuzz: the reference was read back after
       // the frame died).
       const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
-      if (SC && SC->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct)
+      if (SC && SC->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct)
         for (const auto &A : Node.getArgs())
           flagIfStack(A.get(), Node.getLoc(), "stored in an error payload");
     }

@@ -669,7 +669,7 @@ Value *CastExprAST::codegen() {
   // branch (CodegenFunc.cpp), which reads and consumes
   // PendingGCAllocDescOverride while building the call -- there is no
   // other hook point between "we know the destination element type" and
-  // "the call is built" for a bare intrinsic with no ResolvedCallTarget to
+  // "the call is built" for a bare intrinsic with no resolvedCallTarget() to
   // attach this to (CodegenInternal.h's own doc comment on the override).
   // A `gc_alloc(n) to string` site (strings.tr/io.tr/net.tr) is NOT this
   // shape (`string` is its own StringType, never a TurfPointerType, so the

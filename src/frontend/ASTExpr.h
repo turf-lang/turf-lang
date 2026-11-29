@@ -382,11 +382,17 @@ public:
   void accept(ASTVisitor &V) override { V.visitVariable(*this); }
   const SourceLocation &getLoc() const { return Loc; }
 
-  /// Populated by the Resolver after a successful lookupVariable().
-  /// clone() returns a fresh node, so this is nullptr in cloned trees —
-  /// cloned ASTs must be re-resolved before TypeChecking/Codegen.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
+  // What the Resolver decided this name is lives in the SemanticModel, by
+  // node id (F-S3); a clone has nothing decided until it is resolved.
+
+  /// The variable a successful lookupVariable() found.
+  const std::shared_ptr<VariableSymbol> &resolvedSymbol() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedSymbol(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedSymbol() const { return resolvedSymbol().get(); }
 
   /// Populated by the Resolver instead of ResolvedSymbol when this bare name
   /// refers to an `export immut` constant (self-reference in the declaring
@@ -397,8 +403,12 @@ public:
   /// the ordinary ResolvedSymbol/NamedValues lookup chain. Points into a
   /// long-lived unordered_map owned by the Resolver's symbol table (never
   /// erased during a compile), so the raw pointer stays valid throughout.
-  /// Not copied by clone() -- same reasoning as ResolvedSymbol.
-  const ResolverConstantSymbol *ResolvedConstant = nullptr;
+  const ResolverConstantSymbol *resolvedConstant() const {
+    return ReadModel().constant(getNodeID());
+  }
+  void setResolvedConstant(const ResolverConstantSymbol *C) const {
+    WriteModel().setConstant(getNodeID(), C);
+  }
 
   /// Populated by the Resolver instead of ResolvedSymbol/ResolvedConstant when
   /// this bare name refers to a real top-level `fn` used as a first-class
@@ -410,15 +420,28 @@ public:
   /// callCandidates()/ResolvedCallTarget path on FuncCallExprAST instead
   /// (see Resolver::visitFuncCall's VarCallee branch). A distinct field from
   /// ResolvedSymbol because a function value has no alloca/storage of its
-  /// own to look up -- Codegen returns the llvm::Function* directly. Not
-  /// copied by clone() -- same reasoning as ResolvedSymbol/ResolvedConstant.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedFunctionRef;
+  /// own to look up -- Codegen returns the llvm::Function* directly.
+  const std::shared_ptr<ResolverFunctionSymbol> &resolvedFunctionRef() const {
+    return ReadModel().function(getNodeID());
+  }
+  void setResolvedFunctionRef(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setFunction(getNodeID(), std::move(Fn));
+  }
 
-  /// Populated by the Resolver when this node is the base of a module-qualified
-  /// method call (e.g. `io` in `io.printline(...)`).  Empty for ordinary
-  /// variables.  NOT copied by clone() — default std::string is "". ✓
-  std::string ResolvedModuleName;
-  bool IsStructName = false;
+  /// The module this node names when it is the base of a module-qualified
+  /// method call (e.g. `io` in `io.printline(...)`). Empty for ordinary
+  /// variables.
+  const std::string &resolvedModuleName() const { return ReadModel().moduleName(getNodeID()); }
+  void setResolvedModuleName(std::string Name) const {
+    WriteModel().setModuleName(getNodeID(), std::move(Name));
+  }
+  /// This name is a struct's (the base of `Point.origin()`-style static use).
+  bool isStructName() const {
+    return ReadModel().fact(getNodeID(), SemanticModel::NameFact::StructName);
+  }
+  void setStructName(bool On) const {
+    WriteModel().setFact(getNodeID(), SemanticModel::NameFact::StructName, On);
+  }
   /// Set by the Resolver: this reads a size parameter of the enclosing
   /// generic function (`N` in `fn<T, N: size>`). Copied by clone(), so the
   /// monomorphizer can find it in an instantiation's body.
@@ -448,8 +471,8 @@ public:
     Cloned->IsSizeParamRef = IsSizeParamRef;
     Cloned->SizeValue = SizeValue;
     return Cloned;
-    // Note: ResolvedSymbol is intentionally NOT copied — cloned ASTs are stale
-    // until re-resolved. The default-constructed field is nullptr. ✓
+    // What the Resolver decided is not copied: the clone's model entries are
+    // its own, made when it is resolved.
   }
 };
 
@@ -669,14 +692,19 @@ public:
   /// Set by the Resolver (the arm's shared symbol for this name). The
   /// symbol's Type is a placeholder until TypeChecker::visitCompare() writes
   /// the matched field's real type into it -- the same "placeholder now,
-  /// refine later" contract ForEachExprAST's loop variable uses.
-  std::shared_ptr<VariableSymbol> ResolvedVar;
+  /// refine later" contract ForEachExprAST's loop variable uses. In the
+  /// SemanticModel (F-S3).
+  const std::shared_ptr<VariableSymbol> &resolvedVar() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedVar(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitBindingPattern(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     return std::make_unique<BindingPatternExprAST>(Loc, Name);
-    // Note: ResolvedVar intentionally NOT copied. ✓
   }
 };
 

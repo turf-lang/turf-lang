@@ -46,8 +46,8 @@ source.tr
 The rule the structure enforces: **Codegen only runs on an AST that the
 Resolver and the TypeChecker accepted.** `runCompilerMain()`
 (`src/driver/main.cpp`) returns before the next stage when a stage reports an
-error. Codegen reads `ResolvedCallTarget` and the inferred types without
-re-validating them.
+error. Codegen reads the chosen call targets and the inferred types from the
+`SemanticModel` without re-validating them.
 
 **Why separate passes.** The reason is forward references. A function may
 call one declared further down, a struct field may name a type declared
@@ -328,8 +328,8 @@ Some nodes are deliberately underspecified, leaving a later pass to complete
 them. `ScopeAccessExprAST` (`Left::Right`) is the clearest case. At parse time
 `Left` could be an enum, an error type, a struct, or a module; that depends on
 program-wide declarations the parser has not seen. The node therefore carries
-names and locations with `ResolvedKind = Unresolved`, and the Resolver fills
-in the kind. The modules document describes this node in full.
+names and locations, and the Resolver records the kind (`resolvedKind()`,
+`Unresolved` until it does). The modules document describes this node in full.
 
 ---
 
@@ -341,9 +341,11 @@ in the kind. The modules document describes this node in full.
 `ResolverVisibility.cpp` (the `pub` checks); the class is declared in
 `Resolver.h` and the symbol tables in `ResolverSymbolTable.h` (a composite over
 `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`). The
-Resolver attaches a resolved identity to every name reference, mutating the
-nodes in place (`ResolvedCallTarget`, `ResolvedKind`, `ResolvedSymbol`, ...)
-so later passes read it back without a second lookup.
+Resolver records a resolved identity for every name reference in the
+compilation's `SemanticModel`, by node id (`resolvedSymbol()`,
+`resolvedKind()`, `callCandidates()`, ...; `src/sema/SemanticModel.h`), so
+later passes read it back without a second lookup and the AST keeps only what
+the parser built.
 
 ### Pass 1 hoists, pass 2 resolves
 

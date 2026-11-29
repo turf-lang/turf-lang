@@ -513,7 +513,7 @@ Value *FuncDefExprAST::codegen() {
       // F-1 phase 2 (#368): a lambda that captures takes its environment as
       // a hidden last argument (CallFnValue()), like `caller_location`
       // outside the Turf signature.
-      if (!Captures.empty()) {
+      if (!captures().empty()) {
         ParamTypes.push_back(PointerType::get(*TheContext, 0));
         ArgNames.push_back(LambdaEnvArgName);
       }
@@ -556,7 +556,7 @@ Value *FuncDefExprAST::codegen() {
       // actually has would be internally inconsistent DWARF (INV-DEBUG-2).
       if (hasCallerLocation())
         ParamDebugTypes.push_back(getDebugType(TurfString().get()));
-      if (!Captures.empty())
+      if (!captures().empty())
         ParamDebugTypes.push_back(getDebugType(TurfPtr().get()));
       DISubroutineType *SubTy = DBuilder->createSubroutineType(
           DBuilder->getOrCreateTypeArray(ParamDebugTypes));
@@ -689,10 +689,10 @@ Value *FuncDefExprAST::codegen() {
     unsigned ArgNo = 1; // DIBuilder::createParameterVariable's ArgNo is 1-based.
     for (auto &Arg : TheFunc->args()) {
       // The environment is not a variable: its fields are, unpacked below.
-      if (!Captures.empty() && Arg.getName() == LambdaEnvArgName) {
+      if (!captures().empty() && Arg.getName() == LambdaEnvArgName) {
         llvm::StructType *EnvTy = getLambdaEnvLLVMType(*this, MangledName);
-        for (size_t I = 0; I < Captures.size(); ++I) {
-          const auto &C = Captures[I];
+        for (size_t I = 0; I < captures().size(); ++I) {
+          const auto &C = captures()[I];
           Value *FieldPtr = Builder->CreateStructGEP(EnvTy, &Arg, static_cast<unsigned>(I),
                                                      C.Name + ".captured");
           Value *V = Builder->CreateLoad(EnvTy->getElementType(static_cast<unsigned>(I)),
@@ -791,8 +791,8 @@ Value *FuncDefExprAST::codegen() {
   // Codegen the body -- or, for a kind-5 standard-library function
   // (src/sema/Intrinsics.h), the one instruction its calls lower to, so a
   // function value of it computes exactly what a direct call does.
-  if (ResolvedDef && ResolvedDef->Lowering != LoweredFunction::None)
-    Builder->CreateRet(EmitLoweredFunction(ResolvedDef->Lowering,
+  if (resolvedDef() && resolvedDef()->Lowering != LoweredFunction::None)
+    Builder->CreateRet(EmitLoweredFunction(resolvedDef()->Lowering,
                                            TheFunc->getArg(0), TheFunc->getArg(1)));
   else
     Body->codegen();
@@ -1051,20 +1051,20 @@ Value *FuncCallExprAST::codegen() {
     return nullptr;
   }
   // `Module::func(...)`: the Resolver already validated this and set
-  // ResolvedCallTarget exactly as it would for a bare call (see
+  // resolvedCallTarget() exactly as it would for a bare call (see
   // Resolver::visitFuncCall's ScopeCallee branch) -- CalleeName here only
   // matters for the malloc/realloc/free/typeof/... bare-intrinsic checks
   // below (which a qualified call can never match, since those are always
-  // spelled bare) and as ResolvedCallTarget's fallback if it's ever null.
+  // spelled bare) and as resolvedCallTarget()'s fallback if it's ever null.
   std::string CalleeName = Var ? Var->getName()
                            : ScopeCallee ? ScopeCallee->getRightName()
                                          : std::string();
 
   // Indirect call through a function-typed local variable/parameter, e.g.
   // `fn apply(f: fn(int): int, x: int): int { return f(x); }` -- Resolver
-  // deliberately leaves ResolvedCallTarget/callCandidates() empty for this
+  // deliberately leaves resolvedCallTarget()/callCandidates() empty for this
   // shape (see Resolver::visitFuncCall's function-value branch: it attaches
-  // an ordinary ResolvedSymbol to the callee instead, exactly like any other
+  // an ordinary resolvedSymbol() to the callee instead, exactly like any other
   // variable read), so it's detected here purely from the callee's own
   // resolved symbol type, before the mangled-name lookup path below (which
   // has nothing to look up -- there is no single LLVM function this call
@@ -1103,7 +1103,7 @@ Value *FuncCallExprAST::codegen() {
   // source order, fields (each cast to its declared type, as a struct field
   // initialiser would be) and then the trailing message if one was written.
   if (ScopeCallee &&
-      ScopeCallee->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct) {
+      ScopeCallee->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct) {
     const std::vector<TurfTypePtr> FieldTypes =
         ErrorVariantFieldTypes(ScopeCallee->getLeftName(), ScopeCallee->getRightName());
     std::vector<Value *> FieldVals;
@@ -1123,9 +1123,9 @@ Value *FuncCallExprAST::codegen() {
   }
 
   // `StructName::default()` / `StructName::new(...)` -- construction.
-  // Neither reaches the ordinary ResolvedCallTarget->mangledName() lookup
+  // Neither reaches the ordinary resolvedCallTarget()->mangledName() lookup
   // below the same way: default() has no backing function at all (fully
-  // compiler-synthesized), and new()'s ResolvedCallTarget (set by
+  // compiler-synthesized), and new()'s resolvedCallTarget() (set by
   // Resolver::visitFuncCall) deliberately has `self` STRIPPED from its
   // Params (so TypeChecker's ordinary overload-narrowing works unmodified,
   // see that function's comment) -- its mangledName() would therefore be
@@ -1133,8 +1133,8 @@ Value *FuncCallExprAST::codegen() {
   // (declared with self as its first parameter) actually has, so it's
   // reconstructed manually here instead of trusting mangledName() wholesale.
   if (ScopeCallee &&
-      (ScopeCallee->ResolvedKind == ScopeAccessKind::ConstructorCall ||
-       ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct)) {
+      (ScopeCallee->resolvedKind() == ScopeAccessKind::ConstructorCall ||
+       ScopeCallee->resolvedKind() == ScopeAccessKind::DefaultConstruct)) {
     const std::string &StructName = ScopeCallee->getLeftName();
     // TYPE-002 (S13b): if TypeChecker::visitVarDecl() determined this
     // construction call is building a SPECIFIC generic instantiation (e.g.
@@ -1173,7 +1173,7 @@ Value *FuncCallExprAST::codegen() {
     IRBuilder<> TmpB(&TheFunction->getEntryBlock(),
                      TheFunction->getEntryBlock().begin());
 
-    if (ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct) {
+    if (ScopeCallee->resolvedKind() == ScopeAccessKind::DefaultConstruct) {
       AllocaInst *Alloca = TmpB.CreateAlloca(LLVMStructType, nullptr, StructName + "_default");
       llvm::Value *Default = EmitDefaultValue(T.get(), Loc);
       if (!Default)
@@ -1194,8 +1194,8 @@ Value *FuncCallExprAST::codegen() {
 
     // TYPE-002 (S14a): a GENERIC constructor (`fn<T> Box.new(v: T): void`)
     // is now monomorphized (Monomorphize.cpp's drainConstructorRequests())
-    // -- its clone's OWN ResolvedDef has self back in Params[0] (never
-    // stripped; the clone is an ordinary, ResolvedDef-driven declaration,
+    // -- its clone's OWN resolvedDef() has self back in Params[0] (never
+    // stripped; the clone is an ordinary, resolvedDef()-driven declaration,
     // not a temporary overload-resolution candidate), so its
     // mangledName() is ALREADY correct and complete the ordinary way,
     // exactly like any other resolved call target. Params[0].Name=="self"
@@ -1344,7 +1344,7 @@ Value *FuncCallExprAST::codegen() {
   // MEM-001/MEM-002 (ARCHITECTURE_OVERHAUL.md §8): the Turf-visible surface
   // for libturfrt's typed-allocation entrypoints (runtime/turfrt.h). Handled
   // here, alongside typeof, for the same reason -- these are bare
-  // intrinsics with no ResolvedCallTarget/MangledName, so they must be
+  // intrinsics with no resolvedCallTarget()/MangledName, so they must be
   // dispatched before the "Issue #9: Codegen trusts the Resolver" path
   // below, which assumes both exist. As of MEM-002, `desc` is
   // PendingGCAllocDescOverride when CastExprAST::codegen() set one (a real
@@ -1396,7 +1396,7 @@ Value *FuncCallExprAST::codegen() {
 
   // ── gc_collect() / gc_is_managed(p) ───────────────────────────────────────
   // MEM-002. Same dispatch shape as gc_alloc above -- bare intrinsics, no
-  // ResolvedCallTarget/MangledName.
+  // resolvedCallTarget()/MangledName.
   if (isIntrinsic(BareIntrinsic::GcCollect)) {
     Function *CollectFunc = TheModule->getFunction("turf_rt_collect");
     if (!CollectFunc) {
@@ -1459,7 +1459,7 @@ Value *FuncCallExprAST::codegen() {
 
   // ── heap(expr) → &T ───────────────────────────────────────────────────────
   // FDN-001 (DEC-5): the safe-heap-allocation intrinsic. Same dispatch shape
-  // as every other bare intrinsic above -- no ResolvedCallTarget/MangledName
+  // as every other bare intrinsic above -- no resolvedCallTarget()/MangledName
   // -- but the actual allocation logic (size + real TurfTypeDesc selection +
   // turf_rt_alloc + store) is shared with BoxToI64Slot()'s identical
   // aggregate-boxing need, via HeapAllocateValue() (CodegenCore.cpp).
@@ -1473,12 +1473,12 @@ Value *FuncCallExprAST::codegen() {
   // NM-3: a kind-5 standard-library function (`math::wrapping_add`, ...) is
   // its one instruction, never a call, at every -O level
   // (src/sema/Intrinsics.h).
-  if (ResolvedCallTarget && ResolvedCallTarget->Lowering != LoweredFunction::None) {
+  if (resolvedCallTarget() && resolvedCallTarget()->Lowering != LoweredFunction::None) {
     Value *A = Args[0]->codegen();
     Value *B = Args[1]->codegen();
     if (!A || !B)
       return nullptr;
-    return EmitLoweredFunction(ResolvedCallTarget->Lowering,
+    return EmitLoweredFunction(resolvedCallTarget()->Lowering,
                                CastToType(A, TurfInt(), "argcast", Loc),
                                CastToType(B, TurfInt(), "argcast", Loc));
   }
@@ -1487,9 +1487,9 @@ Value *FuncCallExprAST::codegen() {
   for (size_t I = 0; I < Args.size(); ++I) {
     // A `T[]` parameter takes a slice, which needs the argument's address,
     // not its loaded value -- see CodegenSliceArgument().
-    const bool ToSlice = ResolvedCallTarget &&
-                         I < ResolvedCallTarget->Params.size() &&
-                         isUnsizedArrayType(ResolvedCallTarget->Params[I].Type.get());
+    const bool ToSlice = resolvedCallTarget() &&
+                         I < resolvedCallTarget()->Params.size() &&
+                         isUnsizedArrayType(resolvedCallTarget()->Params[I].Type.get());
     Value *V = ToSlice ? CodegenSliceArgument(Args[I].get()) : Args[I]->codegen();
     if (!V)
       return nullptr;
@@ -1497,7 +1497,7 @@ Value *FuncCallExprAST::codegen() {
   }
 
   // ── Issue #9: Codegen trusts the Resolver ────────────────────────────────
-  // ResolvedCallTarget was set by Resolver::visitFuncCall (mandatory pass).
+  // resolvedCallTarget() was set by Resolver::visitFuncCall (mandatory pass).
   // Codegen reads the pre-computed mangled name blindly — no scanning, no
   // FuncParamTypes lookups, no arity checks.  Those are the Resolver's job.
   //
@@ -1506,10 +1506,10 @@ Value *FuncCallExprAST::codegen() {
   std::string MangledName;
   if (CalleeName == "main") {
     MangledName = "main";
-  } else if (ResolvedCallTarget) {
-    MangledName = ResolvedCallTarget->mangledName();
+  } else if (resolvedCallTarget()) {
+    MangledName = resolvedCallTarget()->mangledName();
   } else {
-    // ResolvedCallTarget is null: this can happen for extern fns whose
+    // resolvedCallTarget() is null: this can happen for extern fns whose
     // raw C name is used directly.  Fall back to the user-visible name.
     MangledName = CalleeName;
   }
@@ -1565,7 +1565,7 @@ Value *FuncCallExprAST::codegen() {
     if (isArrayType(DeclaredType.get())) {
       if (isUnsizedArrayType(DeclaredType.get()) &&
           V->getType() != getSliceLLVMType()) {
-        // The callee wants a slice, but ResolvedCallTarget did not say so
+        // The callee wants a slice, but resolvedCallTarget() did not say so
         // when the arguments were evaluated -- a compiler bug, not a user's.
         llvm::report_fatal_error(
             "Internal error: a 'T[]' argument reached the call without being "
@@ -1613,7 +1613,7 @@ Value *FuncCallExprAST::codegen() {
   // callee's REAL signature has but its Turf-level `Args` never wrote --
   // see BuildCallerLocationValue()'s own doc comment (CodegenInternal.h)
   // for the forward-vs-stamp decision this makes.
-  if (ResolvedCallTarget && ResolvedCallTarget->HasCallerLocation)
+  if (resolvedCallTarget() && resolvedCallTarget()->HasCallerLocation)
     ArgVals.push_back(BuildCallerLocationValue(Loc));
 
   // For variadic functions, append any extra arguments beyond the declared
@@ -1629,8 +1629,8 @@ Value *FuncCallExprAST::codegen() {
 
   Value *Result = Builder->CreateCall(CalleeF, ArgVals, "calltmp");
   // A C function returning a function pointer: a value with no environment.
-  if (ResolvedCallTarget && ResolvedCallTarget->ReturnType &&
-      ResolvedCallTarget->ReturnType->isFunc() && Result->getType()->isPointerTy())
+  if (resolvedCallTarget() && resolvedCallTarget()->ReturnType &&
+      resolvedCallTarget()->ReturnType->isFunc() && Result->getType()->isPointerTy())
     return MakeFnValue(Result, nullptr);
   return Result;
 }

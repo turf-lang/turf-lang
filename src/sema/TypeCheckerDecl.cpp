@@ -295,8 +295,8 @@ void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
   const std::string Struct =
       SC ? TypeIdentity::bareName(SC->getLeftName()) : std::string("List");
   const std::string Member =
-      SC && SC->ResolvedKind == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
-  const std::string Example = SC && SC->ResolvedKind != ScopeAccessKind::Unresolved
+      SC && SC->resolvedKind() == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
+  const std::string Example = SC && SC->resolvedKind() != ScopeAccessKind::Unresolved
                                   ? Struct + "<int>"
                                   : std::string("List<int>");
   reportError(SpanLabels::spanOf(Node.getInitializer(),
@@ -447,9 +447,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // that order for free.
     DeclTy = InitTy;
     Node.setTypePtr(InitTy);
-    if (Node.ResolvedSymbol) {
-      Node.ResolvedSymbol->Type = InitTy;
-      Node.ResolvedSymbol->WasGuessInferred = true;
+    if (Node.resolvedSymbol()) {
+      Node.resolvedSymbol()->Type = InitTy;
+      Node.resolvedSymbol()->WasGuessInferred = true;
     }
   }
 
@@ -460,8 +460,8 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       if (auto StructTy = Symbols()->LookupType(NT->getName())) {
         DeclTy = StructTy;
         Node.setTypePtr(StructTy);
-        if (Node.ResolvedSymbol) {
-          Node.ResolvedSymbol->Type = StructTy;
+        if (Node.resolvedSymbol()) {
+          Node.resolvedSymbol()->Type = StructTy;
         }
       }
     }
@@ -598,13 +598,13 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         // succeeds) is a value already proven to fit `int`. Only for
         // exactly `int` -- `int32`/`double` locals are never referenced as
         // an operand of further int literal arithmetic.
-        if (Node.isImmutable() && DeclTy->isNamed("int") && Node.ResolvedSymbol) {
+        if (Node.isImmutable() && DeclTy->isNamed("int") && Node.resolvedSymbol()) {
           if (auto Folded = tryFoldUntypedIntConstant(Node.getInitializer(),
                                                        /*IsTopLevel=*/true)) {
             llvm::SmallString<48> S;
             Folded->toString(S, 10, /*Signed=*/true);
-            Node.ResolvedSymbol->HasFoldedIntConstant = true;
-            Node.ResolvedSymbol->FoldedIntConstant = S.str().str();
+            Node.resolvedSymbol()->HasFoldedIntConstant = true;
+            Node.resolvedSymbol()->FoldedIntConstant = S.str().str();
           }
         }
       }
@@ -697,7 +697,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // the lambda comes after the declaration it is written in). A captured
   // value is the lambda's own; only what a captured handle refers to is
   // shared, so only that may be written, and as the local was declared.
-  for (auto &C : Node.Captures) {
+  for (auto &C : Node.mutCaptures()) {
     if (!C.Inner)
       continue;
     if (!C.Type && C.Outer)

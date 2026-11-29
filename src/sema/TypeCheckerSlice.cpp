@@ -254,7 +254,7 @@ bool TypeChecker::checkMutableViewSource(const ExprAST *Source,
     return false;
   const bool Immutable =
       (Root->getResolvedSymbol() && Root->getResolvedSymbol()->IsImmutable) ||
-      Root->ResolvedConstant;
+      Root->resolvedConstant();
   if (!Immutable)
     return false;
   std::vector<RelatedLocation> Related;
@@ -393,7 +393,7 @@ public:
         checkHandOff(Node.getArgs(), Node.getBase(), *Target, 1);
       } else {
         const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
-        const bool IsStatic = BaseVar && BaseVar->IsStructName;
+        const bool IsStatic = BaseVar && BaseVar->isStructName();
         checkHandOff(Node.getArgs(), nullptr, *Target, IsStatic ? 0 : 1);
         // `p[i].bump()`, where bump() changes its receiver: the receiver is
         // the element itself (methods take `self` by address).

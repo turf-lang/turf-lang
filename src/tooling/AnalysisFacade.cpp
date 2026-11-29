@@ -437,9 +437,15 @@ struct AnalysisResult::Impl {
   // analyze() returns, but types the TypeChecker inferred may point into
   // what it registered, so it lives as long as they do.
   std::unique_ptr<SymbolTable> Types;
-  // The analysis's SemanticModel (F-S3): the TypeChecker's types, which
-  // typeOf() reads.
+  // The analysis's SemanticModel (F-S3): what resolution and type checking
+  // decided. Every query reads it here, never through Model(): the analysis
+  // that recorded it is over, and another may be running on another thread.
   std::unique_ptr<SemanticModel> Model;
+
+  const SemanticModel &model() const {
+    static const SemanticModel Empty; // a cancelled result decided nothing
+    return Model ? *Model : Empty;
+  }
   std::vector<Diagnostic> Diagnostics;
   // Module name -> the file an import of it loaded, resolved while the
   // analysis's install root was in force (see definitionOf()).
@@ -519,10 +525,43 @@ const std::vector<std::string> &AnalysisResult::importableModules() const {
   return I_->ImportableModules;
 }
 
-const TurfType *AnalysisResult::typeOf(const ExprAST *Node) const {
-  if (!I_->TC || !Node)
+const VariableSymbol *AnalysisResult::symbolOf(const ExprAST *Node) const {
+  if (!Node)
     return nullptr;
-  return I_->TC->getType(Node).get();
+  if (dynamic_cast<const VariableExprAST *>(Node) || dynamic_cast<const VarDeclExprAST *>(Node) ||
+      dynamic_cast<const ArrayDeclExprAST *>(Node) || dynamic_cast<const ForExprAST *>(Node) ||
+      dynamic_cast<const ForEachExprAST *>(Node) ||
+      dynamic_cast<const BindingPatternExprAST *>(Node))
+    return I_->model().symbol(Node->getNodeID(), SymbolSlot::Name).get();
+  return nullptr;
+}
+
+const VariableSymbol *AnalysisResult::indexSymbolOf(const ExprAST *Node) const {
+  if (!dynamic_cast<const ForEachExprAST *>(Node))
+    return nullptr;
+  return I_->model().symbol(Node->getNodeID(), SymbolSlot::Index).get();
+}
+
+const ResolverFunctionSymbol *AnalysisResult::functionOf(const ExprAST *Node) const {
+  if (!Node)
+    return nullptr;
+  if (dynamic_cast<const FuncCallExprAST *>(Node) || dynamic_cast<const MethodCallExprAST *>(Node))
+    return I_->model().target(Node->getNodeID(), OverloadSite::Call).get();
+  if (dynamic_cast<const FuncDefExprAST *>(Node) || dynamic_cast<const VariableExprAST *>(Node))
+    return I_->model().function(Node->getNodeID()).get();
+  return nullptr;
+}
+
+ScopeAccessKind AnalysisResult::scopeKindOf(const ExprAST *Node) const {
+  if (!dynamic_cast<const ScopeAccessExprAST *>(Node))
+    return ScopeAccessKind::Unresolved;
+  return I_->model().scopeKind(Node->getNodeID());
+}
+
+const TurfType *AnalysisResult::typeOf(const ExprAST *Node) const {
+  if (!Node)
+    return nullptr;
+  return I_->model().typeOf(Node->getNodeID()).get();
 }
 
 const TurfType *AnalysisResult::typeAt(const std::string &Path, unsigned Line,
@@ -532,14 +571,15 @@ const TurfType *AnalysisResult::typeAt(const std::string &Path, unsigned Line,
     return nullptr;
   // A declaration's own node is typed `void` (it is a statement); the
   // declared variable's type is what a tool means by "the type here".
-  if (auto *Decl = dynamic_cast<const VarDeclExprAST *>(N->Node))
-    return Decl->getResolvedSymbol() ? Decl->getResolvedSymbol()->Type.get()
-                                     : nullptr;
+  if (dynamic_cast<const VarDeclExprAST *>(N->Node)) {
+    const VariableSymbol *Sym = symbolOf(N->Node);
+    return Sym ? Sym->Type.get() : nullptr;
+  }
   if (const TurfType *T = typeOf(N->Node))
     return T;
-  if (auto *Var = dynamic_cast<const VariableExprAST *>(N->Node))
-    if (Var->getResolvedSymbol())
-      return Var->getResolvedSymbol()->Type.get();
+  if (dynamic_cast<const VariableExprAST *>(N->Node))
+    if (const VariableSymbol *Sym = symbolOf(N->Node))
+      return Sym->Type.get();
   // The name of a function being called: the call's result.
   if (auto It = I_->CalleeOwner.find(N->Node); It != I_->CalleeOwner.end())
     return typeOf(It->second);
@@ -561,16 +601,16 @@ std::optional<Location> AnalysisResult::definitionOf(const std::string &Path,
       dynamic_cast<const StructDeclExprAST *>(Node))
     return Location{N->Path, N->Line, N->Col};
 
-  if (auto *Var = dynamic_cast<const VariableExprAST *>(Node)) {
+  if (dynamic_cast<const VariableExprAST *>(Node)) {
     // A local or parameter is always declared in the file that uses it.
-    if (const VariableSymbol *Sym = Var->getResolvedSymbol())
+    if (const VariableSymbol *Sym = symbolOf(Node))
       return Location{N->Path, static_cast<unsigned>(Sym->DeclLoc.Line),
                       static_cast<unsigned>(Sym->DeclLoc.Col)};
   }
   if (auto It = I_->CalleeOwner.find(Node); It != I_->CalleeOwner.end())
-    return I_->functionDecl(It->second->getResolvedCallTarget(), N->Path);
-  if (auto *Call = dynamic_cast<const MethodCallExprAST *>(Node))
-    return I_->functionDecl(Call->getResolvedCallTarget(), N->Path);
+    return I_->functionDecl(functionOf(It->second), N->Path);
+  if (dynamic_cast<const MethodCallExprAST *>(Node))
+    return I_->functionDecl(functionOf(Node), N->Path);
   return std::nullopt;
 }
 

@@ -72,7 +72,7 @@ public:
     ASTChildWalker::visitMethodCall(Node);
   }
   void visitVariable(VariableExprAST &Node) override {
-    use(Node.ResolvedFunctionRef.get());
+    use(Node.resolvedFunctionRef().get());
   }
   void visitModuleImport(ModuleImportExprAST &Node) override {
     const std::string SavedFile = File;

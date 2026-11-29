@@ -131,7 +131,7 @@ boundary" guard fire before a legal `@caller_location fn ...` is parsed.
 **Reading the value.** `caller_location` gets its own tiny AST node,
 `CallerLocationExprAST` (`src/frontend/ASTExpr.h`), not `VariableExprAST`: the
 value is never a declared Turf-level parameter (§3.3), so it has no
-`ResolvedSymbol`, is never assignable, and must not be reachable through the
+`resolvedSymbol()`, is never assignable, and must not be reachable through the
 generic variable machinery (lvalue codegen, `self` special-casing, ...) that
 assumes a declared symbol.
 

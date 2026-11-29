@@ -259,7 +259,7 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
 }
 
 void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
-  const ResolverFunctionSymbol &Ref = *Node.ResolvedFunctionRef;
+  const ResolverFunctionSymbol &Ref = *Node.resolvedFunctionRef();
   const std::string &Name = Node.getName();
   std::string Generic = "fn<";
   for (size_t I = 0; I < Ref.TypeParams.size(); ++I)
@@ -398,8 +398,8 @@ void noteConstructedType(const ExprAST *E, const TurfTypePtr &Expected) {
   if (!FC)
     return;
   auto *SC = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee());
-  if (SC && (SC->ResolvedKind == ScopeAccessKind::DefaultConstruct ||
-             SC->ResolvedKind == ScopeAccessKind::ConstructorCall))
+  if (SC && (SC->resolvedKind() == ScopeAccessKind::DefaultConstruct ||
+             SC->resolvedKind() == ScopeAccessKind::ConstructorCall))
     FC->setConstructedType(Expected, FC->constructedTypeInferred());
 }
 
@@ -517,7 +517,7 @@ void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
     return;
   // LG-3: arguments that bind every type parameter take nothing from the
   // context, whatever the context says.
-  if (SC->ResolvedKind == ScopeAccessKind::ConstructorCall) {
+  if (SC->resolvedKind() == ScopeAccessKind::ConstructorCall) {
     const auto *Target = FC.getResolvedCallTarget();
     if (!Target)
       return;
@@ -542,7 +542,7 @@ void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
     return;
   const std::string Name = Line->substr(Start, Sep - Start);
   const std::string Parens =
-      SC->ResolvedKind == ScopeAccessKind::DefaultConstruct ? "()" : "(...)";
+      SC->resolvedKind() == ScopeAccessKind::DefaultConstruct ? "()" : "(...)";
   TypeArgsFromContextWarning W(At, Name + Tail + Parens, Args, Name + Args + Tail + Parens);
   W.withFixIt(At.Line, static_cast<int>(Sep) + 1, static_cast<int>(Sep) + 1, Args)
       .withFixDescription("write '" + Name + Args + "'")
@@ -796,7 +796,7 @@ std::vector<std::string> TypeChecker::scopeStructParams(const ResolverFunctionSy
   // Written type arguments (`Box<int>::make()`) are checked after the call
   // (E148 unless it builds), and a constructor's come from the type being
   // built: none is bound here.
-  if (Scope->LeftType || Scope->ResolvedKind == ScopeAccessKind::ConstructorCall)
+  if (Scope->LeftType || Scope->resolvedKind() == ScopeAccessKind::ConstructorCall)
     return ST->getTypeParams();
   // A static method binds a struct parameter its return type mentions
   // (`static fn<T> Box.empty(): Box<T>`); one it never uses stays unbound.
@@ -899,8 +899,8 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
   const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
   if (!SC || !SC->LeftType || !getType(&Node))
     return;
-  if (SC->ResolvedKind != ScopeAccessKind::DefaultConstruct &&
-      SC->ResolvedKind != ScopeAccessKind::ConstructorCall) {
+  if (SC->resolvedKind() != ScopeAccessKind::DefaultConstruct &&
+      SC->resolvedKind() != ScopeAccessKind::ConstructorCall) {
     reportError(SC->getLeftLoc(), ErrCode::WrongTypeArgumentCount,
                 "Type arguments before `::" + SC->getRightName() +
                     "` only build a generic struct, and `" +
@@ -926,7 +926,7 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
 // it is still E129 (reportNothingToInferGeneric()).
 void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
   const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
-  if (!SC || SC->LeftType || SC->ResolvedKind != ScopeAccessKind::ConstructorCall ||
+  if (!SC || SC->LeftType || SC->resolvedKind() != ScopeAccessKind::ConstructorCall ||
       Node.constructedType() || !getType(&Node))
     return;
   const ResolverFunctionSymbol *Target = Node.getResolvedCallTarget();
@@ -1028,7 +1028,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // stripped candidate with ReturnType overridden to the struct's own type,
   // so it flows through the ordinary "User-defined / Resolver-registered
   // call path" below completely unmodified.
-  if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct) {
+  if (ScopeCallee && ScopeCallee->resolvedKind() == ScopeAccessKind::DefaultConstruct) {
     // LeftName is already the struct's TypeIdentity (Resolver::
     // resolveScopeLeftType(), FDN-003) -- marked resolved so that, flowing
     // into a generic call as an inferred `T`, it is never re-read as a
@@ -1063,7 +1063,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // value carries, not what kind of value it is (Codegen's
   // ErrorVariantConstruct branch, CodegenFunc.cpp).
   if (ScopeCallee &&
-      ScopeCallee->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct) {
+      ScopeCallee->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct) {
     const std::string Full =
         TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName;
     const ErrorVariantInfo *Info = nullptr;
@@ -1491,12 +1491,12 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       }
     }
 
-    Node.ResolvedCallTarget = Best;
+    Node.setResolvedCallTarget(Best);
 
     // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
     checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc());
     noteConstructedArgs(Node.getArgs(), Best->Params, 0);
-    noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget, 0,
+    noteSliceArguments(Node.getArgs(), nullptr, Node.resolvedCallTarget(), 0,
                        Node.getLoc()); // E141
 
     // If Best's return type mentions one of its own generic type parameters
@@ -1965,7 +1965,7 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
     }
   }
 
-  Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
+  Node.setResolvedCallTarget(std::make_shared<ResolverFunctionSymbol>(*Best));
   Node.setResolvedViaUFCS(true);
   // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
   // ParamOffset=1 skips the receiver slot (Params[0]), which has no
@@ -1973,7 +1973,7 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
   // Params[1], per this function's own receiver-binding comments above.
   checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc(), 1);
   noteConstructedArgs(Node.getArgs(), Best->Params, 1);
-  noteSliceArguments(Node.getArgs(), Node.getBase(), Node.ResolvedCallTarget,
+  noteSliceArguments(Node.getArgs(), Node.getBase(), Node.resolvedCallTarget(),
                      1, Node.getLoc()); // E141
   setType(&Node, substituteReturnType(Best->ReturnType, Subst));
   return true;
@@ -2078,7 +2078,7 @@ void TypeChecker::visitMethodCall(MethodCallExprAST &Node) {
 void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(Base);
   const auto *SC = FC ? dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()) : nullptr;
-  if (!SC || SC->ResolvedKind != ScopeAccessKind::DefaultConstruct || FC->constructedType() ||
+  if (!SC || SC->resolvedKind() != ScopeAccessKind::DefaultConstruct || FC->constructedType() ||
       !Symbols())
     return;
   auto T = Symbols()->LookupType(SC->getLeftName());
@@ -2127,7 +2127,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
   std::string ModuleName;
   if (const auto *BaseVar =
           dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-    ModuleName = BaseVar->ResolvedModuleName;
+    ModuleName = BaseVar->resolvedModuleName();
   }
 
   if (!ModuleName.empty()) {
@@ -2239,11 +2239,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     // without any overload resolution.  We use a shared_ptr with a no-op
     // deleter because the symbol is owned by the ResolverSymbolTable; we
     // just need an owning handle that Codegen can call ->mangledName() on.
-    Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
+    Node.setResolvedCallTarget(std::make_shared<ResolverFunctionSymbol>(*Best));
     // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
     checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc());
     noteConstructedArgs(Node.getArgs(), Best->Params, 0);
-    noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget, 0,
+    noteSliceArguments(Node.getArgs(), nullptr, Node.resolvedCallTarget(), 0,
                        Node.getLoc()); // E141
     setType(&Node, Best->ReturnType);
     return;
@@ -2257,7 +2257,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     TurfTypePtr BaseTy = getType(Node.getBase());
     bool IsStaticMethod = false;
     if (auto *Var = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-      if (Var->IsStructName && Symbols()) {
+      if (Var->isStructName() && Symbols()) {
         IsStaticMethod = true;
         BaseTy = Symbols()->LookupType(Var->getName());
       }
@@ -2344,7 +2344,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     // resolution just above. Without this, calling a method on a generic
     // struct instance (`b.get()` where `b: Box<int>`) fell all the way
     // through to "Non-module, non-struct method call — be permissive" at
-    // the bottom of this function, leaving Node.ResolvedCallTarget null.
+    // the bottom of this function, leaving Node.resolvedCallTarget() null.
     // Codegen's MethodCallExprAST::codegen() then silently returned nullptr
     // with NO diagnostic (MangledName stays empty, CalleeF stays null, and
     // the struct-method-call branch just `return nullptr;`), which meant
@@ -2420,12 +2420,12 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           if (const auto *BaseVar =
                   dynamic_cast<const VariableExprAST *>(Node.getBase())) {
             rejectCaptureWrite(BaseVar, &Node, Node.getLoc());
-            if (BaseVar->ResolvedSymbol && BaseVar->ResolvedSymbol->IsImmutable) {
+            if (BaseVar->resolvedSymbol() && BaseVar->resolvedSymbol()->IsImmutable) {
               ImmutableAssignmentError(SpanLabels::spanOf(BaseVar, Node.getLoc()), BaseVar->getName())
-                  .withRelated(toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc),
+                  .withRelated(toSourceLocation(BaseVar->resolvedSymbol()->DeclLoc),
                                "declared immutable here")
                   .withMutableDeclarationFix(
-                      toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc))
+                      toSourceLocation(BaseVar->resolvedSymbol()->DeclLoc))
                   .raise();
               setType(&Node, TurfVoid());
               return;
@@ -2491,7 +2491,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         // anything else. Without this, EVERY method call on an instance of a
         // struct declared in an imported module (not just generic ones --
         // this is unrelated to the GenericType fix above) silently failed to
-        // resolve: Node.ResolvedCallTarget stayed null, and Codegen's
+        // resolve: Node.resolvedCallTarget() stayed null, and Codegen's
         // MethodCallExprAST::codegen() then silently returned nullptr with
         // no diagnostic. Confirmed via `--emit-llvm`: a whole sequence of
         // `l.push(...)`/`l.pop()`/assert() calls on a `List<int>` imported
@@ -2598,7 +2598,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
 
         if (!TypeMatches.empty()) {
           const ResolverFunctionSymbol *Best = TypeMatches[0];
-          Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
+          Node.setResolvedCallTarget(std::make_shared<ResolverFunctionSymbol>(*Best));
           // SEM-002 -- see visitVarDecl()'s identical comment
           // (TypeCheckerDecl.cpp). Same ParamOffset (skip 'self' for an
           // instance method) as the type-compatibility filter just above.
@@ -2606,7 +2606,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                                      IsStaticMethod ? 0 : 1);
           noteConstructedArgs(Node.getArgs(), Best->Params, IsStaticMethod ? 0 : 1,
                               &Subst);
-          noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget,
+          noteSliceArguments(Node.getArgs(), nullptr, Node.resolvedCallTarget(),
                              IsStaticMethod ? 0 : 1, Node.getLoc()); // E141
 
           // Calling a method that mutates self through an immutable
@@ -2642,15 +2642,15 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             if (auto *BaseVarForImmut =
                     dynamic_cast<const VariableExprAST *>(Node.getBase())) {
               rejectCaptureWrite(BaseVarForImmut, &Node, Node.getLoc());
-              if (BaseVarForImmut->ResolvedSymbol &&
-                  BaseVarForImmut->ResolvedSymbol->IsImmutable) {
+              if (BaseVarForImmut->resolvedSymbol() &&
+                  BaseVarForImmut->resolvedSymbol()->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
                 ImmutableAssignmentError(SpanLabels::spanOf(BaseVarForImmut, Node.getLoc()), BaseVarForImmut->getName())
                     .withRelated(
-                        toSourceLocation(BaseVarForImmut->ResolvedSymbol->DeclLoc),
+                        toSourceLocation(BaseVarForImmut->resolvedSymbol()->DeclLoc),
                         "declared immutable here")
                     .withMutableDeclarationFix(toSourceLocation(
-                        BaseVarForImmut->ResolvedSymbol->DeclLoc))
+                        BaseVarForImmut->resolvedSymbol()->DeclLoc))
                     .raise();
 #else
                 throw std::runtime_error("ImmutableAssignmentError: " +
@@ -2666,11 +2666,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             // checkSliceWrites() with the E141 checks.
             if (auto *BaseVarForImmut =
                     dynamic_cast<const VariableExprAST *>(Node.getBase()))
-              if (BaseVarForImmut->ResolvedSymbol &&
-                  BaseVarForImmut->ResolvedSymbol->IsImmutable)
+              if (BaseVarForImmut->resolvedSymbol() &&
+                  BaseVarForImmut->resolvedSymbol()->IsImmutable)
                 PendingSelfSliceWrites_.push_back(
-                    {Node.getLoc(), BaseVarForImmut->ResolvedSymbol.get(),
-                     BaseVarForImmut->getName(), Node.ResolvedCallTarget, 0});
+                    {Node.getLoc(), BaseVarForImmut->resolvedSymbol().get(),
+                     BaseVarForImmut->getName(), Node.resolvedCallTarget(), 0});
           }
 
           // If the ORIGINAL (pre-struct-resolution) base type was a
@@ -3571,11 +3571,11 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   // function reference has no meaningful standalone type of its own; the
   // CALL's type comes from callCandidates()/ResolvedCallTarget instead
   // (computed by visitFuncCall itself, independent of the callee node).
-  // Only the enum-variant meaning (Node.ResolvedKind set by the Resolver)
+  // Only the enum-variant meaning (Node.resolvedKind() set by the Resolver)
   // has a real type to assign here.
-  if (Node.ResolvedKind == ScopeAccessKind::ModuleConstantRef) {
-    if (Node.ResolvedConstant)
-      setType(&Node, Node.ResolvedConstant->Type);
+  if (Node.resolvedKind() == ScopeAccessKind::ModuleConstantRef) {
+    if (Node.resolvedConstant())
+      setType(&Node, Node.resolvedConstant()->Type);
     return;
   }
 
@@ -3586,7 +3586,7 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   // instead, same as any other call -- this just gives the callee itself
   // SOME type too, harmlessly, exactly like the comment above already
   // describes for ModuleFunctionRef/StaticMethodRef).
-  if (Node.ResolvedKind == ScopeAccessKind::ErrorVariantRef) {
+  if (Node.resolvedKind() == ScopeAccessKind::ErrorVariantRef) {
     if (Symbols()) {
       if (auto ET = Symbols()->LookupType(Node.getLeftName()))
         setType(&Node, ET);
@@ -3594,7 +3594,7 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
     return;
   }
 
-  if (Node.ResolvedKind != ScopeAccessKind::EnumVariant)
+  if (Node.resolvedKind() != ScopeAccessKind::EnumVariant)
     return;
 
   auto ET = Symbols() ? Symbols()->LookupType(Node.getLeftName()) : nullptr;

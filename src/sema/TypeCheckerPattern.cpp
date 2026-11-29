@@ -68,7 +68,7 @@ bool isValuePatternShape(const ExprAST *E) {
       dynamic_cast<const BoolExprAST *>(E))
     return true;
   if (const auto *S = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return S->ResolvedKind == ScopeAccessKind::EnumVariant;
+    return S->resolvedKind() == ScopeAccessKind::EnumVariant;
   return false;
 }
 
@@ -124,8 +124,8 @@ bool TypeChecker::checkPattern(
           .raise();
       return true;
     }
-    if (B->ResolvedVar)
-      B->ResolvedVar->Type = BoundTy;
+    if (B->resolvedVar())
+      B->resolvedVar()->Type = BoundTy;
     ArmBindingTypes[B->getName()] = BoundTy;
     return true;
   }

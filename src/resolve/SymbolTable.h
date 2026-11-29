@@ -256,7 +256,7 @@ public:
   // into every program via prelude.tr) was misread as the module, producing
   // an out-of-bounds std::vector crash once the Resolver started correctly
   // treating such a variable as a variable. The fix (see
-  // MethodCallExprAST::codegen()) was to check Var->ResolvedModuleName
+  // MethodCallExprAST::codegen()) was to check Var->resolvedModuleName()
   // instead -- the Resolver's own verdict, which already knows about
   // variable shadowing -- which removed HasModule()'s only remaining caller;
   // it was removed too, once confirmed via grep.

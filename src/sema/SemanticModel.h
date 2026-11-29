@@ -24,7 +24,68 @@
 #include <unordered_map>
 #include <vector>
 
+struct ResolverConstantSymbol;
 struct ResolverFunctionSymbol;
+struct VariableSymbol;
+
+// What a `Left::Right` scope-access expression (ScopeAccessExprAST) turns
+// out to mean, decided by the Resolver (the parser stays fully agnostic).
+// Unresolved is a node the Resolver has not decided -- no entry in the model;
+// a clone starts there.
+enum class ScopeAccessKind {
+    Unresolved,
+    EnumVariant,      // Color::Red
+    ModuleFunctionRef, // io::printline (as a call target)
+    ModuleTypeRef,     // list::List<int> (in type position)
+    StaticMethodRef,   // StructName::method(...) (as a call target, no instance)
+    ModuleConstantRef, // math::PI -- a qualified reference to an `export immut` constant
+    ConstructorCall,   // StructName::new(...) (as a call target)
+    DefaultConstruct,  // StructName::default() (as a call target)
+    // ErrorType::Variant -- a bare, non-callable reference to a user-
+    // declared `error` type's variant
+    // (docs/architecture/errors_and_recover.md), e.g. the
+    // `MathError::DivisionByZero` in `err == MathError::DivisionByZero` or
+    // `return MathError::DivisionByZero;`. Semantically identical to
+    // EnumVariant (bare name, no payload, rejected if called) -- kept as a
+    // separate kind rather than reusing EnumVariant only because error types
+    // lower differently in Codegen (a tag string, not an integer ordinal) and
+    // participate in `!T`/`recover`/AnyErrorType comparisons that plain enums
+    // don't.
+    ErrorVariantRef,
+    // `ErrorType::Variant(args)` -- the construction of an error value, as a
+    // call target. A variant with N >= 1 declared payload fields takes those N
+    // arguments, or N + 1 where the extra trailing `string` is the message
+    // (LEC-004, FREEZE.md §6.18); a variant with no fields takes exactly one
+    // argument, its message (STD-002, ARCHITECTURE_OVERHAUL.md
+    // §8/§15.6(c)). Any other count is rejected by Resolver::visitFuncCall()'s
+    // isErrorTypeName() branch (ResolverCall.cpp). Reuses `Left::Right(args)`'s
+    // existing generic call parsing (§2.3/§2.5 of errors_and_recover.md) with
+    // zero new grammar, exactly like ConstructorCall/DefaultConstruct above.
+    // (Named ErrorVariantConstructWithMessage until LEC-004 gave variants
+    // fields of their own.)
+    ErrorVariantConstruct,
+};
+
+/// One local a lambda captures (FuncDefExprAST::captures()).
+struct LambdaCapture {
+  std::string Name;
+  TurfTypePtr Type;
+  /// The captured local was declared `immut`: a write through it (into
+  /// what a captured reference or collection refers to) is refused as it
+  /// is outside the lambda.
+  bool OuterImmutable = false;
+  /// The enclosing function's symbol for the name, and the lambda's own.
+  /// A monomorphized clone gets the template's captures without them, and
+  /// the Resolver makes the clone's own Inner.
+  std::shared_ptr<VariableSymbol> Outer;
+  std::shared_ptr<VariableSymbol> Inner;
+};
+
+/// Which of a node's names a symbol entry is: a for-each loop binds two.
+enum class SymbolSlot : uint8_t {
+  Name,  ///< the node's one name (a use, a declaration, a loop or pattern variable)
+  Index, ///< ForEachExprAST: the index variable of `for (i, v) in xs`
+};
 
 /// Which overload set of a node a candidates/target entry is: a node can have
 /// more than one (an `a[i]` has a read and a write `operator[]`; the `x != true`
@@ -127,6 +188,58 @@ public:
     Constructed_[NodeId] = {std::move(Ty), Inferred};
   }
 
+  // ── Symbols (the Resolver) ───────────────────────────────────────────────
+  // The variable a name use, declaration, loop variable or pattern binding
+  // is; null when it resolved to none (or was not reached).
+  const std::shared_ptr<VariableSymbol> &symbol(uint64_t NodeId, SymbolSlot S) const;
+  void setSymbol(uint64_t NodeId, SymbolSlot S, std::shared_ptr<VariableSymbol> Sym) {
+    Symbols_[NodeId * 2 + static_cast<uint64_t>(S)] = std::move(Sym);
+  }
+
+  // The function a declaration registers (FuncDefExprAST), or a bare name
+  // used as a function value names (VariableExprAST).
+  const std::shared_ptr<ResolverFunctionSymbol> &function(uint64_t NodeId) const;
+  void setFunction(uint64_t NodeId, std::shared_ptr<ResolverFunctionSymbol> Fn) {
+    Functions_[NodeId] = std::move(Fn);
+  }
+
+  // The module constant a name or `module::NAME` reads.
+  const ResolverConstantSymbol *constant(uint64_t NodeId) const {
+    auto It = Constants_.find(NodeId);
+    return It != Constants_.end() ? It->second : nullptr;
+  }
+  void setConstant(uint64_t NodeId, const ResolverConstantSymbol *C) { Constants_[NodeId] = C; }
+
+  // What a `Left::Right` means.
+  ScopeAccessKind scopeKind(uint64_t NodeId) const {
+    auto It = ScopeKinds_.find(NodeId);
+    return It != ScopeKinds_.end() ? It->second : ScopeAccessKind::Unresolved;
+  }
+  void setScopeKind(uint64_t NodeId, ScopeAccessKind K) { ScopeKinds_[NodeId] = K; }
+
+  // The module a method call's base names (`io` in `io.printline(...)`).
+  const std::string &moduleName(uint64_t NodeId) const;
+  void setModuleName(uint64_t NodeId, std::string Name) { ModuleNames_[NodeId] = std::move(Name); }
+
+  // Yes/no facts about a name.
+  enum class NameFact : uint8_t {
+    StructName = 1, ///< a VariableExprAST naming a struct (a static call's base)
+    TagOperand = 2, ///< a bare `ErrorType::Variant` read only for its identity
+  };
+  bool fact(uint64_t NodeId, NameFact F) const {
+    auto It = NameFacts_.find(NodeId);
+    return It != NameFacts_.end() && (It->second & static_cast<uint8_t>(F));
+  }
+  void setFact(uint64_t NodeId, NameFact F, bool On) {
+    uint8_t &Bits = NameFacts_[NodeId];
+    const auto Bit = static_cast<uint8_t>(F);
+    Bits = static_cast<uint8_t>(On ? (Bits | Bit) : (Bits & ~Bit));
+  }
+
+  // A lambda's captures, in the order its body first names them.
+  const std::vector<LambdaCapture> &captures(uint64_t NodeId) const;
+  std::vector<LambdaCapture> &capturesFor(uint64_t NodeId) { return Captures_[NodeId]; }
+
 private:
   static uint64_t key(uint64_t NodeId, OverloadSite S) {
     return NodeId * 8 + static_cast<uint64_t>(S);
@@ -151,6 +264,13 @@ private:
   std::unordered_map<uint64_t, uint8_t> Lowerings_;
   std::unordered_map<uint64_t, GenericSubstitutionMap> Substitutions_;
   std::unordered_map<uint64_t, Construction> Constructed_;
+  std::unordered_map<uint64_t, std::shared_ptr<VariableSymbol>> Symbols_;
+  std::unordered_map<uint64_t, std::shared_ptr<ResolverFunctionSymbol>> Functions_;
+  std::unordered_map<uint64_t, const ResolverConstantSymbol *> Constants_;
+  std::unordered_map<uint64_t, ScopeAccessKind> ScopeKinds_;
+  std::unordered_map<uint64_t, std::string> ModuleNames_;
+  std::unordered_map<uint64_t, uint8_t> NameFacts_;
+  std::unordered_map<uint64_t, std::vector<LambdaCapture>> Captures_;
 };
 
 // The current compilation's model, or null outside any.

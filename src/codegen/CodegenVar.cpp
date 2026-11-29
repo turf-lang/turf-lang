@@ -75,7 +75,7 @@ Value *VarDeclExprAST::codegen() {
   // `export immut` constants have no real LLVM storage at all -- Resolver
   // Pass 1 (Resolver::hoistExportedConstant) already extracted their literal
   // value into the symbol table, and every reference site inlines it
-  // directly (see VariableExprAST/ScopeAccessExprAST's ResolvedConstant
+  // directly (see VariableExprAST/ScopeAccessExprAST's resolvedConstant()
   // field + CodegenConstantValue()). This is a genuine no-op, not just an
   // optimization: an exported constant is reached here from MULTIPLE blind-
   // iteration call sites with no valid insertion point at all -- top-level
@@ -163,8 +163,8 @@ Value *VarDeclExprAST::codegen() {
     }();
     bool IsConstructionInit =
         InitScopeCallee &&
-        (InitScopeCallee->ResolvedKind == ScopeAccessKind::ConstructorCall ||
-         InitScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct);
+        (InitScopeCallee->resolvedKind() == ScopeAccessKind::ConstructorCall ||
+         InitScopeCallee->resolvedKind() == ScopeAccessKind::DefaultConstruct);
     if (IsConstructionInit) {
       if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(Init)) {
         if (auto *SrcAlloca = llvm::dyn_cast<AllocaInst>(LI->getPointerOperand())) {
@@ -209,8 +209,8 @@ Value *VarDeclExprAST::codegen() {
 
 
 Value *VariableExprAST::codegen() {
-  if (ResolvedConstant)
-    return CodegenConstantValue(*ResolvedConstant);
+  if (resolvedConstant())
+    return CodegenConstantValue(*resolvedConstant());
   // A size parameter's read in an instantiation (Monomorphize).
   if (SizeValue)
     return ConstantInt::get(Type::getInt64Ty(*TheContext), *SizeValue, /*isSigned=*/true);
@@ -220,12 +220,12 @@ Value *VariableExprAST::codegen() {
   // `apply(double_it, 5)`) -- functions are already first-class values under
   // LLVM's opaque-pointer model, so this just looks up the existing
   // llvm::Function* by its mangled name and returns it directly; no alloca/
-  // load involved (see ResolvedFunctionRef's doc comment in AST.h).
-  if (ResolvedFunctionRef) {
-    std::string MangledName = ResolvedFunctionRef->mangledName();
+  // load involved (see resolvedFunctionRef()'s doc comment in AST.h).
+  if (resolvedFunctionRef()) {
+    std::string MangledName = resolvedFunctionRef()->mangledName();
     Function *F = TheModule->getFunction(MangledName);
     if (!F)
-      F = TheModule->getFunction(ResolvedFunctionRef->BaseName);
+      F = TheModule->getFunction(resolvedFunctionRef()->BaseName);
     if (!F) {
       SemanticError(Loc, "Internal error: LLVM function '" + MangledName +
                              "' not found after successful name resolution. "
@@ -236,10 +236,10 @@ Value *VariableExprAST::codegen() {
     // F-1 phase 2 (#368): a lambda that captures gets its environment here,
     // where it is written: a GC-heap block holding the value of each capture
     // read now (CaptureReads), traced by its descriptor.
-    const FuncDefExprAST *Lambda = ResolvedFunctionRef->Decl;
+    const FuncDefExprAST *Lambda = resolvedFunctionRef()->Decl;
     if (CaptureReads.empty())
       return MakeFnValue(F, nullptr);
-    if (!Lambda || Lambda->Captures.size() != CaptureReads.size()) {
+    if (!Lambda || Lambda->captures().size() != CaptureReads.size()) {
       llvm::report_fatal_error("Internal error: a lambda's captures do not match "
                                "where it is written. This is a compiler bug.");
       return nullptr;
@@ -250,7 +250,7 @@ Value *VariableExprAST::codegen() {
       Value *V = CaptureReads[I]->codegen();
       if (!V)
         return nullptr;
-      V = CastToType(V, Lambda->Captures[I].Type, "capture", Loc);
+      V = CastToType(V, Lambda->captures()[I].Type, "capture", Loc);
       Env = Builder->CreateInsertValue(Env, V, static_cast<unsigned>(I), "env.field");
     }
     return MakeFnValue(F, HeapAllocateValue(Env));
@@ -258,8 +258,8 @@ Value *VariableExprAST::codegen() {
 
   // Use the mangled name resolved by Resolver/TypeChecker (Issue #5)
   Symbol *Sym = nullptr;
-  if (Symbols() && ResolvedSymbol) {
-    Sym = Symbols()->LookupSymbol(ResolvedSymbol->Name);
+  if (Symbols() && resolvedSymbol()) {
+    Sym = Symbols()->LookupSymbol(resolvedSymbol()->Name);
   }
 
   if (Sym) {
@@ -289,7 +289,7 @@ Value *VariableExprAST::codegen() {
 
 
 Value *VariableExprAST::codegenLValue() {
-  if (ResolvedConstant) {
+  if (resolvedConstant()) {
     // No real storage exists (see CodegenConstantValue's doc comment) --
     // return nullptr so callers get the SAME "not addressable" handling as
     // any other non-lvalue expression (AddressOfExprAST::codegen() already
@@ -299,8 +299,8 @@ Value *VariableExprAST::codegenLValue() {
     return nullptr;
   }
   Symbol *Sym = nullptr;
-  if (Symbols() && ResolvedSymbol)
-    Sym = Symbols()->LookupSymbol(ResolvedSymbol->Name);
+  if (Symbols() && resolvedSymbol())
+    Sym = Symbols()->LookupSymbol(resolvedSymbol()->Name);
   if (Sym)
     return Sym->Alloca;
 

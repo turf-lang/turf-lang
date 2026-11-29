@@ -97,12 +97,11 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
     // The variable is declared at its name: "declared here" notes and the
     // unused-variable warning point there.
     ResolverSourceLocation Loc{NameAt.Line, NameAt.Col};
-    Node.ResolvedSymbol =
-        SymTable_.declareVariable(Node.getName(), Node.getTypePtr(), Loc, Node.isImmutable());
+    Node.setResolvedSymbol(SymTable_.declareVariable(Node.getName(), Node.getTypePtr(), Loc, Node.isImmutable()));
     if (const SourceLocation &T = Node.getTypeLoc();
-        Node.ResolvedSymbol && T.EndCol > T.Col && T.EndLine == T.Line) {
-      Node.ResolvedSymbol->TypeLoc = {T.Line, T.Col};
-      Node.ResolvedSymbol->TypeEndCol = T.EndCol;
+        Node.resolvedSymbol() && T.EndCol > T.Col && T.EndLine == T.Line) {
+      Node.resolvedSymbol()->TypeLoc = {T.Line, T.Col};
+      Node.resolvedSymbol()->TypeEndCol = T.EndCol;
     }
   } catch (const std::runtime_error &) {
     // The name is already in the current scope — emit a rich diagnostic.
@@ -185,8 +184,7 @@ void Resolver::visitFor(ForExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    Node.ResolvedLoopVar =
-        SymTable_.declareVariable(Node.getVarName(), TurfInt(), Loc);
+    Node.setResolvedLoopVar(SymTable_.declareVariable(Node.getVarName(), TurfInt(), Loc));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getVarName());
     SourceLocation ErrLoc = Node.getLoc();
@@ -234,17 +232,17 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
 
   // Value var gets the `guess` placeholder here -- the Resolver doesn't do
   // type inference (that's TypeChecker's job). TypeChecker::visitForEach()
-  // overwrites Node.ResolvedValueVar->Type with the array's real element
+  // overwrites Node.resolvedValueVar()->Type with the array's real element
   // type once it's known, as for `mut x = ...;`. A concrete placeholder
   // (`int`) was taken at its word: `f(x)` on an element of an array of
   // function values was E135 "variable of type 'int'".
   try {
-    Node.ResolvedValueVar =
+    Node.setResolvedValueVar(
         SymTable_.declareVariable(Node.getValueVarName(), TurfGuess(),
                                   Node.ValueVarLoc.Line > 0
                                       ? ResolverSourceLocation{Node.ValueVarLoc.Line,
                                                                Node.ValueVarLoc.Col}
-                                      : Loc);
+                                      : Loc));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getValueVarName());
     SourceLocation ErrLoc = Node.ValueVarLoc.Line > 0 ? Node.ValueVarLoc : Node.getLoc();
@@ -266,12 +264,12 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
   // declareVariable()'s same-scope-duplicate throw below.
   if (Node.hasIndexVar()) {
     try {
-      Node.ResolvedIndexVar =
+      Node.setResolvedIndexVar(
           SymTable_.declareVariable(Node.getIndexVarName(), TurfInt(),
                                     Node.IndexVarLoc.Line > 0
                                         ? ResolverSourceLocation{Node.IndexVarLoc.Line,
                                                                  Node.IndexVarLoc.Col}
-                                        : Loc);
+                                        : Loc));
     } catch (const std::runtime_error &) {
       auto Prev = SymTable_.lookupVariable(Node.getIndexVarName());
       // `for (x, x)`: the second name written is the one declared twice.

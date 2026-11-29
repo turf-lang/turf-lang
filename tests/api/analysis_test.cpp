@@ -17,6 +17,8 @@
 #include "frontend/Parser.h"
 #include "resolve/SymbolTable.h"
 #include "sema/Types.h"
+#include "frontend/ASTChildWalker.h"
+#include "resolve/ResolverSymbolBase.h"
 #include "tooling/Formatter.h"
 #include "tooling/MigratePub.h"
 #include "tooling/UnsafeReport.h"
@@ -188,6 +190,141 @@ static void testCleanProgramQueries() {
 
   // The internal view: the prelude prefix, then the two functions.
   CHECK_EQ(R.program().size(), R.preludeImportCount() + 2);
+}
+
+// F-S3: what the Resolver decided about a node is in the result's
+// SemanticModel, and the facade reads it there, not through whatever
+// compilation is current -- so a result answers the same after another
+// analysis has run.
+static const char *ResolvedNames = R"(enum Color { Red, Green }
+
+struct Point {
+    x: int,
+}
+
+fn Point.sum(): int {
+    return self.x;
+}
+
+fn add(a: int, b: int): int {
+    return a + b;
+}
+
+fn main(): int {
+    mut total = add(1, 2);
+    mut p = Point::default();
+    p.x = 3;
+    total = total + p.sum();
+    immut c = Color::Green;
+    immut xs = [1, 2];
+    for (i, v) in xs {
+        total = total + v + i;
+    }
+    if c == Color::Red {
+        return 1;
+    }
+    return total;
+}
+)";
+
+namespace {
+struct NodeCollector : ASTChildWalker {
+  std::vector<const ExprAST *> Vars, Calls, Methods, Defs, Scopes, Loops, Decls;
+  void visitVariable(VariableExprAST &N) override {
+    Vars.push_back(&N);
+    ASTChildWalker::visitVariable(N);
+  }
+  void visitFuncCall(FuncCallExprAST &N) override {
+    Calls.push_back(&N);
+    ASTChildWalker::visitFuncCall(N);
+  }
+  void visitMethodCall(MethodCallExprAST &N) override {
+    Methods.push_back(&N);
+    ASTChildWalker::visitMethodCall(N);
+  }
+  void visitFuncDef(FuncDefExprAST &N) override {
+    Defs.push_back(&N);
+    visitChild(N.getBody()); // the walker leaves a body to the pass
+  }
+  void visitScopeAccess(ScopeAccessExprAST &N) override {
+    Scopes.push_back(&N);
+    ASTChildWalker::visitScopeAccess(N);
+  }
+  void visitForEach(ForEachExprAST &N) override {
+    Loops.push_back(&N);
+    ASTChildWalker::visitForEach(N);
+  }
+  void visitVarDecl(VarDeclExprAST &N) override {
+    Decls.push_back(&N);
+    ASTChildWalker::visitVarDecl(N);
+  }
+};
+} // namespace
+
+static void checkResolvedNames(const turf::AnalysisResult &R) {
+  NodeCollector C;
+  for (size_t I = R.preludeImportCount(); I < R.program().size(); ++I)
+    C.visitChild(R.program()[I].get());
+
+  bool SawTotal = false;
+  for (const auto *V : C.Vars)
+    if (static_cast<const VariableExprAST *>(V)->getName() == "total") {
+      const VariableSymbol *Sym = R.symbolOf(V);
+      CHECK(Sym != nullptr);
+      if (Sym)
+        CHECK_EQ(Sym->DeclLoc.Line, 16); // `mut total = add(1, 2);`
+      SawTotal = true;
+    }
+  CHECK(SawTotal);
+
+  // `add(1, 2)`, then `Point::default()`.
+  CHECK_EQ(C.Calls.size(), size_t(2));
+  if (!C.Calls.empty()) {
+    const ResolverFunctionSymbol *F = R.functionOf(C.Calls[0]);
+    CHECK(F != nullptr);
+    if (F)
+      CHECK_EQ(F->BaseName, std::string("add"));
+  }
+  CHECK_EQ(C.Methods.size(), size_t(1));
+  if (!C.Methods.empty()) {
+    const ResolverFunctionSymbol *F = R.functionOf(C.Methods[0]);
+    CHECK(F != nullptr);
+    if (F)
+      CHECK_EQ(F->DeclLoc.Line, 7);
+  }
+  for (const auto *D : C.Defs)
+    CHECK(R.functionOf(D) != nullptr);
+  // `Point::default`, `Color::Green`, `Color::Red`.
+  CHECK_EQ(C.Scopes.size(), size_t(3));
+  if (C.Scopes.size() == 3) {
+    CHECK(R.scopeKindOf(C.Scopes[0]) == ScopeAccessKind::DefaultConstruct);
+    CHECK(R.scopeKindOf(C.Scopes[1]) == ScopeAccessKind::EnumVariant);
+    CHECK(R.scopeKindOf(C.Scopes[2]) == ScopeAccessKind::EnumVariant);
+  }
+  CHECK_EQ(C.Loops.size(), size_t(1));
+  if (!C.Loops.empty()) {
+    const VariableSymbol *V = R.symbolOf(C.Loops[0]);
+    const VariableSymbol *I = R.indexSymbolOf(C.Loops[0]);
+    CHECK(V && V->Name == "v");
+    CHECK(I && I->Name == "i");
+  }
+  for (const auto *D : C.Decls)
+    CHECK(R.symbolOf(D) != nullptr);
+  // A node of a kind the query does not answer for.
+  if (!C.Calls.empty())
+    CHECK(R.symbolOf(C.Calls[0]) == nullptr);
+}
+
+static void testResolvedNameQueries() {
+  CurrentTest = "resolved name queries";
+  auto R = turf::analyze({{"names.tr", ResolvedNames}});
+  CHECK_EQ(render(R), std::string());
+  checkResolvedNames(R);
+  // Another analysis, with a model of its own, has run since: R's answers
+  // are R's.
+  auto Other = turf::analyze({{"clean.tr", CleanProgram}});
+  CHECK(Other.succeeded());
+  checkResolvedNames(R);
 }
 
 static void testErrorDiagnostic() {
@@ -2655,6 +2792,7 @@ int main() {
   testFormatterGuarantees();
   testParseErrorRecoveryAndTypeNameHints();
   testCleanProgramQueries();
+  testResolvedNameQueries();
   testErrorDiagnostic();
   testTopLevelStatementIsADiagnostic();
   testBackToBackAnalysesAreIndependent();

@@ -111,7 +111,7 @@ void Resolver::visitVariable(VariableExprAST &Node) {
   if (Sym) {
     // Issue #5: attach the resolved symbol to the AST node so future passes
     // (TypeChecker, Codegen) can read it directly without a second lookup.
-    Node.ResolvedSymbol = Sym;
+    Node.setResolvedSymbol(Sym);
     Node.IsSizeParamRef = Sym->IsSizeParam;
     return;
   }
@@ -128,19 +128,19 @@ void Resolver::visitVariable(VariableExprAST &Node) {
   // then on-demand-imported ones (registerFlatConstantImport, via
   // `import module::CONST;`).
   if (const auto *Const = SymTable_.lookupCurrentFileConstant(Node.getName())) {
-    Node.ResolvedConstant = Const;
+    Node.setResolvedConstant(Const);
     return;
   }
   const std::string &SelfModule = currentModuleName();
   if (!SelfModule.empty()) {
     if (const auto *Const = SymTable_.findModuleConstant(SelfModule, Node.getName())) {
-      Node.ResolvedConstant = Const;
+      Node.setResolvedConstant(Const);
       return;
     }
   }
   if (const auto *Flat = SymTable_.lookupFlatConstantImport(SelfModule, Node.getName())) {
     if (const auto *Const = SymTable_.findModuleConstant(Flat->SourceModule, Node.getName())) {
-      Node.ResolvedConstant = Const;
+      Node.setResolvedConstant(Const);
       return;
     }
   }
@@ -196,8 +196,7 @@ void Resolver::visitVariable(VariableExprAST &Node) {
         TestFunctionUseError(Node.getLoc(), Candidates[0]->BaseName).raise();
         return;
       }
-      Node.ResolvedFunctionRef =
-          std::make_shared<ResolverFunctionSymbol>(*Candidates[0]);
+      Node.setResolvedFunctionRef(std::make_shared<ResolverFunctionSymbol>(*Candidates[0]));
       return;
     }
     if (Candidates.size() > 1) {
@@ -261,7 +260,7 @@ std::shared_ptr<VariableSymbol> Resolver::captureOuterLocal(const std::string &N
 
 std::shared_ptr<VariableSymbol> Resolver::captureIn(FuncDefExprAST &Lambda,
                                                     const std::string &Name) {
-  for (const auto &C : Lambda.Captures)
+  for (const auto &C : Lambda.captures())
     if (C.Name == Name)
       return C.Inner;
   if (InMonomorphizedClone_)
@@ -280,9 +279,9 @@ std::shared_ptr<VariableSymbol> Resolver::captureIn(FuncDefExprAST &Lambda,
   auto Inner = std::make_shared<VariableSymbol>(Name, Outer->Type, Outer->DeclLoc,
                                                 /*ScopeDepth=*/1, /*IsImmutable=*/true);
   Inner->IsCapture = true;
-  Lambda.Captures.push_back({Name, nullptr, Outer->IsImmutable, Outer, Inner});
+  Lambda.mutCaptures().push_back({Name, nullptr, Outer->IsImmutable, Outer, Inner});
   auto Read = std::make_unique<VariableExprAST>(Site.Ref->getLoc(), Name);
-  Read->ResolvedSymbol = Outer;
+  Read->setResolvedSymbol(Outer);
   Site.Ref->CaptureReads.push_back(std::move(Read));
   return Inner;
 }
@@ -312,7 +311,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   if (Node.getOp() == TOK_EQ || Node.getOp() == TOK_NEQ) {
     for (const ExprAST *Operand : {Node.getLHS(), Node.getRHS()})
       if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(const_cast<ExprAST *>(Operand)))
-        SA->IsTagOperand = true;
+        SA->setTagOperand(true);
   }
   visitChild(Node.getLHS());
   visitChild(Node.getRHS());
@@ -470,7 +469,7 @@ void Resolver::resolveArmPattern(
 
     auto Existing = ArmNames.find(B->getName());
     if (Existing != ArmNames.end()) {
-      B->ResolvedVar = Existing->second;
+      B->setResolvedVar(Existing->second);
       return;
     }
     // Immutable, like `immut`: a binding names a value, and assigning to it
@@ -478,10 +477,10 @@ void Resolver::resolveArmPattern(
     // placeholder until TypeChecker::visitCompare() writes the field's real
     // one in -- the contract ForEachExprAST's loop variable already uses.
     ResolverSourceLocation Loc{B->getLoc().Line, B->getLoc().Col};
-    B->ResolvedVar = SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
-                                               /*IsImmutable=*/true);
-    ArmNames[B->getName()] = B->ResolvedVar;
-    Arm.Bindings.push_back(B->ResolvedVar);
+    B->setResolvedVar(SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
+                                                /*IsImmutable=*/true));
+    ArmNames[B->getName()] = B->resolvedVar();
+    Arm.Bindings.push_back(B->resolvedVar());
     return;
   }
 
@@ -517,7 +516,7 @@ void Resolver::resolveArmPattern(
   // Each sub-pattern is then resolved exactly as a struct pattern's field is.
   if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(Pat)) {
     if (auto *Head = dynamic_cast<ScopeAccessExprAST *>(EV->getHeadMut())) {
-      Head->IsTagOperand = true;
+      Head->setTagOperand(true);
       visitChild(Head);
     }
     for (auto &Sub : EV->getSubsMut())

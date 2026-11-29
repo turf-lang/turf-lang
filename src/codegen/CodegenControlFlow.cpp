@@ -1166,7 +1166,7 @@ Value *ReturnExprAST::codegen() {
       // fix (TypeCheckerStmt.cpp) allows it to type-check in the first
       // place). IsErrorTagExpr() (CodegenCore.cpp) already recognizes
       // BOTH shapes -- a bare ErrorType::Variant reference AND a
-      // VariableExprAST whose ResolvedSymbol type is AnyErrorType/
+      // VariableExprAST whose resolvedSymbol() type is AnyErrorType/
       // TurfUserErrorType (exactly `err`'s type, see
       // Resolver::visitRecoverExpr) -- and RetVal is already the correct
       // i8* tag pointer either way (a plain variable load for `err`), so

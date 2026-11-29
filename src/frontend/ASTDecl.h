@@ -129,10 +129,15 @@ public:
   bool isPublicConstant() const { return IsPublicConstant; }
   void setPublicConstant(bool V) { IsPublicConstant = V; }
 
-  /// Populated by the Resolver after a successful declareVariable().
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
+  /// The variable the Resolver declared for this node, in the SemanticModel
+  /// (F-S3); a clone has none until it is resolved.
+  const std::shared_ptr<VariableSymbol> &resolvedSymbol() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedSymbol(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedSymbol() const { return resolvedSymbol().get(); }
 
   llvm::Value *codegen() override;
   /// `-g` only: the DW_TAG_variable for this local, at @p Alloca (CodegenVar.cpp).
@@ -144,7 +149,6 @@ public:
     Cloned->IsExported = IsExported;
     Cloned->IsPublicConstant = IsPublicConstant;
     return Cloned;
-    // Note: ResolvedSymbol intentionally NOT copied. ✓
   }
   // Kept private access for codegen
   const ExprAST *getInitVal() const { return InitVal.get(); }
@@ -282,20 +286,13 @@ public:
   /// which the function value's environment holds. Type is the captured
   /// value's type, set by the TypeChecker where the lambda is written (and
   /// substituted in a generic instantiation's clone, which keeps the names).
-  struct Capture {
-    std::string Name;
-    TurfTypePtr Type;
-    /// The captured local was declared `immut`: a write through it (into
-    /// what a captured reference or collection refers to) is refused as it
-    /// is outside the lambda.
-    bool OuterImmutable = false;
-    /// The enclosing function's symbol for the name, and the lambda's own.
-    /// Neither is copied by clone(): a clone is resolved again.
-    std::shared_ptr<VariableSymbol> Outer;
-    std::shared_ptr<VariableSymbol> Inner;
-  };
+  using Capture = LambdaCapture;
   /// In the order the body first names them; the environment's field order.
-  std::vector<Capture> Captures;
+  /// In the SemanticModel (F-S3): the Resolver records them, the TypeChecker
+  /// types them, and the Monomorphizer gives a clone its template's,
+  /// substituted.
+  const std::vector<Capture> &captures() const { return ReadModel().captures(getNodeID()); }
+  std::vector<Capture> &mutCaptures() const { return WriteModel().capturesFor(getNodeID()); }
 
   /// TDP-2-006 (TestRegistry.h): where the first token after the body's `}`
   /// is, set by ParseFuncDef(). A diagnostic from the `fn` up to here is
@@ -366,12 +363,15 @@ public:
     return Out;
   }
 
-  /// Populated by the Resolver after registering the function symbol.
-  /// clone() returns a fresh node, so this is nullptr in cloned trees.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedDef;
-  const ResolverFunctionSymbol *getResolvedDef() const {
-    return ResolvedDef.get();
+  /// The function symbol the Resolver registered for this declaration, in
+  /// the SemanticModel (F-S3); a clone has none until it is resolved.
+  const std::shared_ptr<ResolverFunctionSymbol> &resolvedDef() const {
+    return ReadModel().function(getNodeID());
   }
+  void setResolvedDef(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setFunction(getNodeID(), std::move(Fn));
+  }
+  const ResolverFunctionSymbol *getResolvedDef() const { return resolvedDef().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFuncDef(*this); }
@@ -383,8 +383,6 @@ public:
     Cloned->setAnnotations(getAnnotations());
     Cloned->UsesTry = UsesTry;
     Cloned->IsLambda = IsLambda;
-    for (const auto &C : Captures)
-      Cloned->Captures.push_back({C.Name, C.Type, C.OuterImmutable, nullptr, nullptr});
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
     Cloned->TypeParamLocs = TypeParamLocs;
@@ -606,10 +604,15 @@ public:
   const std::unique_ptr<ExprAST> &getInitExpr() const { return InitExpr; }
   bool isImmutable() const { return IsImmutable; }
 
-  /// Populated by the Resolver after a successful declareVariable().
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
+  /// The variable the Resolver declared for this node, in the SemanticModel
+  /// (F-S3); a clone has none until it is resolved.
+  const std::shared_ptr<VariableSymbol> &resolvedSymbol() const {
+    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
+  }
+  void setResolvedSymbol(std::shared_ptr<VariableSymbol> Sym) const {
+    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
+  }
+  const VariableSymbol *getResolvedSymbol() const { return resolvedSymbol().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitArrayDecl(*this); }
@@ -621,7 +624,6 @@ public:
     Cloned->SizeParam = SizeParam;
     Cloned->TypeLoc = TypeLoc;
     return Cloned;
-    // Note: ResolvedSymbol intentionally NOT copied. ✓
   }
 };
 
