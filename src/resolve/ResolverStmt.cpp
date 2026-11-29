@@ -315,7 +315,7 @@ void Resolver::visitReturn(ReturnExprAST &Node) {
   // the warning this feeds (NeverReturnsErrorWarning) only ever suppresses.
   if (const auto *Val = Node.getVal()) {
     if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(Val)) {
-      for (const auto &Candidate : Call->getResolvedCandidates())
+      for (const auto &Candidate : Call->callCandidates())
         if (Candidate && Candidate->ReturnType && Candidate->ReturnType->isErrorUnion())
           ReturnPassesFallible_ = true;
     } else if (dynamic_cast<const MethodCallExprAST *>(Val)) {

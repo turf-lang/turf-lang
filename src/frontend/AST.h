@@ -4,6 +4,7 @@
 #include "frontend/ASTVisitor.h"
 #include "frontend/Lexer.h"
 #include "resolve/ResolverSymbolTable.h" // VariableSymbol — LLVM-free, safe to include here
+#include "sema/SemanticModel.h" // F-S3: what the passes decide, by node id
 #include "sema/Types.h"
 #include "llvm/IR/Value.h"
 

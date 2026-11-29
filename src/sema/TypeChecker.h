@@ -637,7 +637,7 @@ private:
    * coercion" applies to the implicit receiver binding specifically, not the
    * whole call.
    *
-   * On success: sets Node.ResolvedCallTarget + Node.ResolvedViaUFCS and the
+   * On success: sets Node.ResolvedCallTarget + Node.resolvedViaUFCS() and the
    * node's type, then returns true. On failure (no UFCS candidate matches
    * either): returns false and reports NOTHING -- the caller is expected to
    * raise whatever tier-1 diagnostic it already would have, so UFCS never
@@ -667,7 +667,7 @@ private:
    * `T`'s methods), but UFCS matches the receiver as WRITTEN first: `p.free()`
    * with `p: void*` is `free(p)`. Only when that fails and the pointer points
    * at a struct is the struct itself tried (`self.f()` inside a method, for a
-   * `fn f(t: T)`), with Node.UFCSLoadsReceiver set so Codegen passes the
+   * `fn f(t: T)`), with Node.ufcsLoadsReceiver() set so Codegen passes the
    * value, not the pointer. A pointer to anything else is never loaded
    * implicitly.
    *
@@ -947,7 +947,7 @@ private:
   /// after. visitMethodCall()'s machine-transition branch searches this
   /// (innermost first) by receiver variable name to decide whether a
   /// `.transition()` call can be proven safe at compile time
-  /// (TransitionCompileTimeProven) instead of falling back to Codegen's
+  /// (transitionCompileTimeProven()) instead of falling back to Codegen's
   /// runtime switch+panic guard. Only ever holds an entry for a
   /// single-pattern arm (`matches State:`) on a bare variable subject --
   /// a stacked-pattern arm (`matches A, matches B:`) or a non-variable

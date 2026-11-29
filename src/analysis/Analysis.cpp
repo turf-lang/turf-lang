@@ -969,23 +969,23 @@ public:
     ASTChildWalker::visitMethodCall(N);
   }
   void visitBinary(BinaryExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() || N.ResolvedNotOperatorTarget;
+    Hidden |= N.operatorTarget() || N.notOperatorTarget();
     ASTChildWalker::visitBinary(N);
   }
   void visitUnary(UnaryExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= N.operatorTarget() != nullptr;
     ASTChildWalker::visitUnary(N);
   }
   void visitCompoundAssignment(CompoundAssignmentExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= N.operatorTarget() != nullptr;
     ASTChildWalker::visitCompoundAssignment(N);
   }
   void visitPostfixExpr(PostfixExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= N.operatorTarget() != nullptr;
     ASTChildWalker::visitPostfixExpr(N);
   }
   void visitArrayAccess(ArrayAccessExprAST &N) override {
-    Hidden |= N.ResolvedIndexGetTarget || N.ResolvedIndexSetTarget;
+    Hidden |= N.indexGetTarget() || N.indexSetTarget();
     ASTChildWalker::visitArrayAccess(N);
   }
   void visitForEach(ForEachExprAST &N) override {
@@ -1460,9 +1460,9 @@ public:
     // method call on a null `&?T` compiled and faulted. A UFCS call hands the
     // receiver over as an ordinary first argument (`fn total(p: &?Node)`
     // called as `q.total()`), which reads nothing here, unless the callee
-    // takes the struct by value and Codegen loads it (UFCSLoadsReceiver).
+    // takes the struct by value and Codegen loads it (ufcsLoadsReceiver()).
     if (Node.getResolvedCallTarget() &&
-        (!Node.ResolvedViaUFCS || Node.UFCSLoadsReceiver)) {
+        (!Node.resolvedViaUFCS() || Node.ufcsLoadsReceiver())) {
       if (const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
         const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
         if (Sym && Tracked.count(Sym) && !OnTrue.count(Sym) && DoReport)
@@ -1918,7 +1918,7 @@ std::optional<ValuePlace> valuePlaceOf(const ExprAST *E) {
     Base = valuePlaceOf(FA->getBase());
     Seg = "." + FA->getFieldName();
   } else if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-    if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+    if (AA->indexGetTarget() || AA->indexSetTarget())
       return std::nullopt;
     Base = valuePlaceOf(AA->getBase());
     const auto *Num = dynamic_cast<const NumberExprAST *>(AA->getIndex());
@@ -2081,7 +2081,7 @@ std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
     return classifyProvenance(FA->getBase(), Map);
   }
   if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-    if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+    if (AA->indexGetTarget() || AA->indexSetTarget())
       return std::nullopt;
     return classifyProvenance(AA->getBase(), Map);
   }
@@ -2161,9 +2161,9 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
   if (dynamic_cast<const FieldAccessExprAST *>(E) ||
       dynamic_cast<const ArrayAccessExprAST *>(E)) {
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E))
-      if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+      if (AA->indexGetTarget() || AA->indexSetTarget())
         // `l[0]` of a stdlib collection: an element, as for its methods above.
-        return isCollectionCall(AA->ResolvedIndexGetTarget.get())
+        return isCollectionCall(AA->indexGetTarget().get())
                    ? std::optional<RefProvenance>(RefProvenance::Heap)
                    : std::nullopt;
     if (auto Place = valuePlaceOf(E))
@@ -2467,10 +2467,10 @@ public:
       // regardless of the collection's OWN provenance, for the same reason
       // isCollectionMutatorCall() below is unconditional (its backing
       // storage always outlives this one expression). An ordinary built-in
-      // array/fixed-array write (no ResolvedIndexSetTarget) is NOT a sink:
+      // array/fixed-array write (no indexSetTarget()) is NOT a sink:
       // a stack array that never itself escapes is not made unsafe by
       // storing a same-frame reference into it.
-      if (AA->ResolvedIndexSetTarget) {
+      if (AA->indexSetTarget()) {
         flagIfStack(Node.getRHS(), Node.getLoc(), "pushed into a collection");
         return;
       }

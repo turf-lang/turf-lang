@@ -57,7 +57,7 @@ public:
     ASTChildWalker::visitFuncDef(Node);
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
-    for (const auto &C : Node.getResolvedCandidates())
+    for (const auto &C : Node.callCandidates())
       use(C.get());
     use(Node.getResolvedCallTarget());
     ASTChildWalker::visitFuncCall(Node);

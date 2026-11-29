@@ -317,7 +317,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   visitChild(Node.getLHS());
   visitChild(Node.getRHS());
 
-  Node.ResolvedOperatorCandidates.clear();
+  Node.mutOperatorCandidates().clear();
   if (!isOverloadableBinaryOp(Node.getOp()))
     return; // bitwise/&&/||/** etc never go through operator resolution
 
@@ -327,7 +327,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // its own file and use it there via bare `a + b`, mirroring
   // visitFuncCall's identical self-reference allowance for ordinary `fn`s.
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
 
   // Every other module: visible if the module is known/hoisted ANYWHERE in
@@ -339,7 +339,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // already work (validateModuleQualifier() only checks the module exists
   // globally, not per-file).
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 
   // No candidates found is NOT an error here -- e.g. `int + int` legitimately
@@ -348,18 +348,18 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // error (no builtin match either).
 
   // LANG-001: this node's LHS is the REAL operand of a user-written `!x`
-  // (see ResolvedNotOperatorCandidates's own doc comment, ASTExpr.h) --
+  // (see notOperatorCandidates()'s own doc comment, ASTExpr.h) --
   // gather unary `operator!` candidates against it too, same two-source
   // visibility as above. Harmless/empty for an ordinary literal `a != b`
   // (IsDesugaredNot is false there).
-  Node.ResolvedNotOperatorCandidates.clear();
+  Node.mutNotOperatorCandidates().clear();
   if (Node.IsDesugaredNot) {
     const std::string NotKey = operatorFunctionName('!');
     for (const auto *S : SymTable_.lookupCurrentFileFunctions(NotKey))
-      Node.ResolvedNotOperatorCandidates.push_back(
+      Node.mutNotOperatorCandidates().push_back(
           std::make_shared<ResolverFunctionSymbol>(*S));
     for (const auto &M : SymTable_.findInModules(NotKey))
-      Node.ResolvedNotOperatorCandidates.push_back(
+      Node.mutNotOperatorCandidates().push_back(
           std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
   }
 }
@@ -368,7 +368,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
 void Resolver::visitUnary(UnaryExprAST &Node) {
   visitChild(Node.getOperand());
 
-  Node.ResolvedOperatorCandidates.clear();
+  Node.mutOperatorCandidates().clear();
   if (!isOverloadableUnaryOp(Node.getOpcode()))
     return; // unary '+' (and anything else) never goes through operator resolution
 
@@ -377,10 +377,10 @@ void Resolver::visitUnary(UnaryExprAST &Node) {
   // Same two-source visibility as visitBinary() above (self-file, then
   // every other known module) -- see its comment for the reasoning.
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -412,16 +412,16 @@ void Resolver::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   visitChild(Node.getRHS());
   visitChild(Node.getLHS());
 
-  Node.ResolvedOperatorCandidates.clear();
+  Node.mutOperatorCandidates().clear();
   if (!isOverloadableBinaryOp(Node.getOpcode()))
     return; // bitwise/`**` compound forms have their own builtin-only rules
 
   const std::string Key = operatorFunctionName(Node.getOpcode());
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -435,13 +435,13 @@ void Resolver::visitPostfixExpr(PostfixExprAST &Node) {
   // (OperandType, int) -- gathered here rather than reusing BinaryExprAST's
   // candidates since neither direction is a real BinaryExprAST any more
   // (the old prefix desugaring to `x = x + 1` is gone, LANG-001 follow-up).
-  Node.ResolvedOperatorCandidates.clear();
+  Node.mutOperatorCandidates().clear();
   const std::string Key = operatorFunctionName(Node.getOpcode());
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    Node.mutOperatorCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 

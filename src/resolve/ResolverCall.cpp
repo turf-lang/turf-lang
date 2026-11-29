@@ -72,7 +72,7 @@ void Resolver::resolveWrittenTypeArgs(ExprAST *Expr) {
 // call it (E173). Every candidate the call could reach is checked: a test
 // takes no arguments, so it is a candidate exactly when the call passes none.
 static void rejectTestCall(const FuncCallExprAST &Node) {
-  for (const auto &Cand : Node.ResolvedCandidates)
+  for (const auto &Cand : Node.callCandidates())
     if (Cand && !Cand->annotationsNamed(TestAnnotation::Name).empty())
       TestFunctionUseError(Node.getLoc(), Cand->BaseName).raise();
 }
@@ -85,7 +85,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   for (const auto &Arg : Node.getArgs())
     visitChild(Arg.get());
 
-  Node.ResolvedCandidates.clear();
+  Node.mutCallCandidates().clear();
 
   const auto *VarCallee = dynamic_cast<const VariableExprAST *>(Node.getCallee());
   // `Module::func(args)` -- a ScopeAccessExprAST callee explicitly naming
@@ -137,7 +137,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // never share a name in the same scope anyway (SymTable_.declareVariable
     // enforces one flat name per scope), so this can never misfire against a
     // genuine direct call. When it matches, resolve the callee exactly like
-    // an ordinary variable reference (ResolvedSymbol, not ResolvedCandidates/
+    // an ordinary variable reference (ResolvedSymbol, not callCandidates()/
     // ResolvedCallTarget) -- Codegen detects this shape from the callee's
     // own resolved symbol type and emits an indirect call instead of the
     // usual mangled-name lookup.
@@ -402,7 +402,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
         // own NamedType (its real declared return type is always 'void':
         // it mutates self in place, but the CALL EXPRESSION `StructName::
         // new(...)` itself evaluates to the constructed value). Pushing
-        // these into ResolvedCandidates lets EVERY downstream consumer --
+        // these into callCandidates() lets EVERY downstream consumer --
         // the shared arity/signature code just below, and TypeChecker's
         // own overload-narrowing in visitFuncCall -- treat this exactly
         // like an ordinary resolved call, entirely unmodified. Codegen
@@ -449,10 +449,10 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
         for (const auto &Cand : StrippedCandidates) {
           if (Cand->arity() == NewArgCount ||
               (Cand->isVarArg() && NewArgCount >= Cand->arity()))
-            Node.ResolvedCandidates.push_back(Cand);
+            Node.mutCallCandidates().push_back(Cand);
         }
-        if (Node.ResolvedCandidates.size() == 1)
-          Node.ResolvedCallTarget = Node.ResolvedCandidates[0];
+        if (Node.callCandidates().size() == 1)
+          Node.ResolvedCallTarget = Node.callCandidates()[0];
         rejectTestCall(Node);
         return;
       }
@@ -635,11 +635,11 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // the module's, an import's, the prelude's) has this name, so a program
     // that declares its own `heap`/`typeof`/`gc_alloc` never gets here and its
     // function is called like any other. The answer is recorded on the call
-    // (Node.ResolvedIntrinsic); no later pass compares the name again. The one
+    // (Node.resolvedIntrinsic()); no later pass compares the name again. The one
     // list of names is LookupIntrinsic() in src/sema/Intrinsics.h.
     if (BareIntrinsic Which = LookupIntrinsic(CalleeName); Which != BareIntrinsic::None) {
       // True bare intrinsic — skip error, TypeChecker validates arity/types.
-      Node.ResolvedIntrinsic = Which;
+      Node.setResolvedIntrinsic(Which);
       return;
     }
 
@@ -757,17 +757,17 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     return;
   }
 
-  // Populate ResolvedCandidates with only the arity-matching overloads.
+  // Populate callCandidates() with only the arity-matching overloads.
   // TypeChecker::visitFuncCall then narrows further by type compatibility.
   for (const auto *Sym : CurrentFileMatches) {
     if (Sym->arity() == ArgCount || (Sym->isVarArg() && ArgCount >= Sym->arity()))
-      Node.ResolvedCandidates.push_back(
+      Node.mutCallCandidates().push_back(
           std::make_shared<ResolverFunctionSymbol>(*Sym));
   }
   for (const auto &Match : ModuleMatches) {
     if (Match.Symbol->arity() == ArgCount ||
         (Match.Symbol->isVarArg() && ArgCount >= Match.Symbol->arity()))
-      Node.ResolvedCandidates.push_back(
+      Node.mutCallCandidates().push_back(
           std::make_shared<ResolverFunctionSymbol>(*Match.Symbol));
   }
 
@@ -780,8 +780,8 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   // Multiple arity-matching candidates means the function has type-overloads
   // (e.g. add(int,int) and add(double,double)).  In that case TypeChecker
   // narrows to one via type compatibility and sets ResolvedCallTarget itself.
-  if (Node.ResolvedCandidates.size() == 1) {
-    Node.ResolvedCallTarget = Node.ResolvedCandidates[0];
+  if (Node.callCandidates().size() == 1) {
+    Node.ResolvedCallTarget = Node.callCandidates()[0];
   }
   rejectTestCall(Node);
 }
@@ -906,7 +906,7 @@ void Resolver::visitFieldAccess(FieldAccessExprAST &Node) {
 
 
 // `<expr> recover ...` (docs/architecture/errors_and_recover.md). Resolves the
-// wrapped `!T` expression first (populating its callee's ResolvedCandidates/
+// wrapped `!T` expression first (populating its callee's callCandidates()/
 // ResolvedCallTarget, needed below), then dispatches on which of the three
 // forms this is.
 void Resolver::visitRecoverExpr(RecoverExprAST &Node) {

@@ -904,6 +904,6 @@ missing return.
   `DanglingReferenceEscapeError` (E086, memory-error category), parameterised by
   a short sink description so one class covers every sink.
 - Nothing upstream changed for this pass: every fact it needs (`IsParameter`, a
-  type's pointer or array shape, `ArrayAccessExprAST::ResolvedIndexSetTarget` for
+  type's pointer or array shape, `ArrayAccessExprAST::indexSetTarget()` for
   an operator `[]=`, `FuncCallExprAST::isIntrinsic(BareIntrinsic::Heap)`) is on the
-  AST already.
+  AST or in the SemanticModel already.

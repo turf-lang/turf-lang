@@ -66,7 +66,7 @@ public:
     ASTChildWalker::visitFieldAccess(N);
   }
   void visitMethodCall(MethodCallExprAST &N) override {
-    if (N.getResolvedCallTarget() && (!N.ResolvedViaUFCS || N.UFCSLoadsReceiver))
+    if (N.getResolvedCallTarget() && (!N.resolvedViaUFCS() || N.ufcsLoadsReceiver()))
       if (const VariableSymbol *S = nullableVar(N.getBase()))
         Uses.push_back({S, S->Name, N.getMethod(), N.getLoc(), DeferredNullableUse::Method});
     ASTChildWalker::visitMethodCall(N);

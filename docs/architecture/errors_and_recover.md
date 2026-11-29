@@ -660,7 +660,7 @@ consumers:
    also takes for a hard-error gate.
 
 **`visitRecoverExpr()`**'s dispatch: it resolves the wrapped expression first
-(populating its callee's `ResolvedCandidates`). `Produce` resolves the produce
+(recording its call's `callCandidates()`). `Produce` resolves the produce
 expression in the current scope. `Run`/`AsRun` give the block its own scope
 (mirroring if/while/function bodies); `AsRun` declares the bound name as an
 `AnyErrorType` variable *before* resolving the block, so ordinary lookup inside it
@@ -675,7 +675,7 @@ sets the node's type from `GlobalSymbolTable->LookupType(LeftName)`, the real
 
 **`visitFuncCall()`**'s `ErrorVariantConstruct` branch is short-circuited
 immediately after the `DefaultConstruct` short-circuit, for the same reason: the
-Resolver never populates `ResolvedCandidates` for this kind. It checks each field
+Resolver records no `callCandidates()` for this kind. It checks each field
 argument against its declared type (`typesCompatible()`, the untyped-`int32`-literal
 rule, literal representability) and that a trailing message is a `string` (E096
 otherwise), then sets the call's type to the registered `TurfUserErrorType`, the

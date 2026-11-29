@@ -409,26 +409,26 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
   // if this node is a user-written `!x` (IsDesugaredNot) and the operand's
   // type declares a unary `operator!`, that ALWAYS takes it: `!x` means
   // "apply unary not", never "compare x to the literal true" once a type
-  // opts into its own unary-not meaning. See ResolvedNotOperatorCandidates's
+  // opts into its own unary-not meaning. See notOperatorCandidates()'s
   // doc comment (ASTExpr.h) for why this is layered onto the existing
   // desugared shape instead of a real UnaryExprAST('!', ...) node.
-  if (Node.IsDesugaredNot && !Node.ResolvedNotOperatorCandidates.empty() && LhsTy) {
+  if (Node.IsDesugaredNot && !Node.notOperatorCandidates().empty() && LhsTy) {
     TurfTypePtr NotResultTy;
-    for (const auto &C : Node.ResolvedNotOperatorCandidates) {
+    for (const auto &C : Node.notOperatorCandidates()) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {getType(Node.getLHS())}, /*RelaxSelf=*/false,
                                 &Node, Node.getLoc(), R)) {
-        if (Node.ResolvedNotOperatorTarget) {
+        if (Node.notOperatorTarget()) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator!(" + LhsTy->getName() +
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.ResolvedNotOperatorTarget = C;
+        Node.setNotOperatorTarget(C);
         NotResultTy = R;
       }
     }
-    if (Node.ResolvedNotOperatorTarget) {
+    if (Node.notOperatorTarget()) {
       setType(&Node, NotResultTy);
       return;
     }
@@ -444,7 +444,7 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
 
   // Without a user `operator!`, `!x` is logical not and needs a bool, though
   // its desugared `x != true` shape would otherwise compare any numeric `x`.
-  if (Node.IsDesugaredNot && !Node.ResolvedNotOperatorTarget && LhsTy &&
+  if (Node.IsDesugaredNot && !Node.notOperatorTarget() && LhsTy &&
       !LhsTy->isBool()) {
     reportError(Node.getLoc(), ErrCode::ArithmeticOperand,
                 "I cannot use `!` on " + SpanLabels::aType(LhsTy) +
@@ -469,14 +469,14 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
   // declaration where BOTH operand types are builtin, so a user overload can
   // never shadow a builtin match here -- there is no ordering ambiguity to
   // resolve. Exact-type-match only (sameTypeExact, no numeric coercion).
-  if (isOverloadableBinaryOp(Op) && !Node.ResolvedOperatorCandidates.empty() &&
+  if (isOverloadableBinaryOp(Op) && !Node.operatorCandidates().empty() &&
       LhsTy && RhsTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.ResolvedOperatorCandidates) {
+    for (const auto &C : Node.operatorCandidates()) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {getType(Node.getLHS()), getType(Node.getRHS())},
                                 /*RelaxSelf=*/false, &Node, Node.getLoc(), R)) {
-        if (Node.ResolvedOperatorTarget) {
+        if (Node.operatorTarget()) {
           // Two visible candidates with an identical operand-type signature
           // -- RFC §4.3's universal conflict rule, enforced here at the call
           // site (declaration-site detection needs RFC step 5's
@@ -488,11 +488,11 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.ResolvedOperatorTarget = C;
+        Node.setOperatorTarget(C);
         OpResultTy = R;
       }
     }
-    if (Node.ResolvedOperatorTarget) {
+    if (Node.operatorTarget()) {
       setType(&Node, OpResultTy);
       return;
     }
@@ -611,24 +611,24 @@ void TypeChecker::visitUnary(UnaryExprAST &Node) {
   // Resolver::validateOperatorDecl() already hard-rejects an all-builtin
   // operand, so a user overload can never shadow a builtin match here.
   // Exact-type-match only (F-OP-1, sameTypeExact, no numeric coercion).
-  if (isOverloadableUnaryOp(Op) && !Node.ResolvedOperatorCandidates.empty() &&
+  if (isOverloadableUnaryOp(Op) && !Node.operatorCandidates().empty() &&
       OperandTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.ResolvedOperatorCandidates) {
+    for (const auto &C : Node.operatorCandidates()) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {OperandTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
-        if (Node.ResolvedOperatorTarget) {
+        if (Node.operatorTarget()) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpToDisplayString(Op) + "(" +
                           OperandTy->getName() + ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.ResolvedOperatorTarget = C;
+        Node.setOperatorTarget(C);
         OpResultTy = R;
       }
     }
-    if (Node.ResolvedOperatorTarget) {
+    if (Node.operatorTarget()) {
       setType(&Node, OpResultTy);
       return;
     }
@@ -730,7 +730,7 @@ void TypeChecker::visitAddressOf(AddressOfExprAST &Node) {
     const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Op);
     const bool Addressable = dynamic_cast<const VariableExprAST *>(Op) ||
                              dynamic_cast<const FieldAccessExprAST *>(Op) ||
-                             (AA && !AA->ResolvedIndexGetTarget);
+                             (AA && !AA->indexGetTarget());
     if (!Addressable) {
       reportError(Node.getLoc(), ErrCode::NonAddressableExpression,
                   "I cannot take the address of this expression: only a "
@@ -765,7 +765,7 @@ TypeChecker::operatorIndexTemporaryRoot(const ExprAST *Place) {
   while (E) {
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
       // An `operator[]` READ is a call that returns the element by value.
-      if (AA->ResolvedIndexGetTarget)
+      if (AA->indexGetTarget())
         return IsPointerValued(AA) ? nullptr : AA;
       // A builtin index: addressable storage, unless it indexes a pointer
       // (then the element is the pointee's), in which case there is nothing
@@ -887,7 +887,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
   // match against `operator[]=`'s own (self, index, value) signature using
   // the base/index's REAL types (not LhsTy, which doesn't describe this at
   // all) plus the RHS's type as the value operand. A genuine array/pointer/
-  // string LHS never has any ResolvedIndexSetCandidates to begin with (no
+  // string LHS never has any indexSetCandidates() to begin with (no
   // `operator[]=` can ever be declared with a builtin self type -- see
   // validateOperatorDecl()), so this is a pure no-op for every existing
   // (non-operator) assignment shape.
@@ -896,33 +896,33 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
     auto *MutableArrAcc = const_cast<ArrayAccessExprAST *>(ArrAcc);
     TurfTypePtr ArrBaseTy = getType(ArrAcc->getBase());
     TurfTypePtr ArrIndexTy = getType(ArrAcc->getIndex());
-    if (!ArrAcc->ResolvedIndexSetCandidates.empty() && ArrBaseTy && ArrIndexTy && RhsTy) {
-      for (const auto &C : ArrAcc->ResolvedIndexSetCandidates) {
+    if (!ArrAcc->indexSetCandidates().empty() && ArrBaseTy && ArrIndexTy && RhsTy) {
+      for (const auto &C : ArrAcc->indexSetCandidates()) {
         TurfTypePtr Unused;
         // The site is the ArrayAccessExprAST, not the assignment: it is the
-        // node Codegen reads ResolvedIndexSetTarget from.
+        // node Codegen reads indexSetTarget() from.
         if (matchOperatorOverload(C, {ArrBaseTy, ArrIndexTy, RhsTy},
                                   /*RelaxSelf=*/true, MutableArrAcc,
                                   MutableArrAcc->getLoc(), Unused)) {
-          if (MutableArrAcc->ResolvedIndexSetTarget) {
+          if (MutableArrAcc->indexSetTarget()) {
             reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                         "More than one visible `operator[]=(" + ArrBaseTy->getName() +
                             ", " + ArrIndexTy->getName() + ", " +
                             RhsTy->getName() + ")` matches here, so I cannot choose one.");
             break;
           }
-          MutableArrAcc->ResolvedIndexSetTarget = C;
+          MutableArrAcc->setIndexSetTarget(C);
         }
       }
-      HandledViaOperatorIndexSet = MutableArrAcc->ResolvedIndexSetTarget != nullptr;
+      HandledViaOperatorIndexSet = MutableArrAcc->indexSetTarget() != nullptr;
       // LEC-006: a `[]=` that takes its container by reference exists to
       // MUTATE it (Map: put() changes len/cap). If the container is itself
       // the by-value result of another `[]`, that mutation hits a copy.
       // A by-value self (List) writes through its shared buffer and is fine.
       if (HandledViaOperatorIndexSet &&
-          !MutableArrAcc->ResolvedIndexSetTarget->Params.empty() &&
-          MutableArrAcc->ResolvedIndexSetTarget->Params[0].Type &&
-          MutableArrAcc->ResolvedIndexSetTarget->Params[0].Type->isReference())
+          !MutableArrAcc->indexSetTarget()->Params.empty() &&
+          MutableArrAcc->indexSetTarget()->Params[0].Type &&
+          MutableArrAcc->indexSetTarget()->Params[0].Type->isReference())
         rejectOperatorTemporaryWrite(
             ArrAcc->getBase(), Node.getLoc(),
             "I cannot assign through `operator[]=` on what another "
@@ -1138,25 +1138,25 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   // branch of this function -- there is no second evaluation to worry
   // about, unlike a literal `a = a op b` AST rewrite would have caused
   // (§13.5's explicit concern) if this had chosen that route instead.
-  if (isOverloadableBinaryOp(Op) && !Node.ResolvedOperatorCandidates.empty() &&
+  if (isOverloadableBinaryOp(Op) && !Node.operatorCandidates().empty() &&
       LhsTy && RhsTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.ResolvedOperatorCandidates) {
+    for (const auto &C : Node.operatorCandidates()) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {LhsTy, RhsTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
-        if (Node.ResolvedOperatorTarget) {
+        if (Node.operatorTarget()) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpToDisplayString(Op) + "=(" +
                           LhsTy->getName() + ", " + RhsTy->getName() +
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.ResolvedOperatorTarget = C;
+        Node.setOperatorTarget(C);
         OpResultTy = R;
       }
     }
-    if (Node.ResolvedOperatorTarget) {
+    if (Node.operatorTarget()) {
       // F-OP-2: `a op= b` desugars to `a = a op b` -- the ASSIGNED type is
       // therefore the operator's OWN return type, not necessarily LhsTy
       // (mirrors ordinary compound assignment's own typesCompatible(
@@ -1398,25 +1398,25 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
   // returns differs by direction), but the overload's return type must
   // match OpTy exactly for the implicit store-back to be sound.
   bool HandledViaOperator = false;
-  if (!Node.ResolvedOperatorCandidates.empty() && OpTy) {
+  if (!Node.operatorCandidates().empty() && OpTy) {
     TurfTypePtr IntTy = TurfInt();
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.ResolvedOperatorCandidates) {
+    for (const auto &C : Node.operatorCandidates()) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {OpTy, IntTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
         OpResultTy = R;
-        if (Node.ResolvedOperatorTarget) {
+        if (Node.operatorTarget()) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpSpelling + "(" +
                           OpTy->getName() + ", int)` matches this " + std::string(Dir) +
                           ", so I cannot choose one.");
           break;
         }
-        Node.ResolvedOperatorTarget = C;
+        Node.setOperatorTarget(C);
       }
     }
-    if (Node.ResolvedOperatorTarget) {
+    if (Node.operatorTarget()) {
       if (OpResultTy && !sameTypeExact(OpResultTy.get(), OpTy.get())) {
         reportError(Node.getLoc(), ErrCode::TypeMismatch,
                     "`operator " + OpSpelling + "` returns " +

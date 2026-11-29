@@ -346,7 +346,7 @@ public:
     /// value alone, since every `!T` lowers to the SAME FallibleValue struct
     /// regardless of T; see getFallibleValueType()'s doc comment in
     /// Codegen.cpp). Same cross-pass-communication pattern as
-    /// ResolvedKind/ResolvedCandidates elsewhere in this file. Nulled by
+    /// ResolvedKind/callCandidates() elsewhere in this file. Nulled by
     /// clone() (a cloned tree is stale until re-typechecked).
     TurfTypePtr ResolvedSuccessType;
     /// Set by CFGBuilder when the run block is part of the function's CFG

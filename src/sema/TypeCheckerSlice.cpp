@@ -297,7 +297,7 @@ static bool isSliceElementPlace(const ExprAST *E, const ViewSet &Views) {
       return SawIndex && Views.count(V->getResolvedSymbol());
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
       // An `operator[]` read is a copy (E098 covers writes to it), not a slot.
-      if (AA->ResolvedIndexGetTarget)
+      if (AA->indexGetTarget())
         return false;
       SawIndex = true;
       E = AA->getBase();
@@ -389,7 +389,7 @@ public:
 
   void visitMethodCall(MethodCallExprAST &Node) override {
     if (const auto *Target = Node.getResolvedCallTarget()) {
-      if (Node.ResolvedViaUFCS) {
+      if (Node.resolvedViaUFCS()) {
         checkHandOff(Node.getArgs(), Node.getBase(), *Target, 1);
       } else {
         const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());

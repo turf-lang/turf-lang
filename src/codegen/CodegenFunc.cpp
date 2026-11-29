@@ -431,7 +431,7 @@ Value *FuncDefExprAST::codegen() {
     // (map-miss fallback) -- only synthesized operator names like
     // "operator+" get remapped here, to match ResolverFunctionSymbol::
     // mangledName()'s identical use of it (both must agree, or Codegen's
-    // ResolvedOperatorTarget dispatch in BinaryExprAST::codegen() would
+    // operatorTarget() dispatch in BinaryExprAST::codegen() would
     // look up a symbol that was never actually registered under that name).
     MangledName = "turf_" + Prefix + sanitizeSymbolName(Name);
     for (const auto &P : Params) {
@@ -1046,7 +1046,7 @@ Value *ExternFuncDeclExprAST::codegen() {
 Value *FuncCallExprAST::codegen() {
   auto *Var = dynamic_cast<VariableExprAST *>(Callee.get());
   auto *ScopeCallee = dynamic_cast<ScopeAccessExprAST *>(Callee.get());
-  if (!Var && !ScopeCallee && !IndirectCalleeType) {
+  if (!Var && !ScopeCallee && !indirectCalleeType()) {
     llvm::report_fatal_error("Internal error: a call through an unchecked expression.");
     return nullptr;
   }
@@ -1062,7 +1062,7 @@ Value *FuncCallExprAST::codegen() {
 
   // Indirect call through a function-typed local variable/parameter, e.g.
   // `fn apply(f: fn(int): int, x: int): int { return f(x); }` -- Resolver
-  // deliberately leaves ResolvedCallTarget/ResolvedCandidates empty for this
+  // deliberately leaves ResolvedCallTarget/callCandidates() empty for this
   // shape (see Resolver::visitFuncCall's function-value branch: it attaches
   // an ordinary ResolvedSymbol to the callee instead, exactly like any other
   // variable read), so it's detected here purely from the callee's own
@@ -1070,8 +1070,8 @@ Value *FuncCallExprAST::codegen() {
   // has nothing to look up -- there is no single LLVM function this call
   // resolves to statically). A callee expression of function type
   // (`pick()("x")`) is the same call; the TypeChecker recorded its type in
-  // IndirectCalleeType.
-  const TurfType *IndirectTy = IndirectCalleeType.get();
+  // indirectCalleeType().
+  const TurfType *IndirectTy = indirectCalleeType().get();
   if (!IndirectTy && Var && Var->getResolvedSymbol() && Var->getResolvedSymbol()->Type &&
       Var->getResolvedSymbol()->Type->isFunc())
     IndirectTy = Var->getResolvedSymbol()->Type.get();
@@ -1144,8 +1144,8 @@ Value *FuncCallExprAST::codegen() {
     // ConstructedType's own doc comment (ASTAccess.h) for why the call
     // itself has no other way to know which instantiation it's building.
     TurfTypePtr T;
-    if (ConstructedType) {
-      if (auto *CGT = dynamic_cast<const GenericType *>(ConstructedType.get())) {
+    if (constructedType()) {
+      if (auto *CGT = dynamic_cast<const GenericType *>(constructedType().get())) {
         std::string MangledName =
             Monomorphize::instantiatedDeclName(CGT->getBaseName(), CGT->getTypeArgs());
         T = Symbols() ? Symbols()->LookupType(MangledName) : nullptr;
@@ -1318,8 +1318,8 @@ Value *FuncCallExprAST::codegen() {
     // Phase 4 Note 14: typeof should return the compile-time type of the expression,
     // avoiding the loss of generic type information in LLVM IR.
     std::string TypeNameStr = "unknown";
-    if (TypeOfOperand) {
-      TypeNameStr = turfTypeName(TypeOfOperand.get());
+    if (typeOfOperand()) {
+      TypeNameStr = turfTypeName(typeOfOperand().get());
     } else if (const TurfType *ExprTy = getExprType(Args[0].get())) {
       TypeNameStr = turfTypeName(ExprTy);
     } else {

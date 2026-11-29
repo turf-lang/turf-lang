@@ -40,7 +40,7 @@ const ResolverFunctionSymbol *callTarget(const ExprAST &Call,
     return FC->getResolvedCallTarget();
   }
   const auto *MC = dynamic_cast<const MethodCallExprAST *>(&Call);
-  if (!MC || !MC->ResolvedViaUFCS)
+  if (!MC || !MC->resolvedViaUFCS())
     return nullptr;
   if (Args) {
     Args->push_back(MC->getBase());

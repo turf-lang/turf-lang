@@ -564,7 +564,7 @@ Value *ArrayAccessExprAST::codegenLValue() {
   // The spill is only sound for a READ. A write into the spilled copy would
   // be silently lost, which is why the TypeChecker rejects every such write
   // (E098, TypeChecker::rejectOperatorTemporaryWrite()) before Codegen runs.
-  if (ResolvedIndexGetTarget)
+  if (indexGetTarget())
     return nullptr;
 
   const TurfType *BaseTy = getExprType(Base.get());
@@ -703,20 +703,20 @@ Value *ArrayAccessExprAST::codegenLValue() {
 
 Value *ArrayAccessExprAST::codegen() {
   // ── operator[] dispatch (LANG-001) ───────────────────────────────────────
-  // TypeChecker::visitArrayAccess() already resolved ResolvedIndexGetTarget
+  // TypeChecker::visitArrayAccess() already resolved indexGetTarget()
   // (if any) via exact (BaseType, IndexType) match. A struct base has no
   // physical memory layout `codegenLValue()` could GEP into for this at
   // all -- this is an ordinary function call returning T BY VALUE, so it is
   // checked first and never touches codegenLValue()/the array/pointer/
   // string paths below (mirrors BinaryExprAST::codegen()'s ResolvedOperator
   // Target dispatch).
-  if (ResolvedIndexGetTarget) {
+  if (indexGetTarget()) {
     // Self is passed BY ADDRESS when the overload declared it `&T`
     // (operatorSelfOperandMatches()'s deliberate relaxation,
     // TypeCheckerCall.cpp) -- BY VALUE otherwise.
-    const bool SelfByRef = !ResolvedIndexGetTarget->Params.empty() &&
-        ResolvedIndexGetTarget->Params[0].Type &&
-        ResolvedIndexGetTarget->Params[0].Type->isReference();
+    const bool SelfByRef = !indexGetTarget()->Params.empty() &&
+        indexGetTarget()->Params[0].Type &&
+        indexGetTarget()->Params[0].Type->isReference();
     Value *BaseVal = SelfByRef ? Base->codegenLValue() : Base->codegen();
     if (SelfByRef && !BaseVal) {
       // The base has no address (`outer[a][b]`, where `outer[a]` is itself an
@@ -732,7 +732,7 @@ Value *ArrayAccessExprAST::codegen() {
     Value *IndexVal = Index->codegen();
     if (!IndexVal)
       return nullptr;
-    std::string MangledName = ResolvedIndexGetTarget->mangledName();
+    std::string MangledName = indexGetTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -740,7 +740,7 @@ Value *ArrayAccessExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *ResolvedIndexGetTarget, {BaseVal, IndexVal}, Loc, "idxoptmp");
+    return CallOperator(CalleeF, *indexGetTarget(), {BaseVal, IndexVal}, Loc, "idxoptmp");
   }
 
   const TurfType *BaseTy = getExprType(Base.get());

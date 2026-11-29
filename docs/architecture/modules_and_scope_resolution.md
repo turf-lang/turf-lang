@@ -751,7 +751,7 @@ dispatches on what `LeftName` is, in order:
    specific "you meant `.`" diagnosis.
 6. Otherwise `UnknownScopeQualifierError`.
 
-The branches share the downstream arity-check and `ResolvedCandidates`
+The branches share the downstream arity-check and `callCandidates()`
 population. The shape-specific branching decides only where
 `ModuleMatches`/`CurrentFileMatches` come from.
 
@@ -883,7 +883,7 @@ zero-fill, and loads it back.
 **self-stripped, return-type-overridden copy** of each matching `StructName.new`
 overload (`Params.erase(begin())`, `ReturnType = NamedType(StructName)`, because
 the declared return type is `void` and the call evaluates to the constructed
-struct) and pushes the copies into `Node.ResolvedCandidates` like an ordinary
+struct) and pushes the copies into `Node.mutCallCandidates()` like an ordinary
 call. The TypeChecker's existing arity, type-match and generic-substitution loop
 then handles overload resolution unmodified. No overload at all is
 `NoConstructorDefinedError`; none matching the arity is `WrongArityError`.
@@ -930,7 +930,7 @@ a live path.
 `TypeChecker::visitScopeAccess()` assigns a type when `ResolvedKind` is an enum
 variant, an error-type variant, or a module constant. A module-function-ref
 callee is visited but gets no standalone type: a qualified call's own type comes
-from `ResolvedCandidates`/`ResolvedCallTarget`, computed by `visitFuncCall()`
+from `callCandidates()`/`ResolvedCallTarget`, computed by `visitFuncCall()`
 independently of the callee node's shape. The TypeChecker also owns the
 visibility checks that need a receiver's type (2.8) in `TypeCheckerVisibility.cpp`,
 and `TypeChecker::CurrentModule_` is the module a piece of code was written in.
@@ -1008,8 +1008,8 @@ first would route it away from `structs.txt`.
    `CurrentFileMatches` is empty. Self-reference contributes nothing
    (`currentModuleName()` is `""`). The on-demand lookup
    `lookupFlatFunctionImport("", "printline")` finds the entry from step 4 and
-   pulls the overloads through `filterToVisibleOverloads()`. `ResolvedCandidates`
-   is populated, and the TypeChecker later narrows it to the `string` overload by
+   pulls the overloads through `filterToVisibleOverloads()`. `callCandidates()`
+   is recorded, and the TypeChecker later narrows it to the `string` overload by
    argument type.
 6. **Codegen**: `FuncCallExprAST::codegen()` reads
    `ResolvedCallTarget->mangledName()` (`turf_io_printline_string`) and calls the

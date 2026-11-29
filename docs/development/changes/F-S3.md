@@ -103,9 +103,20 @@ compiler shippable.
    in representation (the model's `&T` where the old one said `T*`, `Box<int>`
    where it said the bare `Box`, an unresolved `NamedType` for an operator's
    result), and none of those changed a byte of IR.
-3. **Calls and instantiations** move to the model.
-4. **Symbols** move to the model; the facade gains the symbol and call-target
-   queries turf-lsp reads today, and turf-lsp moves to them.
+3. **Calls and instantiations** (landed). The model holds each node's
+   overload sets and the overload chosen, by `OverloadSite` (a call's
+   candidates; `operator<sym>`; a desugared `!x`'s `operator!`; an `a[i]`'s
+   `operator[]` and `operator[]=`), a call's bare intrinsic, an indirect
+   callee's type, a `typeof` operand's type, a method call's lowering (UFCS,
+   receiver load, machine transition), a call's generic substitution and a
+   construction call's type. The node getters and setters (`callCandidates()`,
+   `operatorTarget()`, `setGenericSubstitution()`, ...) read and write the
+   current model by node id; a clone has new ids, so nothing is copied for it.
+   A call's chosen function (`ResolvedCallTarget`) stays on the node: turf-lsp
+   reads it after the analysis, when no model is current, so it moves with
+   the symbols.
+4. **Symbols and call targets** move to the model; the facade gains the symbol
+   and call-target queries turf-lsp reads today, and turf-lsp moves to them.
 5. **Written types**: the Resolver and Monomorphizer record resolved types
    instead of replacing the node's; a generic struct's field types are read from
    its `TurfStructType` only.

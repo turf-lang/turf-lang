@@ -51,11 +51,11 @@ using namespace llvm;
 
 Value *MethodCallExprAST::codegen() {
   // ── Machine transition (conn.transition(ConnectionState::X)) ────────────
-  // TypeChecker::visitMethodCall() already confirmed IsMachineTransition
+  // TypeChecker::visitMethodCall() already confirmed isMachineTransition()
   // only when the receiver is TurfMachineType-typed, Method == "transition",
   // and Args[0] resolves to a state of the SAME machine -- Codegen doesn't
   // re-verify any of that, only picks a lowering strategy.
-  if (IsMachineTransition) {
+  if (isMachineTransition()) {
     Function *TheFunction = Builder->GetInsertBlock()->getParent();
 
     Value *TargetVal = Args[0]->codegen(); // inlined ordinal constant
@@ -76,7 +76,7 @@ Value *MethodCallExprAST::codegen() {
     if (!Ptr)
       return nullptr;
 
-    if (TransitionCompileTimeProven) {
+    if (transitionCompileTimeProven()) {
       // TypeChecker's compare-arm narrowing already proved this specific
       // edge exists -- a plain store, zero runtime cost, no switch needed.
       // Returns a non-null sentinel, NOT a literal nullptr -- this is a
@@ -249,17 +249,17 @@ Value *MethodCallExprAST::codegen() {
 
   // ── UFCS call ─────────────────────────────────────────────────────────────
   // TypeChecker::tryUFCSFallback() resolved this dot-call to an ordinary
-  // free function taking the receiver as its first argument (ResolvedViaUFCS
+  // free function taking the receiver as its first argument (resolvedViaUFCS()
   // -- STRING_UFCS_OPERATOR_CHAR_RFC.md §5.5: no AST desugaring, Codegen
   // just needs to know which calling convention to use). This is a real
   // free function, not a bound method, so it uses the SAME by-value
   // argument-passing shape as the module-call branch above -- NOT the
   // struct-method branch's self-pointer convention below, which only
   // applies to genuine `fn StructName.method(...)` declarations.
-  if (ResolvedViaUFCS) {
+  if (resolvedViaUFCS()) {
     if (!ResolvedCallTarget) {
       llvm::report_fatal_error(
-          "Internal error: ResolvedViaUFCS set with no ResolvedCallTarget. "
+          "Internal error: a UFCS method call with no ResolvedCallTarget. "
           "This is a compiler bug.");
       return nullptr;
     }
@@ -279,7 +279,7 @@ Value *MethodCallExprAST::codegen() {
       return nullptr;
     // `self.f()` for a `fn f(t: T)`: the receiver is a `T*`, the callee
     // takes the struct by value (TypeChecker::tryUFCSOnReceiver()).
-    if (UFCSLoadsReceiver && ReceiverVal->getType()->isPointerTy() &&
+    if (ufcsLoadsReceiver() && ReceiverVal->getType()->isPointerTy() &&
         !Params.empty())
       ReceiverVal = Builder->CreateLoad(getLLVMType(Params[0].Type.get()),
                                         ReceiverVal, "ufcsrecv");

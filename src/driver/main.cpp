@@ -2095,7 +2095,7 @@ static int runCompilerMain(int argc, char **argv) {
       // ── Pre-pass sub-pass 2a: Resolve ─────────────────────────────────────
       // Run the Resolver over everything parsed so far (user fns only -- no
       // prelude to resolve first any more).
-      // This populates ResolvedCandidates on every FuncCallExprAST and sets
+      // This populates callCandidates() on every FuncCallExprAST and sets
       // ResolvedCallTarget for unambiguous single-overload calls.
       Resolver PreR;
       // The rest of the pre-pass is skipped and the main pass reports

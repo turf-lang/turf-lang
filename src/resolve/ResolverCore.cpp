@@ -154,7 +154,7 @@ void Resolver::resolveAll(
  * is supposed to mean "any type". This substitution is applied once, when
  * the signature is captured into ResolverFunctionSymbol (buildFunctionSymbol
  * below), so every downstream consumer -- overload resolution here, and
- * later TypeChecker/Codegen, which both trust ResolvedCandidates/
+ * later TypeChecker/Codegen, which both trust callCandidates()/
  * ResolvedCallTarget rather than re-deriving the signature -- sees a real
  * TurfGenericParamType and the existing type-erasure handling just works.
  *

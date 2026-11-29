@@ -96,7 +96,7 @@ Value *NullExprAST::codegen() {
 // `operator` overloads (operator +/==/!=/</>/<=/>= (string, string)),
 // resolved the same way any other operator overload is (see
 // TypeChecker::visitBinary()'s operator-resolution gate and this
-// function's ResolvedOperatorTarget dispatch below). See
+// function's operatorTarget() dispatch below). See
 // STRING_UFCS_OPERATOR_CHAR_RFC.md §1/§7 step 2. Note: two OTHER,
 // independent strcmp-based call sites still exist (string->enum
 // conversion, match/switch-over-string) -- both inline their own
@@ -195,7 +195,7 @@ Value *BinaryExprAST::codegen() {
     return nullptr;
 
   // ── Unary `operator!` dispatch (LANG-001) ────────────────────────────────
-  // TypeChecker::visitBinary() already picked ResolvedNotOperatorTarget over
+  // TypeChecker::visitBinary() already picked notOperatorTarget() over
   // the ordinary operator!=/builtin path when this node is a user-written
   // `!x` whose operand type declares a unary `operator!` -- see that
   // field's doc comment (ASTExpr.h). Only L (the real operand) is passed;
@@ -203,8 +203,8 @@ Value *BinaryExprAST::codegen() {
   // reason other than every other branch of this function unconditionally
   // evaluating both sides first (harmless -- a BoolExprAST::codegen() is a
   // single constant, not a side effect).
-  if (ResolvedNotOperatorTarget) {
-    std::string MangledName = ResolvedNotOperatorTarget->mangledName();
+  if (notOperatorTarget()) {
+    std::string MangledName = notOperatorTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -212,20 +212,20 @@ Value *BinaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *ResolvedNotOperatorTarget, {L}, Loc, "nottmp");
+    return CallOperator(CalleeF, *notOperatorTarget(), {L}, Loc, "nottmp");
   }
 
   // ── Operator overload dispatch ──────────────────────────────────────────
-  // TypeChecker::visitBinary() already resolved ResolvedOperatorTarget (if
-  // any) via exact operand-type match against ResolvedOperatorCandidates --
+  // TypeChecker::visitBinary() already resolved operatorTarget() (if
+  // any) via exact operand-type match against operatorCandidates() --
   // a non-null target here means a user/stdlib `operator` overload applies
   // and the builtin arithmetic/comparison switch below must NOT run at all.
   // Mirrors MethodCallExprAST::codegen()'s module-call dispatch (mangled-
   // name lookup, direct call). No argument casting needed: exact-match
   // resolution guarantees L/R already have the exact types the overload
   // declares.
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (operatorTarget()) {
+    std::string MangledName = operatorTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -233,7 +233,7 @@ Value *BinaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *ResolvedOperatorTarget, {L, R}, Loc, "optmp");
+    return CallOperator(CalleeF, *operatorTarget(), {L, R}, Loc, "optmp");
   }
 
   // Two function values are equal when they call the same code with the same
@@ -527,14 +527,14 @@ Value *UnaryExprAST::codegen() {
     return nullptr;
 
   // ── Operator overload dispatch (LANG-001) ────────────────────────────────
-  // TypeChecker::visitUnary() already resolved ResolvedOperatorTarget (if
+  // TypeChecker::visitUnary() already resolved operatorTarget() (if
   // any) via exact operand-type match -- mirrors BinaryExprAST::codegen()'s
   // identical dispatch. Checked BEFORE getTurfTypeFromLLVM() below: that
   // function is the erasure-era LLVM-type-guessing fallback (§9.7/D18) and
   // has no reliable answer for a struct operand anyway -- irrelevant once a
   // real operator overload applies.
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (operatorTarget()) {
+    std::string MangledName = operatorTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -542,7 +542,7 @@ Value *UnaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *ResolvedOperatorTarget, {OperandV}, Loc, "unaryoptmp");
+    return CallOperator(CalleeF, *operatorTarget(), {OperandV}, Loc, "unaryoptmp");
   }
 
   TurfTypePtr OperandType = getTurfTypeFromLLVM(OperandV->getType());

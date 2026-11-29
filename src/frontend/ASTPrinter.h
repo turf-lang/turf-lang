@@ -407,7 +407,7 @@ public:
   void visitFuncCall(FuncCallExprAST &N) override {
     printIndent(Depth_);
     std::cout << "FuncCall(args=" << N.getArgs().size() << ")";
-    printFuncCandidatesBadge(N.ResolvedCandidates);
+    printFuncCandidatesBadge(N.callCandidates());
     printCallTargetBadge(N.ResolvedCallTarget.get());
     printTypeBadge(&N);
     std::cout << "\n";

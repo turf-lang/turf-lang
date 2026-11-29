@@ -161,30 +161,33 @@ public:
   /// token, gathered by Resolver::visitBinary() (empty for non-overloadable
   /// tokens like bitwise/`&&`/`||`, and for whitelisted tokens with no
   /// visible operator declared at all -- e.g. plain `int + int`). Mirrors
-  /// FuncCallExprAST::ResolvedCandidates's two-phase pattern (see its doc
+  /// FuncCallExprAST::callCandidates()'s two-phase pattern (see its doc
   /// comment). clone() returns a fresh node, so this is empty in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
 
   /// The single overload TypeChecker::visitBinary() selected from
-  /// ResolvedOperatorCandidates by EXACT operand-type match (no numeric
+  /// operatorCandidates() by EXACT operand-type match (no numeric
   /// coercion -- see STRING_UFCS_OPERATOR_CHAR_RFC.md §4.2). Null means "no
   /// operator overload applies" -- Codegen falls through to the builtin
   /// arithmetic/comparison switch, exactly as it always has.
   /// clone() returns a fresh node, so this is null in cloned trees — same
   /// clone-semantics contract as ResolvedCallTarget.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
+  const FunctionSymbolList &operatorCandidates() const {
+    return ReadModel().candidates(getNodeID(), OverloadSite::Operator);
+  }
+  FunctionSymbolList &mutOperatorCandidates() const {
+    return WriteModel().candidatesFor(getNodeID(), OverloadSite::Operator);
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &operatorTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Operator);
+  }
+  void setOperatorTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Operator, std::move(Fn));
   }
 
   /// LANG-001: unary `operator!` candidates -- ONLY ever populated when
   /// IsDesugaredNot is true (i.e. this node is really a user-written `!x`,
   /// not a literal `x != true`). Kept SEPARATE from
-  /// ResolvedOperatorCandidates/ResolvedOperatorTarget above (which, for
+  /// operatorCandidates()/operatorTarget() above (which, for
   /// this same node, hold the BINARY `operator!=` candidates matching
   /// TOK_NEQ) rather than reusing them, because the two are genuinely
   /// different operators (unary `!` vs. binary `!=`) that happen to share
@@ -197,8 +200,18 @@ public:
   /// shape and layering unary resolution ONTO it, checked first, preserves
   /// the builtin path's exact existing runtime semantics with zero risk of
   /// silently changing what `!5`/`!someBool` compute).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedNotOperatorCandidates;
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedNotOperatorTarget;
+  const FunctionSymbolList &notOperatorCandidates() const {
+    return ReadModel().candidates(getNodeID(), OverloadSite::NotOperator);
+  }
+  FunctionSymbolList &mutNotOperatorCandidates() const {
+    return WriteModel().candidatesFor(getNodeID(), OverloadSite::NotOperator);
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &notOperatorTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::NotOperator);
+  }
+  void setNotOperatorTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::NotOperator, std::move(Fn));
+  }
 
 
   llvm::Value *codegen() override;
@@ -208,9 +221,8 @@ public:
                                                    CloneExprAST(LHS.get()),
                                                    CloneExprAST(RHS.get()));
     Cloned->IsDesugaredNot = IsDesugaredNot;
-    // Note: ResolvedOperatorCandidates/Target and ResolvedNotOperator
-    // Candidates/Target are intentionally NOT copied — cloned ASTs are
-    // stale until re-resolved.
+    // A clone's overloads are its own model entries, decided when it is
+    // resolved and checked.
     return Cloned;
   }
 };
@@ -266,17 +278,20 @@ public:
   /// Resolver::visitCompoundAssignment() keyed on `operatorFunctionName(
   /// Opcode)` (empty for a non-overloadable Opcode, e.g. the bitwise
   /// compound forms already reject non-int operands their own way).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
 
   /// The single overload selected by exact match against (LHSType,
   /// RHSType). Not copied by clone().
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
+  const FunctionSymbolList &operatorCandidates() const {
+    return ReadModel().candidates(getNodeID(), OverloadSite::Operator);
+  }
+  FunctionSymbolList &mutOperatorCandidates() const {
+    return WriteModel().candidatesFor(getNodeID(), OverloadSite::Operator);
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &operatorTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Operator);
+  }
+  void setOperatorTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Operator, std::move(Fn));
   }
 
 
@@ -327,16 +342,19 @@ public:
   /// for EITHER direction. Gathered by Resolver::visitPostfixExpr().
   /// Empty for a numeric operand (falls through to the builtin +1/-1 path
   /// unchanged).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
 
   /// The single overload selected by exact match. Not copied by clone().
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
+  const FunctionSymbolList &operatorCandidates() const {
+    return ReadModel().candidates(getNodeID(), OverloadSite::Operator);
+  }
+  FunctionSymbolList &mutOperatorCandidates() const {
+    return WriteModel().candidatesFor(getNodeID(), OverloadSite::Operator);
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &operatorTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Operator);
+  }
+  void setOperatorTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Operator, std::move(Fn));
   }
 
 
@@ -389,7 +407,7 @@ public:
   /// constant. Only set here in visitVariable() -- a bare name in CALL
   /// position (the direct callee of a FuncCallExprAST) never reaches
   /// visitVariable() at all, and is resolved via the ordinary
-  /// ResolvedCandidates/ResolvedCallTarget path on FuncCallExprAST instead
+  /// callCandidates()/ResolvedCallTarget path on FuncCallExprAST instead
   /// (see Resolver::visitFuncCall's VarCallee branch). A distinct field from
   /// ResolvedSymbol because a function value has no alloca/storage of its
   /// own to look up -- Codegen returns the llvm::Function* directly. Not
@@ -456,25 +474,28 @@ public:
 
   /// LANG-001: `operator<sym>` overloads (arity 1) whose name matches this
   /// node's opcode, gathered by Resolver::visitUnary() -- mirrors
-  /// BinaryExprAST::ResolvedOperatorCandidates exactly (empty for a
+  /// BinaryExprAST::operatorCandidates() exactly (empty for a
   /// non-overloadable opcode, e.g. unary '+', and for an overloadable one
   /// with no visible declaration -- plain `-5` on a numeric literal has
   /// none). clone() returns a fresh node, so this is empty in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
 
   /// The single overload TypeChecker::visitUnary() selected from
-  /// ResolvedOperatorCandidates by EXACT operand-type match (F-OP-1 -- no
+  /// operatorCandidates() by EXACT operand-type match (F-OP-1 -- no
   /// numeric coercion). Null means "no operator overload applies" --
   /// Codegen falls through to the builtin unary switch, exactly as it
   /// always has. Not copied by clone() -- same contract as
-  /// BinaryExprAST::ResolvedOperatorTarget.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
+  /// BinaryExprAST::operatorTarget().
+  const FunctionSymbolList &operatorCandidates() const {
+    return ReadModel().candidates(getNodeID(), OverloadSite::Operator);
+  }
+  FunctionSymbolList &mutOperatorCandidates() const {
+    return WriteModel().candidatesFor(getNodeID(), OverloadSite::Operator);
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &operatorTarget() const {
+    return ReadModel().target(getNodeID(), OverloadSite::Operator);
+  }
+  void setOperatorTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
+    WriteModel().setTarget(getNodeID(), OverloadSite::Operator, std::move(Fn));
   }
 
 

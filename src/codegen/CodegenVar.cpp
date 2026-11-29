@@ -324,21 +324,21 @@ Value *VariableExprAST::codegenLValue() {
 Value *AssignmentExprAST::codegen() {
   // ── operator[]= dispatch (LANG-001) ──────────────────────────────────────
   // TypeChecker::visitAssignment() already resolved ArrayAccessExprAST::
-  // ResolvedIndexSetTarget (if any) via exact (BaseType, IndexType,
+  // indexSetTarget() (if any) via exact (BaseType, IndexType,
   // ValueType) match, for a struct LHS base with no physical address
   // codegenLValue() could ever GEP into. Checked first and returns early --
   // an operator[]= write is an ordinary 3-argument function call, not a
   // store, so none of the getExprType()/CastToType()/codegenLValue()
   // machinery below applies to it at all.
   if (const auto *ArrAcc = dynamic_cast<const ArrayAccessExprAST *>(LHS.get())) {
-    if (ArrAcc->ResolvedIndexSetTarget) {
+    if (ArrAcc->indexSetTarget()) {
       // Self is passed BY ADDRESS when the overload declared it `&T`
       // (operatorSelfOperandMatches()'s deliberate relaxation,
       // TypeCheckerCall.cpp) -- BY VALUE otherwise, exactly matching
       // whichever form the exact-match check actually accepted.
-      const bool SelfByRef = !ArrAcc->ResolvedIndexSetTarget->Params.empty() &&
-          ArrAcc->ResolvedIndexSetTarget->Params[0].Type &&
-          ArrAcc->ResolvedIndexSetTarget->Params[0].Type->isReference();
+      const bool SelfByRef = !ArrAcc->indexSetTarget()->Params.empty() &&
+          ArrAcc->indexSetTarget()->Params[0].Type &&
+          ArrAcc->indexSetTarget()->Params[0].Type->isReference();
       // The value is evaluated first, then the container and the index, as
       // for every other assignment (`a[i] = e` on an array, `s.f = e`):
       // assignment is value-first everywhere (owner decision 2026-10-11;
@@ -370,7 +370,7 @@ Value *AssignmentExprAST::codegen() {
       Value *IndexVal = const_cast<ExprAST *>(ArrAcc->getIndex())->codegen();
       if (!IndexVal)
         return nullptr;
-      std::string MangledName = ArrAcc->ResolvedIndexSetTarget->mangledName();
+      std::string MangledName = ArrAcc->indexSetTarget()->mangledName();
       Function *CalleeF = TheModule->getFunction(MangledName);
       if (!CalleeF) {
         llvm::report_fatal_error(
@@ -378,7 +378,7 @@ Value *AssignmentExprAST::codegen() {
                             MangledName + "' was resolved but never codegenned."));
         return nullptr;
       }
-      CallOperator(CalleeF, *ArrAcc->ResolvedIndexSetTarget, {BaseVal, IndexVal, ValueVal}, Loc);
+      CallOperator(CalleeF, *ArrAcc->indexSetTarget(), {BaseVal, IndexVal, ValueVal}, Loc);
       // Assignment expressions usually return the value assigned (allows
       // x = arr[i] = 5) -- same convention as the ordinary store path below.
       return ValueVal;
@@ -471,14 +471,14 @@ Value *CompoundAssignmentExprAST::codegen() {
 
   // ── Operator overload dispatch (F-OP-2's desugaring) ─────────────────────
   // TypeChecker::visitCompoundAssignment() already resolved
-  // ResolvedOperatorTarget (if any) via exact (LHSType, RHSType) match.
+  // operatorTarget() (if any) via exact (LHSType, RHSType) match.
   // LHSVal/Ptr above are already the CORRECT struct-typed load/address (no
   // getTurfTypeFromLLVM() round-trip needed for this path, unlike the
   // builtin numeric branches below) -- call the overload directly and
   // store its result back through the SAME Ptr, so the LHS location is
   // still only ever evaluated once (§13.5's explicit requirement).
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (operatorTarget()) {
+    std::string MangledName = operatorTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -486,7 +486,7 @@ Value *CompoundAssignmentExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    Value *Result = CallOperator(CalleeF, *ResolvedOperatorTarget, {LHSVal, Val}, Loc,
+    Value *Result = CallOperator(CalleeF, *operatorTarget(), {LHSVal, Val}, Loc,
                                  "compassign.optmp");
     Builder->CreateStore(Result, Ptr);
     return Result;
@@ -651,12 +651,12 @@ Value *PostfixExprAST::codegen() {
   Value *OldVal = Builder->CreateLoad(LLVMTy, Ptr, "postfix.load");
 
   // ── Operator overload dispatch (D21) ─────────────────────────────────────
-  // TypeChecker::visitPostfixExpr() already resolved ResolvedOperatorTarget
+  // TypeChecker::visitPostfixExpr() already resolved operatorTarget()
   // (if any) via exact match against (OperandType, int). Postfix returns
   // the OLD value, prefix the NEW one -- everything about computing and
   // storing the new value is otherwise identical between the two.
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (operatorTarget()) {
+    std::string MangledName = operatorTarget()->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -665,7 +665,7 @@ Value *PostfixExprAST::codegen() {
       return nullptr;
     }
     Value *DeltaOne = ConstantInt::get(*TheContext, APInt(64, 1, true));
-    Value *NewVal = CallOperator(CalleeF, *ResolvedOperatorTarget, {OldVal, DeltaOne}, Loc,
+    Value *NewVal = CallOperator(CalleeF, *operatorTarget(), {OldVal, DeltaOne}, Loc,
                                  "postfix.optmp");
     Builder->CreateStore(NewVal, Ptr);
     return IsPrefix ? NewVal : OldVal;

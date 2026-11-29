@@ -1146,19 +1146,19 @@ void Resolver::visitArrayAccess(ArrayAccessExprAST &Node) {
   // primitive self type -- see validateOperatorDecl()'s all-primitive/
   // orphan checks), so these stay empty and TypeChecker's existing builtin
   // indexing path is completely unaffected.
-  Node.ResolvedIndexGetCandidates.clear();
-  Node.ResolvedIndexSetCandidates.clear();
+  Node.mutIndexGetCandidates().clear();
+  Node.mutIndexSetCandidates().clear();
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexGetName()))
-    Node.ResolvedIndexGetCandidates.push_back(
+    Node.mutIndexGetCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexGetName()))
-    Node.ResolvedIndexGetCandidates.push_back(
+    Node.mutIndexGetCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexSetName()))
-    Node.ResolvedIndexSetCandidates.push_back(
+    Node.mutIndexSetCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexSetName()))
-    Node.ResolvedIndexSetCandidates.push_back(
+    Node.mutIndexSetCandidates().push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 

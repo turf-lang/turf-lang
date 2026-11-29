@@ -44,7 +44,7 @@ struct DiagnosticHints {
   std::vector<std::string> KnownTypes;
 
   // The construct a diagnostic is about, when the raise site knows it is a
-  // built-in one (`typeof`, from FuncCallExprAST::ResolvedIntrinsic): routes
+  // built-in one (`typeof`, from FuncCallExprAST::resolvedIntrinsic()): routes
   // the model to that construct's page (getCategoryDocPath()). Never derived
   // from the message text, where a program's own `fn typeof(...)` would look
   // the same.

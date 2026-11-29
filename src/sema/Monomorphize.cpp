@@ -829,20 +829,20 @@ void retargetOperatorSite(ExprAST *Site, const std::string &DeclKey,
                           const std::shared_ptr<ResolverFunctionSymbol> &Clone) {
   if (auto *AA = dynamic_cast<ArrayAccessExprAST *>(Site)) {
     if (DeclKey == OperatorIndexSetName())
-      AA->ResolvedIndexSetTarget = Clone;
+      AA->setIndexSetTarget(Clone);
     else
-      AA->ResolvedIndexGetTarget = Clone;
+      AA->setIndexGetTarget(Clone);
   } else if (auto *B = dynamic_cast<BinaryExprAST *>(Site)) {
     if (DeclKey == operatorFunctionName('!'))
-      B->ResolvedNotOperatorTarget = Clone;
+      B->setNotOperatorTarget(Clone);
     else
-      B->ResolvedOperatorTarget = Clone;
+      B->setOperatorTarget(Clone);
   } else if (auto *U = dynamic_cast<UnaryExprAST *>(Site)) {
-    U->ResolvedOperatorTarget = Clone;
+    U->setOperatorTarget(Clone);
   } else if (auto *CA = dynamic_cast<CompoundAssignmentExprAST *>(Site)) {
-    CA->ResolvedOperatorTarget = Clone;
+    CA->setOperatorTarget(Clone);
   } else if (auto *P = dynamic_cast<PostfixExprAST *>(Site)) {
-    P->ResolvedOperatorTarget = Clone;
+    P->setOperatorTarget(Clone);
   }
 }
 

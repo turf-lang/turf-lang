@@ -49,7 +49,7 @@ different mechanism:
    registry holds. The only place a name is compared is `LookupIntrinsic()` in
    `Intrinsics.h`, which maps it to the `BareIntrinsic` enum; the Resolver asks it
    **only for a bare call that no declared function matched** and records the
-   answer on the call node (`FuncCallExprAST::ResolvedIntrinsic`). Every later
+   answer in the SemanticModel for the call (`FuncCallExprAST::resolvedIntrinsic()`). Every later
    pass reads that tag and never compares a name, so a program that declares its
    own `heap` or `typeof` gets its own function, not the built-in.
 2. **LLVM intrinsics**: IDs from `llvm::Intrinsic::*` that Codegen requests

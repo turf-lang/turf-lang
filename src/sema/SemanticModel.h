@@ -15,10 +15,38 @@
 // (F-S4a): the driver's compile and each query-facade analysis own one and
 // make it current with a SemanticModelScope.
 
+#include "sema/Intrinsics.h"
 #include "sema/Types.h"
 
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <unordered_map>
+#include <vector>
+
+struct ResolverFunctionSymbol;
+
+/// Which overload set of a node a candidates/target entry is: a node can have
+/// more than one (an `a[i]` has a read and a write `operator[]`; the `x != true`
+/// a `!x` parses to has `operator!=` and `operator!`).
+enum class OverloadSite : uint8_t {
+  Call,        ///< FuncCallExprAST: the functions the callee's name matches
+  Operator,    ///< Binary/Unary/CompoundAssignment/Postfix: `operator<sym>`
+  NotOperator, ///< BinaryExprAST's desugared `!x`: unary `operator!`
+  IndexGet,    ///< ArrayAccessExprAST read: `operator[]`
+  IndexSet,    ///< ArrayAccessExprAST write: `operator[]=`
+};
+
+using FunctionSymbolList = std::vector<std::shared_ptr<ResolverFunctionSymbol>>;
+using GenericSubstitutionMap = std::unordered_map<std::string, TurfTypePtr>;
+
+/// How Codegen lowers a method call, decided by TypeChecker::visitMethodCall().
+enum class MethodCallLowering : uint8_t {
+  ViaUFCS = 1,                     ///< a free function taking the receiver first
+  UFCSLoadsReceiver = 2,           ///< ... whose struct receiver is behind a pointer
+  MachineTransition = 4,           ///< `.transition(State)` on a machine value
+  TransitionCompileTimeProven = 8, ///< ... whose edge a `compare` arm proved
+};
 
 class SemanticModel {
 public:
@@ -32,12 +60,108 @@ public:
   bool hasType(uint64_t NodeId) const { return ExprTypes_.count(NodeId) > 0; }
   void setType(uint64_t NodeId, TurfTypePtr Ty) { ExprTypes_[NodeId] = std::move(Ty); }
 
+  // ── Calls ───────────────────────────────────────────────────────────────
+  // The overloads the Resolver found for a site (empty when it found none or
+  // never reached the node), and the one the TypeChecker chose (null: none
+  // applies, so a builtin operator; or not chosen yet).
+  const FunctionSymbolList &candidates(uint64_t NodeId, OverloadSite S) const;
+  FunctionSymbolList &candidatesFor(uint64_t NodeId, OverloadSite S) {
+    return Candidates_[key(NodeId, S)];
+  }
+  const std::shared_ptr<ResolverFunctionSymbol> &target(uint64_t NodeId,
+                                                        OverloadSite S) const;
+  void setTarget(uint64_t NodeId, OverloadSite S,
+                 std::shared_ptr<ResolverFunctionSymbol> Fn) {
+    Targets_[key(NodeId, S)] = std::move(Fn);
+  }
+
+  // Which bare intrinsic a call is (the Resolver), BareIntrinsic::None for
+  // every other call.
+  BareIntrinsic intrinsic(uint64_t NodeId) const {
+    auto It = Intrinsics_.find(NodeId);
+    return It != Intrinsics_.end() ? It->second : BareIntrinsic::None;
+  }
+  void setIntrinsic(uint64_t NodeId, BareIntrinsic I) { Intrinsics_[NodeId] = I; }
+
+  // The function type of a callee that is a value, not a name (`ops[0](1)`).
+  TurfTypePtr indirectCalleeType(uint64_t NodeId) const { return find(IndirectCallees_, NodeId); }
+  void setIndirectCalleeType(uint64_t NodeId, TurfTypePtr Ty) {
+    IndirectCallees_[NodeId] = std::move(Ty);
+  }
+
+  // `typeof(x)`: the type of `x` that Codegen names.
+  TurfTypePtr typeOfOperand(uint64_t NodeId) const { return find(TypeOfOperands_, NodeId); }
+  void setTypeOfOperand(uint64_t NodeId, TurfTypePtr Ty) {
+    TypeOfOperands_[NodeId] = std::move(Ty);
+  }
+
+  // A method call's lowering (MethodCallLowering bits; 0 = a bound method).
+  bool lowering(uint64_t NodeId, MethodCallLowering L) const {
+    auto It = Lowerings_.find(NodeId);
+    return It != Lowerings_.end() && (It->second & static_cast<uint8_t>(L));
+  }
+  void setLowering(uint64_t NodeId, MethodCallLowering L, bool On) {
+    uint8_t &Bits = Lowerings_[NodeId];
+    const auto Bit = static_cast<uint8_t>(L);
+    Bits = static_cast<uint8_t>(On ? (Bits | Bit) : (Bits & ~Bit));
+  }
+
+  // ── Instantiations ──────────────────────────────────────────────────────
+  // The type-parameter-name -> type map of a generic call or method call
+  // (the TypeChecker), read back by the Monomorphizer as a request.
+  const GenericSubstitutionMap &substitution(uint64_t NodeId) const;
+  GenericSubstitutionMap &substitutionFor(uint64_t NodeId) { return Substitutions_[NodeId]; }
+
+  // The concrete type a construction call (`Box::new(4)`, `Box::default()`)
+  // builds; Inferred when it came from the call's own arguments (LG-3), so a
+  // typed place it reaches may still replace it.
+  TurfTypePtr constructedType(uint64_t NodeId) const {
+    auto It = Constructed_.find(NodeId);
+    return It != Constructed_.end() ? It->second.Ty : nullptr;
+  }
+  bool constructedTypeInferred(uint64_t NodeId) const {
+    auto It = Constructed_.find(NodeId);
+    return It != Constructed_.end() && It->second.Inferred;
+  }
+  void setConstructedType(uint64_t NodeId, TurfTypePtr Ty, bool Inferred) {
+    Constructed_[NodeId] = {std::move(Ty), Inferred};
+  }
+
 private:
+  static uint64_t key(uint64_t NodeId, OverloadSite S) {
+    return NodeId * 8 + static_cast<uint64_t>(S);
+  }
+  static TurfTypePtr find(const std::unordered_map<uint64_t, TurfTypePtr> &M,
+                          uint64_t NodeId) {
+    auto It = M.find(NodeId);
+    return It != M.end() ? It->second : nullptr;
+  }
+
+  struct Construction {
+    TurfTypePtr Ty;
+    bool Inferred = false;
+  };
+
   std::unordered_map<uint64_t, TurfTypePtr> ExprTypes_;
+  std::unordered_map<uint64_t, FunctionSymbolList> Candidates_;
+  std::unordered_map<uint64_t, std::shared_ptr<ResolverFunctionSymbol>> Targets_;
+  std::unordered_map<uint64_t, BareIntrinsic> Intrinsics_;
+  std::unordered_map<uint64_t, TurfTypePtr> IndirectCallees_;
+  std::unordered_map<uint64_t, TurfTypePtr> TypeOfOperands_;
+  std::unordered_map<uint64_t, uint8_t> Lowerings_;
+  std::unordered_map<uint64_t, GenericSubstitutionMap> Substitutions_;
+  std::unordered_map<uint64_t, Construction> Constructed_;
 };
 
 // The current compilation's model, or null outside any.
 SemanticModel *Model();
+// The current model to read: an empty one outside any compilation, where
+// nothing was decided.
+const SemanticModel &ReadModel();
+// The current model to record a decision in. A pass only runs inside a
+// compilation, so there is always one; recording outside any is an internal
+// error and aborts.
+SemanticModel &WriteModel();
 
 class SemanticModelScope {
 public:
