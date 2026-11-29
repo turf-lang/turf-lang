@@ -578,6 +578,12 @@ fn main(): int {
 `l[i]` and `l[i] = v`, with negative indices from the end. See
 [Indexing](#indexing-with--and-).
 
+### `List::from(items: T[]): List<T>`
+
+A new list of the array's elements, in order. `T` comes from the array, so
+`mut l = List::from([1, 2, 3]);` is a `List<int>` of length 3. A slice works
+too (`List::from(arr[1..])`).
+
 ### `List.copy(): List<T>`
 
 A new, independent list with the same elements in the same order.
@@ -817,6 +823,11 @@ the freed position.
 ### `Set.length(): int`
 
 The number of elements.
+
+### `Set::from(items: T[]): Set<T>`
+
+A new set of the array's elements, in the order they first appear. A repeated
+element is kept once: `Set::from([3, 1, 3])` holds `3` and `1`, in that order.
 
 ### `Set.copy(): Set<T>`
 

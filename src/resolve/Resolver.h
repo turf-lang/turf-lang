@@ -505,9 +505,10 @@ private:
    * overwhelming majority of calls), so ordinary functions pay one prefix
    * check and nothing else.
    */
-  /// E129 for a generic function whose type parameter no parameter
-  /// mentions (`fn<T> mk(): T`): calls cannot write type arguments, so it
-  /// could never be instantiated.
+  /// E129 for a generic function whose type parameter neither a parameter
+  /// nor the return type mentions (`fn<T> f(): int`): no call could bind it.
+  /// One only the return type mentions (`fn<T> mk(): T`) is checked at each
+  /// call instead (LG-4, TypeChecker::bindFromExpectedResult()).
   void validateGenericParamsInferable(const FuncDefExprAST &Node,
                                       const ResolverFunctionSymbol &Sym,
                                       const std::string &ModuleName) const;

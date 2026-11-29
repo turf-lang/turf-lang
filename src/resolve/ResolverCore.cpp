@@ -801,14 +801,18 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
   for (const auto &TP : Sym.TypeParams) {
     if (Node.IsLambda)
       break;
+    // LG-4 (TDP-2-010): one only the return type mentions comes from a
+    // written type argument or the call's expected type, checked per call.
     if (std::find(Bound.begin(), Bound.end(), TP) != Bound.end() ||
+        std::find(FromReturn.begin(), FromReturn.end(), TP) != FromReturn.end() ||
         std::find(Sym.SizeParams.begin(), Sym.SizeParams.end(), TP) != Sym.SizeParams.end())
       continue;
     TypeError(typeParamAt(Node, TP, toSourceLocation(Sym.DeclLoc)), ErrCode::NothingToInfer,
               "`" + FnName + "` declares the type parameter `" + TP +
-                  "`, but no parameter mentions it, so no call can infer it.",
+                  "`, but neither a parameter nor the return type mentions it, so no "
+                  "call can infer it.",
               "Use `" + TP +
-                  "` in a parameter type, or remove it from the `<...>` list.")
+                  "` in a parameter or the return type, or remove it from the `<...>` list.")
         .raise();
     return;
   }

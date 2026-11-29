@@ -97,6 +97,16 @@ pub fn<T> List.length(): int {
     return self.h.len;
 }
 
+// A new list of the array's elements, in order: `List::from([1, 2, 3])` is a
+// `List<int>` of length 3, its type taken from the array (LG-6).
+pub static fn<T> List.from(items: T[]): List<T> {
+    mut out: List<T> = List<T>::default();
+    for item in items {
+        out.push(item);
+    }
+    return out;
+}
+
 // An independent list holding the same elements: pushing to, popping from or
 // writing into either one never touches the other (F-COLL-1). Elements are
 // copied as values, so a `List<SomeStruct*>` copy still points at the same

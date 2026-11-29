@@ -236,8 +236,16 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
     ExpectedFnSite_ = nullptr;
     ExpectedFnType_ = nullptr;
   }
-  if (Expected && dynamic_cast<const FuncCallExprAST *>(E)) {
-    ExpectedCallSite_ = E;
+  // A call under `try` or `recover` gives that expression's type, the
+  // call's success type (LG-4: `mut n: int = try parse(s);`).
+  const ExprAST *Call = E;
+  if (const auto *T = dynamic_cast<const TryExprAST *>(Call))
+    Call = T->getOperand();
+  else if (const auto *R = dynamic_cast<const RecoverExprAST *>(Call))
+    Call = R->getWrapped();
+  if (Expected && Call && (dynamic_cast<const FuncCallExprAST *>(Call) ||
+                           dynamic_cast<const MethodCallExprAST *>(Call))) {
+    ExpectedCallSite_ = Call;
     ExpectedCallType_ = Expected;
   } else {
     ExpectedCallSite_ = nullptr;
@@ -543,6 +551,14 @@ void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
 
 void TypeChecker::noteConstructed(const ExprAST *E, const TurfTypePtr &Expected) {
   noteIntToDouble(E, Expected.get());
+  // LG-3: a type taken from the arguments gives way to the place's, which
+  // is checked against the arguments below.
+  if (auto *Inferred = dynamic_cast<FuncCallExprAST *>(const_cast<ExprAST *>(E));
+      Inferred && Inferred->ConstructedTypeInferred &&
+      inferredConstructionFits(Inferred, Expected.get()) && isFullyConcreteType(Expected.get())) {
+    Inferred->ConstructedTypeInferred = false;
+    setType(Inferred, Expected);
+  }
   noteConstructedType(E, Expected);
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(E);
   if (!FC || !FC->ConstructedType)
@@ -757,9 +773,106 @@ static TypeWalk::SubstMap writtenSubst(const ResolverFunctionSymbol &Fn,
   return Subst;
 }
 
+// The result type of a call, matched against @p Expected: `!T` against an
+// `int` place binds `T = int`, since that is the success type a `try` or a
+// `recover` around the call stores (TDP-2-010, decision 5).
+static void unifyExpectedResult(const TurfTypePtr &Ret, const TurfTypePtr &Expected,
+                                TypeWalk::SubstMap &Subst) {
+  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ret.get());
+      EU && Expected && !Expected->isErrorUnion())
+    TypeWalk::unify(EU->getSuccessTypePtr(), Expected, Subst);
+  else
+    TypeWalk::unify(Ret, Expected, Subst);
+}
+
+std::vector<std::string> TypeChecker::scopeStructParams(const ResolverFunctionSymbol &Fn,
+                                                        const ScopeAccessExprAST *Scope) const {
+  if (!Scope || !Symbols())
+    return {};
+  const auto T = Symbols()->LookupType(Scope->getLeftName());
+  const auto *ST = dynamic_cast<const TurfStructType *>(T.get());
+  if (!ST)
+    return {};
+  // Written type arguments (`Box<int>::make()`) are checked after the call
+  // (E148 unless it builds), and a constructor's come from the type being
+  // built: none is bound here.
+  if (Scope->LeftType || Scope->ResolvedKind == ScopeAccessKind::ConstructorCall)
+    return ST->getTypeParams();
+  // A static method binds a struct parameter its return type mentions
+  // (`static fn<T> Box.empty(): Box<T>`); one it never uses stays unbound.
+  std::vector<std::string> FromReturn;
+  TypeWalk::collectParamOrder(Fn.ReturnType, FromReturn);
+  std::vector<std::string> Skip;
+  for (const auto &P : ST->getTypeParams())
+    if (std::find(FromReturn.begin(), FromReturn.end(), P) == FromReturn.end())
+      Skip.push_back(P);
+  return Skip;
+}
+
+bool TypeChecker::bindFromExpectedResult(const ResolverFunctionSymbol &Fn,
+                                         const std::vector<std::string> &StructParams,
+                                         const TurfTypePtr &Expected,
+                                         const std::string &CalleeName,
+                                         SourceLocation Loc, TypeWalk::SubstMap &Subst,
+                                         const std::string &CallText, bool CanWrite) {
+  auto isOpen = [&](const std::string &P) {
+    return !Subst.count(P) &&
+           std::find(StructParams.begin(), StructParams.end(), P) == StructParams.end();
+  };
+  bool Unbound = false;
+  for (const auto &P : Fn.TypeParams)
+    Unbound |= isOpen(P);
+  if (!Unbound)
+    return true;
+  if (Expected)
+    unifyExpectedResult(Fn.ReturnType, Expected, Subst);
+  for (const auto &SP : Fn.SizeParams) {
+    if (!isOpen(SP))
+      continue;
+    reportError(Loc, ErrCode::NothingToInfer,
+                "I cannot tell the size `" + SP + "` of the array `" + CalleeName +
+                    "` returns: no argument has it" +
+                    (Expected ? ", and `" + Expected->getName() +
+                                    "` is not an array of a fixed size."
+                              : ", and nothing says what type the result is."),
+                {},
+                "Store the result where its type is written, e.g. `mut a: int[8] = " +
+                    CalleeName + "(...);`.",
+                "");
+    return false;
+  }
+  for (const auto &TP : Fn.TypeParams) {
+    if (!isOpen(TP))
+      continue;
+    const std::string Ret = Fn.ReturnType ? Fn.ReturnType->getName() : TP;
+    reportError(Loc, ErrCode::NothingToInfer,
+                "I cannot tell which type `" + TP + "` of `" + CalleeName +
+                    "` stands for: no argument has it" +
+                    (Expected ? ", and `" + spelledType(Expected.get()) +
+                                    "`, the type the result goes into, does not say."
+                              : ", and nothing says what type the result is."),
+                {},
+                (CanWrite ? "Write it, `" + CallText + "::<int>(...)`, or store "
+                            "the result where its type is written, e.g. `mut x: "
+                          : std::string("Store the result where its type is "
+                                        "written, e.g. `mut x: ")) +
+                    std::regex_replace(spelledType(substituteReturnType(Fn.ReturnType, Subst).get()),
+                                       std::regex("\\b" + TP + "\\b"), "int") +
+                    " = " + CallText + "(...);`.",
+                "");
+    return false;
+  }
+  return true;
+}
+
 void TypeChecker::visitFuncCall(FuncCallExprAST &Node) {
+  // Read before the visit: the arguments' own visits set and restore these.
+  const bool HasExpected = ExpectedCallSite_ == &Node && ExpectedCallType_ &&
+                           !ExpectedCallType_->isGuess();
   visitFuncCallImpl(Node);
   applyWrittenConstructedType(Node);
+  if (!HasExpected)
+    inferConstructedType(Node);
   // E200 (F-1 phase 2, FREEZE F-FN-3): C calls a function pointer with no
   // place for an environment, so a lambda written at a call to an `extern
   // fn` must capture nothing. A value from a variable is checked when the
@@ -804,6 +917,44 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
   }
   noteConstructed(&Node, SC->LeftType);
   setType(&Node, SC->LeftType);
+}
+
+// LG-3 (TDP-2-010): `Box::new(42)` with no written type arguments and no
+// type it goes into takes them from its arguments, as a generic function
+// call does: the call is then exactly `Box<int>::new(42)`. A type parameter
+// no argument binds leaves the bare template, and a `guess` declaration of
+// it is still E129 (reportNothingToInferGeneric()).
+void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
+  const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
+  if (!SC || SC->LeftType || SC->ResolvedKind != ScopeAccessKind::ConstructorCall ||
+      Node.ConstructedType || !getType(&Node))
+    return;
+  const ResolverFunctionSymbol *Target = Node.getResolvedCallTarget();
+  if (!Target || Target->TypeParams.empty())
+    return;
+  std::vector<TurfTypePtr> Args;
+  for (const auto &TP : Target->TypeParams) {
+    auto It = Node.GenericSubstitution.find(TP);
+    if (It == Node.GenericSubstitution.end() || !It->second || It->second->isNull() ||
+        !isFullyConcreteType(It->second.get()))
+      return;
+    Args.push_back(It->second);
+  }
+  auto Built = std::make_shared<GenericType>(SC->getLeftName(), std::move(Args));
+  Built->resolveBaseTo(SC->getLeftName());
+  noteConstructed(&Node, Built);
+  Node.ConstructedTypeInferred = true;
+  setType(&Node, Built);
+}
+
+bool TypeChecker::inferredConstructionFits(const ExprAST *Val, const TurfType *Dest) {
+  const auto *FC = dynamic_cast<const FuncCallExprAST *>(Val);
+  const auto *Want = dynamic_cast<const GenericType *>(Dest);
+  const auto *Have = FC && FC->ConstructedTypeInferred
+                         ? dynamic_cast<const GenericType *>(FC->ConstructedType.get())
+                         : nullptr;
+  return Have && Want && Have->getBaseName() == Want->getBaseName() &&
+         Have->getTypeArgs().size() == Want->getTypeArgs().size();
 }
 
 void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
@@ -1372,30 +1523,21 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
-    // A size parameter no argument binds comes from the type the result is
-    // stored into (`mut a: int[8] = fill(0);`).
-    if (!Best->SizeParams.empty()) {
-      bool Unbound = false;
-      for (const auto &SP : Best->SizeParams)
-        Unbound |= !Subst.count(SP);
-      if (Unbound && ExpectedResult)
-        TypeWalk::unify(Best->ReturnType, ExpectedResult, Subst);
-      for (const auto &SP : Best->SizeParams) {
-        if (Subst.count(SP))
-          continue;
-        reportError(Node.getLoc(), ErrCode::NothingToInfer,
-                    "I cannot tell the size `" + SP + "` of the array `" + CalleeName +
-                        "` returns: no argument has it" +
-                        (ExpectedResult ? ", and `" + ExpectedResult->getName() +
-                                              "` is not an array of a fixed size."
-                                        : ", and nothing says what type the result is."),
-                    {},
-                    "Store the result where its type is written, e.g. `mut a: int[8] = " +
-                        CalleeName + "(...);`.",
-                    "");
-        setType(&Node, nullptr);
-        return;
-      }
+    // LG-4 (TDP-2-010): a type or size parameter that neither a written type
+    // argument nor an argument binds comes from the type the result goes
+    // into (`mut a: int[8] = fill(0);`, `mut x: int = make();`). It only
+    // fills what is left: what the arguments bound stands.
+    // A constructor's struct parameters (`Box::new`) come from the type
+    // being built (noteConstructed()); a static method's (`Box::empty()`)
+    // are its own, bound here like any other.
+    if (!bindFromExpectedResult(
+            *Best, scopeStructParams(*Best, ScopeCallee), ExpectedResult, CalleeName,
+            Node.getLoc(), Subst,
+            ScopeCallee ? TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName
+                        : CalleeName,
+            /*CanWrite=*/true)) {
+      setType(&Node, nullptr);
+      return;
     }
     checkSliceTypeArguments(Subst, CalleeName, Node.getLoc()); // E140
 
@@ -1957,6 +2099,12 @@ void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
 }
 
 void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
+  // LG-4: the type this call's result goes into, read before the arguments
+  // are visited.
+  const TurfTypePtr ExpectedResult =
+      ExpectedCallSite_ == &Node && ExpectedCallType_ && !ExpectedCallType_->isGuess()
+          ? ExpectedCallType_
+          : nullptr;
   // 1. Visit the base expression (e.g. `io` in io.printline(...)).
   if (Node.getBase()) {
     const_cast<ExprAST *>(Node.getBase())->accept(*this);
@@ -2592,6 +2740,25 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
               setType(&Node, nullptr);
               return;
             }
+            // LG-4: a type parameter of the method's own that only its
+            // return type mentions (`fn<U> Plain.make(): U`) comes from the
+            // type the result goes into. The struct's come from the receiver.
+            TypeWalk::SubstMap Known = Subst;
+            Known.insert(MethodOwnSubst.begin(), MethodOwnSubst.end());
+            // A method takes no written type arguments (E148), so the
+            // hint shows only the annotated declaration.
+            const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
+            if (!bindFromExpectedResult(*Best, STy->getTypeParams(), ExpectedResult,
+                                        MethodName, Node.getLoc(), Known,
+                                        (BaseVar ? BaseVar->getName() : std::string("x")) +
+                                            "." + MethodName,
+                                        /*CanWrite=*/false)) {
+              setType(&Node, nullptr);
+              return;
+            }
+            for (auto &KV : Known)
+              if (!Subst.count(KV.first))
+                MethodOwnSubst.insert(KV);
           }
           checkSliceTypeArguments(MethodOwnSubst, MethodName, Node.getLoc()); // E140
 

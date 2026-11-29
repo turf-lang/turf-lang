@@ -96,6 +96,11 @@ public:
   /// clone() returns a fresh node, so this is null in cloned trees — same
   /// clone-semantics contract as ResolvedCallTarget.
   TurfTypePtr ConstructedType;
+  /// LG-3: ConstructedType came from the call's own arguments
+  /// (TypeChecker::inferConstructedType()), not from a written or expected
+  /// type, so a parameter it is passed to may still widen it (`Box::new(6)`
+  /// for a `Box<double>`): noteConstructed() replaces it then.
+  bool ConstructedTypeInferred = false;
 
   /// `typeof(x)`: the TypeChecker's type for `x`, which Codegen names. Its own
   /// getExprType() is a separate inference that can disagree (`'a'`, and

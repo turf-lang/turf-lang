@@ -116,8 +116,17 @@ otherwise each answer differently, producing an incoherent language.
   compile error. There is no flow-sensitive type assignment anywhere in the
   language.
 - Inference is **local, one-directional, and single-expression**. It never
-  applies to a function parameter, a return type, a struct field, an
-  `export immut` constant, or a generic type argument.
+  applies to a function parameter, a return type, a struct field, or an
+  `export immut` constant. A generic type argument is inferred only within
+  one call (amended 2026-11-30 for 2.4.0, D-17/D-19, LG-3/LG-4,
+  `changes/TDP-2-010.md`):
+  - a generic struct's, from its `::new(...)` arguments when nothing is
+    written and the value goes into no typed place (`mut b = Box::new(42);`
+    is `Box<int>`); a written or expected type still wins;
+  - a type parameter only the return type mentions (`fn<T> make(): T`),
+    from the written type arguments, else the type the call's result goes
+    into, which fills only what the arguments left open and never chooses an
+    overload. A call with neither is E129.
 - Defaulting for untyped literals under `guess`: integer → `int`,
   float → `double`, `true`/`false` → `bool`, `'c'` → `char`, `"s"` →
   `string`, `[…]` → `T[N]`. **The default type is chosen first; then

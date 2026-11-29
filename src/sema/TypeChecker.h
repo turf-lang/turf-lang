@@ -316,8 +316,28 @@ public:
   /// `Name<Args>` as the type it builds, as if stored into a declaration of
   /// that type.
   void applyWrittenConstructedType(FuncCallExprAST &Node);
+  /// LG-3: `Box::new(42)` with nothing to say which `Box` builds the one its
+  /// arguments bind, `Box<int>`, as if written.
+  void inferConstructedType(FuncCallExprAST &Node);
+  /// The struct type parameters a call `Struct::f(...)` of @p Fn leaves to
+  /// something other than its expected result (see the definition).
+  std::vector<std::string> scopeStructParams(const ResolverFunctionSymbol &Fn,
+                                             const ScopeAccessExprAST *Scope) const;
+  /// LG-4: binds the type and size parameters of @p Fn that @p Subst leaves
+  /// open from @p Expected, the type the call's result goes into; E129 at the
+  /// call for one still open. @p StructParams (a method's struct's own) are
+  /// left to the receiver or the type being built. The hint spells the call
+  /// @p CallText (`make`, `Box::empty`, `p.make`), and offers `::<int>` when
+  /// @p CanWrite (a method takes no written type arguments). False if it
+  /// reported.
+  bool bindFromExpectedResult(const ResolverFunctionSymbol &Fn,
+                              const std::vector<std::string> &StructParams,
+                              const TurfTypePtr &Expected,
+                              const std::string &CalleeName, SourceLocation Loc,
+                              TypeWalk::SubstMap &Subst, const std::string &CallText,
+                              bool CanWrite);
   /// E129 for a `guess` declaration whose initializer is a generic struct
-  /// with no type arguments; with a fix when exactly one set fits (LG-7).
+  /// with no type arguments and nothing to infer them from.
   void reportNothingToInferGeneric(const VarDeclExprAST &Node);
   void visitMethodCall(MethodCallExprAST &Node) override;
   /// Resolution proper; visitMethodCall() adds the check that needs its result.
@@ -809,14 +829,19 @@ private:
   /// where it is used or reports E082.
   bool nullablePlaceNarrows(const ExprAST *Val, const TurfType *Dest);
 
-  /// untypedLiteralAcquiresInt32(), arrayLiteralWidensToNullableRefs() or
-  /// nullablePlaceNarrows(): what every type-fixing call site checks
+  /// untypedLiteralAcquiresInt32(), arrayLiteralWidensToNullableRefs(),
+  /// nullablePlaceNarrows() or inferredConstructionFits(): what every
+  /// type-fixing call site checks
   /// alongside typesCompatible().
   bool literalAcquiresType(const ExprAST *Val, const TurfType *Dest) {
     return untypedLiteralAcquiresInt32(Val, Dest) ||
            arrayLiteralWidensToNullableRefs(Val, Dest) ||
-           nullablePlaceNarrows(Val, Dest);
+           nullablePlaceNarrows(Val, Dest) || inferredConstructionFits(Val, Dest);
   }
+  /// LG-3: `Box::new(6)`, typed `Box<int>` from its argument, passed where a
+  /// `Box<double>` goes: the place's type arguments win, as a declared type's
+  /// do, and noteConstructed() checks the arguments against them (E056).
+  bool inferredConstructionFits(const ExprAST *Val, const TurfType *Dest);
 
   /// If writing into @p Place would write into the by-value result
   /// of an `operator[]` read (`bs[0].a`, `outer[0]`, `bs[0].inner.x`), the

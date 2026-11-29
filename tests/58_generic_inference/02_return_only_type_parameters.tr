@@ -1,0 +1,96 @@
+// LG-4 (TDP-2-010, issue #369): a type parameter that only the return type
+// mentions comes from a written type argument or from the type the call's
+// result goes into: a declaration, an assignment, a `return`, a parameter,
+// and through `try` and `recover`.
+import test;
+import list::List;
+
+fn<T> make(): T {
+    mut a: T[1];
+    return a[0];
+}
+
+error ParseError {
+    Bad
+}
+
+fn<T> parse(s: string): !T {
+    if s == "bad" {
+        return ParseError::Bad("bad input");
+    }
+    return make();
+}
+
+fn<T> empty(): List<T> {
+    return List<T>::default();
+}
+
+fn<T> fresh(): T {
+    return make();
+}
+
+fn halve(x: double): double {
+    return x / 2.0;
+}
+
+fn word(): string {
+    return make();
+}
+
+fn through_try(): !int {
+    immut n: int = try parse("1");
+    return parse("2") recover produce n;
+}
+
+struct Plain {
+    n: int
+}
+
+fn<U> Plain.make(): U {
+    mut a: U[1];
+    return a[0];
+}
+
+struct Box<T> {
+    v: T
+}
+
+fn<T, U> Box.other(): U {
+    mut a: U[1];
+    return a[0];
+}
+
+static fn<T> Box.empty(): Box<T> {
+    return Box<T>::default();
+}
+
+fn main(): int {
+    mut a: int = make();
+    test::assert(a == 0, "a declaration");
+    a = make();
+    test::assert(word() == "", "a return");
+    test::assert(halve(make()) == 0.0, "a parameter");
+    immut b: bool = fresh();
+    test::assert(!b, "inside a generic body");
+    mut l: List<string> = empty();
+    l.push("x");
+    test::assert(l.length() == 1, "inside another type");
+    immut w = make::<double>();
+    test::assert(w == 0.0, "a written type argument");
+    immut r: int = parse("bad") recover produce 7;
+    test::assert(r == 7, "through recover");
+    immut q = through_try() recover produce 9;
+    test::assert(q == 0, "through try");
+
+    mut p: Plain = Plain::default();
+    immut m: string = p.make();
+    test::assert(m == "", "a method's own parameter");
+    mut bx: Box<bool> = Box::default();
+    immut c: double = bx.other();
+    test::assert(c == 0.0, "a generic struct's method");
+    immut e: Box<int> = Box::empty();
+    test::assert(e.v == 0, "a static method");
+    immut f = Box::empty::<int>();
+    test::assert(f.v == 0, "a static method with a written type argument");
+    return a;
+}

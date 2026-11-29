@@ -272,11 +272,10 @@ void recordGenericFieldInstantiations(const TurfTypePtr &Ty, SourceLocation Loc,
   }
 }
 
-// LG-7: `mut b = Box::new(42);` builds a generic struct with nothing to name
-// its type arguments. When the constructor's arguments bind every one of
-// them, that is the only candidate, and the fix writes it where the value is
-// built (`Box<int>::new(42)`, LG-1); otherwise the hint shows both places a
-// type argument can go.
+// `mut l = List::default();` builds a generic struct with nothing to name
+// its type arguments. A `::new(...)` whose arguments bind every one of them
+// never gets here (LG-3, inferConstructedType()), so the hint shows the two
+// places a type argument can go.
 void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(Node.getInitializer());
   const auto *SC = FC ? dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()) : nullptr;
@@ -284,61 +283,16 @@ void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
       SC ? TypeIdentity::bareName(SC->getLeftName()) : std::string("List");
   const std::string Member =
       SC && SC->ResolvedKind == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
-
-  // The candidate: the constructor's parameters unified with its arguments.
-  std::string Written;
-  if (SC && SC->ResolvedKind == ScopeAccessKind::ConstructorCall && !SC->LeftType) {
-    const ResolverFunctionSymbol *Target = FC->getResolvedCallTarget();
-    if (Target && !Target->TypeParams.empty() &&
-        Target->Params.size() == FC->getArgs().size()) {
-      TypeWalk::SubstMap Subst;
-      for (size_t I = 0; I < Target->Params.size(); ++I)
-        if (TurfTypePtr ArgTy = getType(FC->getArgs()[I].get()))
-          TypeWalk::unify(Target->Params[I].Type, ArgTy, Subst);
-      for (const auto &TP : Target->TypeParams) {
-        auto It = Subst.find(TP);
-        if (It == Subst.end() || !It->second || !isFullyConcreteType(It->second.get()) ||
-            It->second->isNull()) {
-          Written.clear();
-          break;
-        }
-        Written += (Written.empty() ? "<" : ", ") + It->second->getName();
-      }
-      if (!Written.empty())
-        Written += ">";
-    }
-  }
-
-  SLM::DiagnosticHints Hints;
-  std::string Hint;
-  if (!Written.empty()) {
-    const std::string *Line = FixItSourceLine(SC->getLeftLoc());
-    const SourceLocation &At = SC->getLeftLoc();
-    if (Line && At.Col >= 1 &&
-        LineReadsAt(Line, At.Col, Struct)) {
-      const int Col = At.Col + static_cast<int>(Struct.size());
-      Hints.FixIts.push_back({At.Line, Col, Col, Written});
-      Hints.FixReason = "The arguments of `" + Struct + "::new` make every type "
-                        "argument of `" + Struct + "` " + Written + ", and "
-                        "nothing else says so; written where it is built, they "
-                        "give `guess` a type.";
-    }
-    Hint = "Write the type arguments where it is built, `" + Struct + Written +
-           "::new(...)`, or on the variable, `mut " + Node.getName() + ": " +
-           Struct + Written + " = ...;`.";
-  } else {
-    const std::string Example = SC && SC->ResolvedKind != ScopeAccessKind::Unresolved
-                                    ? Struct + "<int>"
-                                    : std::string("List<int>");
-    Hint = "Write the type argument where it is built, e.g. `" + Example + "::" +
-           Member + "`, or on the variable, e.g. `mut " + Node.getName() + ": " +
-           Example + " = ...;`: `guess` has nothing to infer it from here.";
-  }
+  const std::string Example = SC && SC->ResolvedKind != ScopeAccessKind::Unresolved
+                                  ? Struct + "<int>"
+                                  : std::string("List<int>");
   reportError(SpanLabels::spanOf(Node.getInitializer(),
                                  Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc()),
               ErrCode::NothingToInfer,
-              "I cannot infer the type arguments of a generic type.", {}, Hint,
-              "", Hints);
+              "I cannot infer the type arguments of a generic type.", {},
+              "Write the type argument where it is built, e.g. `" + Example + "::" +
+                  Member + "`, or on the variable, e.g. `mut " + Node.getName() + ": " +
+                  Example + " = ...;`: `guess` has nothing to infer it from here.");
 }
 
 void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {

@@ -1,0 +1,111 @@
+// LG-3 / LG-4 / LG-6 (TDP-2-010, issue #369): what inference still refuses.
+// Each `@test` names the error its body must be rejected with.
+
+import list::List;
+
+struct Box<T> {
+    val: T
+}
+
+fn<T> Box.new(v: T): void {
+    self.val = v;
+}
+
+struct Two<T> {
+    a: T,
+    b: T
+}
+
+fn<T> Two.new(a: T, b: T): void {
+    self.a = a;
+    self.b = b;
+}
+
+struct Cell<T> {
+    v: T,
+    n: int
+}
+
+fn<T> Cell.new(n: int): void {
+    self.n = n;
+}
+
+fn<T> make(): T {
+    mut a: T[1];
+    return a[0];
+}
+
+fn<T> parse(s: string): !T {
+    return make();
+}
+
+struct Plain {
+    n: int
+}
+
+fn<U> Plain.make(): U {
+    mut a: U[1];
+    return a[0];
+}
+
+static fn<T> Box.empty(): Box<T> {
+    return Box<T>::default();
+}
+
+// LG-3: the declared type wins, and the argument must fit it.
+
+@test(compile_error, E056, "Argument 1 is an `int`, and building a `Box<string>` needs a `string` there.")
+fn rejects_constructor_argument_against_declared_type(): void {
+    mut b: Box<string> = Box::new(42);
+}
+
+@test(compile_error, E056, "`T` in `new` is an `int` from argument 1 and a `double` from argument 2.")
+fn rejects_constructor_arguments_that_disagree(): void {
+    mut t = Two::new(1, 2.0);
+}
+
+@test(compile_error, E129, "I cannot infer the type arguments of a generic type.")
+fn rejects_constructor_whose_arguments_bind_nothing(): void {
+    mut h = Cell::new(4);
+}
+
+// LG-4: with no written type argument and no expected type, nothing gives `T`.
+
+@test(compile_error, E129, "I cannot tell which type `T` of `make` stands for: no argument has it, and nothing says what type the result is.")
+fn rejects_return_only_parameter_into_guess(): void {
+    mut c = make();
+}
+
+@test(compile_error, E129, "I cannot tell which type `T` of `make` stands for")
+fn rejects_return_only_parameter_in_an_operand(): void {
+    immut x = make() + 1;
+}
+
+@test(compile_error, E129, "I cannot tell which type `T` of `make` stands for")
+fn rejects_return_only_parameter_as_a_statement(): void {
+    make();
+}
+
+@test(compile_error, E129, "I cannot tell which type `U` of `make` stands for")
+fn rejects_method_return_only_parameter_into_guess(): void {
+    mut p: Plain = Plain::default();
+    immut a = p.make();
+}
+
+@test(compile_error, E129, "I cannot tell which type `T` of `empty` stands for")
+fn rejects_static_method_return_only_parameter_into_guess(): void {
+    immut e = Box::empty();
+}
+
+// LG-4, decision 5: `!T` in an `int` place binds `T = int`, and storing the
+// `!int` without `try` or `recover` is the usual mismatch.
+@test(compile_error, E066, "I cannot store a `!int` in `c`, which is an `int`.")
+fn rejects_fallible_result_stored_without_try(): void {
+    mut c: int = parse("1");
+}
+
+// LG-6: the array binds `T` first; the declared type does not change it.
+@test(compile_error, E066, "I cannot store a `list::List<int>` in `d`, which is a `list::List<double>`.")
+fn rejects_list_from_ints_into_list_of_doubles(): void {
+    immut d: List<double> = List::from([1, 2]);
+}
