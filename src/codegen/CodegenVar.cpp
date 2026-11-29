@@ -233,7 +233,27 @@ Value *VariableExprAST::codegen() {
           .raise();
       return nullptr;
     }
-    return F;
+    // F-1 phase 2 (#368): a lambda that captures gets its environment here,
+    // where it is written: a GC-heap block holding the value of each capture
+    // read now (CaptureReads), traced by its descriptor.
+    const FuncDefExprAST *Lambda = ResolvedFunctionRef->Decl;
+    if (CaptureReads.empty())
+      return MakeFnValue(F, nullptr);
+    if (!Lambda || Lambda->Captures.size() != CaptureReads.size()) {
+      llvm::report_fatal_error("Internal error: a lambda's captures do not match "
+                               "where it is written. This is a compiler bug.");
+      return nullptr;
+    }
+    llvm::StructType *EnvTy = getLambdaEnvLLVMType(*Lambda, F->getName().str());
+    Value *Env = UndefValue::get(EnvTy);
+    for (size_t I = 0; I < CaptureReads.size(); ++I) {
+      Value *V = CaptureReads[I]->codegen();
+      if (!V)
+        return nullptr;
+      V = CastToType(V, Lambda->Captures[I].Type, "capture", Loc);
+      Env = Builder->CreateInsertValue(Env, V, static_cast<unsigned>(I), "env.field");
+    }
+    return MakeFnValue(F, HeapAllocateValue(Env));
   }
 
   // Use the mangled name resolved by Resolver/TypeChecker (Issue #5)

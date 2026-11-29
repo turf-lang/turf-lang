@@ -609,6 +609,15 @@ fn main(): int {
 
 (Compile with `--allow-unsafe-modules`, or put the file in a project package.)
 
+A function type in an `extern fn` is one C function pointer. A named function
+and a lambda that captures nothing are exactly that, so either can be passed.
+A lambda that captures values cannot, because C has nowhere to pass them:
+written in the call, it is `E200`, and a capturing function value passed
+through a variable or parameter stops the program with a panic before C is
+called. Give the C function what the callback needs through its own
+arguments. A C function that returns a function pointer gives a function
+value with nothing captured.
+
 ---
 
 ## 9. What stays your responsibility

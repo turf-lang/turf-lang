@@ -500,6 +500,22 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   const FuncDefExprAST *SavedEnclosing = EnclosingFuncDef_;
   EnclosingFuncDef_ = &Node;
 
+  // F-1 phase 2 (#368): a lambda's captures are found as its body names them
+  // (captureIn()); a monomorphized clone has its template's, complete, and
+  // gets its own copies of them, typed by the substitution.
+  if (Node.IsLambda) {
+    if (InMonomorphizedClone_) {
+      for (auto &C : Node.Captures) {
+        C.Inner = std::make_shared<VariableSymbol>(
+            C.Name, C.Type, ResolverSourceLocation{Node.getLoc().Line, Node.getLoc().Col},
+            /*ScopeDepth=*/1, /*IsImmutable=*/true);
+        C.Inner->IsCapture = true;
+      }
+    } else {
+      Node.Captures.clear();
+    }
+  }
+
   // See CurrentFuncTypeParams_'s doc comment in Resolver.h.
   CurrentFuncTypeParams_ = TypeParams;
   ReturnPassesFallible_ = false;

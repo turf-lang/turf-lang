@@ -412,10 +412,21 @@ public:
   /// this names, called (`identity::<int>(3)`) or used as a value
   /// (`immut g = identity::<int>;`). Empty for every other name.
   std::vector<TurfTypePtr> TypeArgs;
+  /// F-1 phase 2 (#368): on the name the Parser leaves where a lambda is
+  /// written (IsLambdaName()), one read per local the lambda captures, in its
+  /// FuncDefExprAST::Captures order, resolved in the enclosing function. They
+  /// are the values the environment is filled with when the lambda is
+  /// evaluated, so every pass that follows reads (definite assignment, the
+  /// escape check, unused variables) sees them here. Copied by clone() by
+  /// name; a clone is resolved again.
+  std::vector<std::unique_ptr<VariableExprAST>> CaptureReads;
 
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<VariableExprAST>(Loc, Name);
     Cloned->TypeArgs = TypeArgs;
+    for (const auto &R : CaptureReads)
+      Cloned->CaptureReads.push_back(
+          std::unique_ptr<VariableExprAST>(static_cast<VariableExprAST *>(R->clone().release())));
     Cloned->IsSizeParamRef = IsSizeParamRef;
     Cloned->SizeValue = SizeValue;
     return Cloned;

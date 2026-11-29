@@ -236,6 +236,18 @@ Value *BinaryExprAST::codegen() {
     return CallOperator(CalleeF, *ResolvedOperatorTarget, {L, R}, Loc, "optmp");
   }
 
+  // Two function values are equal when they call the same code with the same
+  // environment (FREEZE F-FN-5): both words compare equal.
+  if ((Op == TOK_EQ || Op == TOK_NEQ) && L->getType() == getFnValueLLVMType() &&
+      R->getType() == getFnValueLLVMType()) {
+    Value *SameCode = Builder->CreateICmpEQ(Builder->CreateExtractValue(L, 0),
+                                            Builder->CreateExtractValue(R, 0), "fn.samecode");
+    Value *SameEnv = Builder->CreateICmpEQ(Builder->CreateExtractValue(L, 1),
+                                           Builder->CreateExtractValue(R, 1), "fn.sameenv");
+    Value *Same = Builder->CreateAnd(SameCode, SameEnv, "fn.eq");
+    return Op == TOK_EQ ? Same : Builder->CreateNot(Same, "fn.ne");
+  }
+
   // Type validation (void checks, compatibility, etc.) is handled by the TypeChecker.
   TurfTypePtr LTy = getTurfTypeFromLLVM(L->getType());
   TurfTypePtr RTy = getTurfTypeFromLLVM(R->getType());

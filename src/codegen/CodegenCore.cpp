@@ -700,6 +700,92 @@ bool isUnsizedArrayType(const TurfType *T) {
   return AT && AT->getSize() < 0;
 }
 
+llvm::StructType *getFnValueLLVMType() {
+  llvm::Type *Ptr = llvm::PointerType::get(*TheContext, 0);
+  return llvm::StructType::get(*TheContext, {Ptr, Ptr});
+}
+
+Value *MakeFnValue(Value *Code, Value *Env) {
+  llvm::Type *Ptr = llvm::PointerType::get(*TheContext, 0);
+  if (!Env)
+    Env = ConstantPointerNull::get(llvm::cast<PointerType>(Ptr));
+  if (auto *C = dyn_cast<Constant>(Code))
+    if (auto *E = dyn_cast<Constant>(Env))
+      return ConstantStruct::get(getFnValueLLVMType(), {C, E});
+  Value *V = UndefValue::get(getFnValueLLVMType());
+  V = Builder->CreateInsertValue(V, Code, 0, "fn.code");
+  return Builder->CreateInsertValue(V, Env, 1, "fn.value");
+}
+
+llvm::StructType *getLambdaEnvLLVMType(const FuncDefExprAST &Lambda,
+                                       const std::string &FnName) {
+  const std::string Name = "turf.env." + FnName;
+  if (auto *Existing = llvm::StructType::getTypeByName(*TheContext, Name))
+    return Existing;
+  std::vector<llvm::Type *> Fields;
+  for (const auto &C : Lambda.Captures)
+    Fields.push_back(getLLVMType(C.Type.get()));
+  return llvm::StructType::create(*TheContext, Fields, Name);
+}
+
+Value *CallFnValue(Value *FnVal, const FuncType *FT, const std::vector<Value *> &Args) {
+  std::vector<llvm::Type *> ParamTys;
+  for (const auto &PT : FT->getParamTypes())
+    ParamTys.push_back(getLLVMType(PT.get()));
+  llvm::Type *RetTy = getLLVMType(FT->getReturnType().get());
+  auto *PlainTy = llvm::FunctionType::get(RetTy, ParamTys, false);
+  std::vector<llvm::Type *> WithEnvTys = ParamTys;
+  WithEnvTys.push_back(llvm::PointerType::get(*TheContext, 0));
+  auto *EnvTy = llvm::FunctionType::get(RetTy, WithEnvTys, false);
+
+  Value *Code = Builder->CreateExtractValue(FnVal, 0, "fn.code");
+  Value *Env = Builder->CreateExtractValue(FnVal, 1, "fn.env");
+  Function *TheFunction = Builder->GetInsertBlock()->getParent();
+  BasicBlock *PlainBB = BasicBlock::Create(*TheContext, "fn.plain", TheFunction);
+  BasicBlock *EnvBB = BasicBlock::Create(*TheContext, "fn.closure", TheFunction);
+  BasicBlock *JoinBB = BasicBlock::Create(*TheContext, "fn.called", TheFunction);
+  Builder->CreateCondBr(Builder->CreateIsNull(Env, "fn.noenv"), PlainBB, EnvBB);
+
+  Builder->SetInsertPoint(PlainBB);
+  Value *PlainRes = Builder->CreateCall(PlainTy, Code, Args);
+  Builder->CreateBr(JoinBB);
+  PlainBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(EnvBB);
+  std::vector<Value *> EnvArgs = Args;
+  EnvArgs.push_back(Env);
+  Value *EnvRes = Builder->CreateCall(EnvTy, Code, EnvArgs);
+  Builder->CreateBr(JoinBB);
+  EnvBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(JoinBB);
+  if (RetTy->isVoidTy())
+    return PlainRes;
+  PHINode *Phi = Builder->CreatePHI(RetTy, 2, "calltmp");
+  Phi->addIncoming(PlainRes, PlainBB);
+  Phi->addIncoming(EnvRes, EnvBB);
+  return Phi;
+}
+
+Value *FnValueToCPointer(Value *FnVal, const std::string &CalleeName, SourceLocation Loc) {
+  Value *Code = Builder->CreateExtractValue(FnVal, 0, "fn.code");
+  Value *Env = Builder->CreateExtractValue(FnVal, 1, "fn.env");
+  if (isa<ConstantPointerNull>(Env))
+    return Code;
+  Function *TheFunction = Builder->GetInsertBlock()->getParent();
+  BasicBlock *BadBB = BasicBlock::Create(*TheContext, "fn.to.c.captures", TheFunction);
+  BasicBlock *OkBB = BasicBlock::Create(*TheContext, "fn.to.c", TheFunction);
+  Builder->CreateCondBr(Builder->CreateIsNull(Env, "fn.noenv"), OkBB, BadBB);
+  Builder->SetInsertPoint(BadBB);
+  CodegenPanic(Builder->CreateGlobalString("A lambda that captures values was passed to the C "
+                                           "function `" + CalleeName + "`"),
+               Loc);
+  if (!blockHasTerminator(Builder->GetInsertBlock()))
+    Builder->CreateUnreachable();
+  Builder->SetInsertPoint(OkBB);
+  return Code;
+}
+
 
 /**
  * @brief Maps a frontend TurfType to its corresponding backend llvm::Type.
@@ -738,11 +824,11 @@ llvm::Type *getLLVMType(const TurfType *T) {
   if (T->isNamed("ptr") || dynamic_cast<const OpaquePointerType *>(T))
     return LLVMTypeCache[Key] = llvm::PointerType::get(*TheContext, 0);
 
-  // First-class function value (fn(T): R) — functions are already pointer-
-  // shaped values under LLVM's opaque-pointer model; a variable/parameter of
-  // this type just stores that pointer, same representation as `ptr`/T*.
+  // First-class function value (fn(T): R): `{ code, env }`, see
+  // getFnValueLLVMType(). A C-facing position lowers it to the code pointer
+  // alone (ExternFuncDeclExprAST::codegen()).
   if (T->isFunc())
-    return LLVMTypeCache[Key] = llvm::PointerType::get(*TheContext, 0);
+    return LLVMTypeCache[Key] = getFnValueLLVMType();
 
   // Array types — an llvm::ArrayType for a fixed size; a slice for `T[]`.
   //
@@ -962,7 +1048,7 @@ static bool isPointerLike(const TurfType *T) {
   if (!T) return false;
   return T->isNamed("string") || T->isNamed("ptr") || T->isNamed("void*") ||
          dynamic_cast<const OpaquePointerType *>(T) ||
-         dynamic_cast<const TurfPointerType *>(T) || T->isFunc();
+         dynamic_cast<const TurfPointerType *>(T);
 }
 
 
@@ -2104,6 +2190,15 @@ Value *CastToType(Value *Val, const TurfType *DestType,
                          const std::string &Name, SourceLocation Loc) {
   Type *ValTy = Val->getType();
 
+  // A function value is already `{ code, env }`; a bare code pointer (a C
+  // function pointer an `extern fn` returned) has no environment.
+  if (DestType && DestType->isFunc()) {
+    if (ValTy == getFnValueLLVMType())
+      return Val;
+    if (ValTy->isPointerTy())
+      return MakeFnValue(Val, nullptr);
+  }
+
   if (isa<ConstantPointerNull>(Val)) {
     if (isPointerLike(DestType)) {
       return Builder->CreateBitCast(Val, getLLVMType(DestType), Name);
@@ -2306,8 +2401,11 @@ llvm::Constant *GetDefaultValue(const TurfType *T) {
   if (isUnsizedArrayType(T))
     return llvm::Constant::getNullValue(getSliceLLVMType());
 
+  if (T->isFunc())
+    return llvm::Constant::getNullValue(getFnValueLLVMType());
+
   if (isArrayType(T) || dynamic_cast<const TurfPointerType *>(T) ||
-      dynamic_cast<const TurfGenericParamType *>(T) || T->isFunc()) {
+      dynamic_cast<const TurfGenericParamType *>(T)) {
     return llvm::ConstantPointerNull::get(llvm::PointerType::get(*TheContext, 0));
   }
 
@@ -2536,8 +2634,12 @@ static llvm::Value *emitHashRec(llvm::Value *V, const TurfType *T, llvm::Value *
   }
   if (VT->isIntegerTy()) // int, int32, char, bool, an enum
     return hashCombine(H, Builder->CreateIntCast(V, I64, VT->getIntegerBitWidth() > 8));
-  if (VT->isPointerTy()) // a reference, a pointer, a function: by address
+  if (VT->isPointerTy()) // a reference, a pointer: by address
     return hashCombine(H, Builder->CreatePtrToInt(V, I64));
+  if (T && T->isFunc() && VT == getFnValueLLVMType()) { // code and environment, as `==`
+    H = hashCombine(H, Builder->CreatePtrToInt(Builder->CreateExtractValue(V, 0), I64));
+    return hashCombine(H, Builder->CreatePtrToInt(Builder->CreateExtractValue(V, 1), I64));
+  }
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(T)) {
     llvm::Type *ElemTy = getLLVMType(AT->getElementType());
     if (AT->getSize() < 0 && VT->isStructTy()) { // a slice: {ptr, len}
@@ -2749,6 +2851,20 @@ DIType *getDebugType(const TurfType *T) {
   if (const auto *PT = dynamic_cast<const TurfPointerType *>(T)) {
     DIType *PointeeTy = getDebugType(PT->getPointee().get());
     return DebugTypeCache[Key] = DBuilder->createPointerType(PointeeTy, 64);
+  }
+  // A function value, `{ code, env }` (getFnValueLLVMType()).
+  if (T->isFunc()) {
+    DIFile *File = DebugCU ? DebugCU->getFile() : nullptr;
+    DIType *PtrTy = DBuilder->createUnspecifiedType("ptr");
+    DIType *CodeTy = DBuilder->createPointerType(PtrTy, 64);
+    Metadata *Members[] = {
+        DBuilder->createMemberType(DebugCU, "code", File, 0, 64, 0, 0,
+                                   DINode::FlagZero, CodeTy),
+        DBuilder->createMemberType(DebugCU, "env", File, 0, 64, 0, 64,
+                                   DINode::FlagZero, CodeTy)};
+    return DebugTypeCache[Key] = DBuilder->createStructType(
+              DebugCU, T->getName(), File, 0, 128, 0, DINode::FlagZero,
+              nullptr, DBuilder->getOrCreateArray(Members));
   }
   if (T->isNamed("ptr") || dynamic_cast<const OpaquePointerType *>(T))
     return DebugTypeCache[Key] = DBuilder->createUnspecifiedType("ptr");

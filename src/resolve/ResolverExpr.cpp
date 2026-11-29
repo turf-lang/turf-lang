@@ -102,9 +102,12 @@ void Resolver::visitVariable(VariableExprAST &Node) {
   if (Node.SizeValue)
     return;
   if (IsLambdaName(Node.getName()))
-    LambdaOuterLocals_[currentModuleName() + "|" + Node.getName()] =
-        SymTable_.getLocalVisibleNames();
+    noteLambdaSite(Node);
   auto Sym = SymTable_.lookupVariable(Node.getName());
+  // Checked before the constants and functions below: a local of an
+  // enclosing function shadows them there, so that is what the name means.
+  if (!Sym)
+    Sym = captureOuterLocal(Node.getName());
   if (Sym) {
     // Issue #5: attach the resolved symbol to the AST node so future passes
     // (TypeChecker, Codegen) can read it directly without a second lookup.
@@ -112,9 +115,6 @@ void Resolver::visitVariable(VariableExprAST &Node) {
     Node.IsSizeParamRef = Sym->IsSizeParam;
     return;
   }
-  // Checked before the constants and functions below: a local of the
-  // enclosing function shadows them there, so that is what the name means.
-  rejectOuterLocal(Node.getName(), Node.getLoc());
 
   // Bare reference to an `export immut` constant -- checked AFTER ordinary
   // scoped variables (a local shadowing an exported name is not an error,
@@ -236,21 +236,55 @@ void Resolver::visitVariable(VariableExprAST &Node) {
       .raise();
 }
 
-void Resolver::rejectOuterLocal(const std::string &Name, const SourceLocation &Loc) const {
+void Resolver::noteLambdaSite(VariableExprAST &Ref) {
+  if (InMonomorphizedClone_) {
+    // Copied from the template's reference, in its capture order.
+    for (auto &Read : Ref.CaptureReads)
+      visitVariable(*Read);
+    return;
+  }
+  // Each pass resolves the program afresh: the lambda's body, resolved after
+  // this, adds the reads again.
+  Ref.CaptureReads.clear();
+  LambdaSite Site;
+  Site.Locals = SymTable_.getLocalVisibleSymbols();
+  Site.Ref = &Ref;
+  Site.Enclosing = EnclosingFuncDef_;
+  LambdaSites_[currentModuleName() + "|" + Ref.getName()] = std::move(Site);
+}
+
+std::shared_ptr<VariableSymbol> Resolver::captureOuterLocal(const std::string &Name) {
   if (!EnclosingFuncDef_ || !EnclosingFuncDef_->IsLambda)
-    return;
-  auto It = LambdaOuterLocals_.find(currentModuleName() + "|" + EnclosingFuncDef_->getName());
-  if (It == LambdaOuterLocals_.end() ||
-      std::find(It->second.begin(), It->second.end(), Name) == It->second.end())
-    return;
-  TypeError(Loc, ErrCode::UnknownName,
-            "I cannot use `" + Name + "` in this lambda, because `" + Name +
-                "` is a local of the function around it, and a lambda can use "
-                "only its own parameters and locals.",
-            "Pass `" + Name + "` to the lambda as a parameter, or declare a named "
-            "function that takes it.")
-      .withLabel("a local of the function around this lambda")
-      .raise();
+    return nullptr;
+  return captureIn(const_cast<FuncDefExprAST &>(*EnclosingFuncDef_), Name);
+}
+
+std::shared_ptr<VariableSymbol> Resolver::captureIn(FuncDefExprAST &Lambda,
+                                                    const std::string &Name) {
+  for (const auto &C : Lambda.Captures)
+    if (C.Name == Name)
+      return C.Inner;
+  if (InMonomorphizedClone_)
+    return nullptr;
+  auto It = LambdaSites_.find(currentModuleName() + "|" + Lambda.getName());
+  if (It == LambdaSites_.end())
+    return nullptr;
+  LambdaSite &Site = It->second;
+  std::shared_ptr<VariableSymbol> Outer;
+  if (auto L = Site.Locals.find(Name); L != Site.Locals.end())
+    Outer = L->second;
+  else if (Site.Enclosing && Site.Enclosing->IsLambda)
+    Outer = captureIn(const_cast<FuncDefExprAST &>(*Site.Enclosing), Name);
+  if (!Outer)
+    return nullptr;
+  auto Inner = std::make_shared<VariableSymbol>(Name, Outer->Type, Outer->DeclLoc,
+                                                /*ScopeDepth=*/1, /*IsImmutable=*/true);
+  Inner->IsCapture = true;
+  Lambda.Captures.push_back({Name, nullptr, Outer->IsImmutable, Outer, Inner});
+  auto Read = std::make_unique<VariableExprAST>(Site.Ref->getLoc(), Name);
+  Read->ResolvedSymbol = Outer;
+  Site.Ref->CaptureReads.push_back(std::move(Read));
+  return Inner;
 }
 
 std::string Resolver::visibleTypeKind(const std::string &Name) const {

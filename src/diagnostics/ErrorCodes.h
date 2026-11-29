@@ -144,8 +144,6 @@ inline constexpr const char *InvalidCast = "E134";
 inline constexpr const char *NotCallable = "E135";
 inline constexpr const char *InvalidModuleQualifier = "E136";
 inline constexpr const char *NotAValue = "E137";
-// F-1 phase 1: a lambda naming a local of the function around it.
-inline constexpr const char *UnknownName = "E040";
 inline constexpr const char *MissingTypeArguments = "E138";
 // Issue #260: `T[]` is a slice that only a parameter can hold.
 inline constexpr const char *UnsizedArrayPlacement = "E140";
@@ -572,6 +570,10 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {"E195", "EmptyLoopBodyWarning", "Empty loop body", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
     {"E196", "EmptyFunctionBodyWarning", "Empty function body", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
     {"E197", "EmptyRecoverBlockWarning", "Empty `recover` block", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
+    // F-1 phase 2 (issue #368, FREEZE.md §6.32): closures.
+    {"E198", "CapturedVariableAssignmentError", "Assignment to a variable a lambda captured", SLM::ErrorCategory::DECLARATION, false, 4},
+    {"E199", "StackReferenceCaptureError", "Lambda capturing a reference to local storage", SLM::ErrorCategory::MEMORY_ERROR, true, 4},
+    {"E200", "CapturingLambdaToCError", "Capturing lambda passed to an `extern fn`", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
 };
 
 inline constexpr size_t AllErrorCodesCount = sizeof(AllErrorCodes) / sizeof(AllErrorCodes[0]);

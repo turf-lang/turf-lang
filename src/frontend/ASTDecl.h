@@ -276,6 +276,27 @@ public:
   /// can write, and it is private.
   bool IsLambda = false;
 
+  /// F-1 phase 2 (#368): one local of an enclosing function this lambda uses.
+  /// The Resolver records it the first time the lambda's body names it
+  /// (Resolver::captureOuterLocal()); the lambda reads its own copy, Inner,
+  /// which the function value's environment holds. Type is the captured
+  /// value's type, set by the TypeChecker where the lambda is written (and
+  /// substituted in a generic instantiation's clone, which keeps the names).
+  struct Capture {
+    std::string Name;
+    TurfTypePtr Type;
+    /// The captured local was declared `immut`: a write through it (into
+    /// what a captured reference or collection refers to) is refused as it
+    /// is outside the lambda.
+    bool OuterImmutable = false;
+    /// The enclosing function's symbol for the name, and the lambda's own.
+    /// Neither is copied by clone(): a clone is resolved again.
+    std::shared_ptr<VariableSymbol> Outer;
+    std::shared_ptr<VariableSymbol> Inner;
+  };
+  /// In the order the body first names them; the environment's field order.
+  std::vector<Capture> Captures;
+
   /// TDP-2-006 (TestRegistry.h): where the first token after the body's `}`
   /// is, set by ParseFuncDef(). A diagnostic from the `fn` up to here is
   /// "inside the test", which is what a compile_error test's outcome is
@@ -362,6 +383,8 @@ public:
     Cloned->setAnnotations(getAnnotations());
     Cloned->UsesTry = UsesTry;
     Cloned->IsLambda = IsLambda;
+    for (const auto &C : Captures)
+      Cloned->Captures.push_back({C.Name, C.Type, C.OuterImmutable, nullptr, nullptr});
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
     Cloned->TypeParamLocs = TypeParamLocs;

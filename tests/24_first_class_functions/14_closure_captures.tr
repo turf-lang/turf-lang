@@ -1,0 +1,91 @@
+// F-1 phase 2 (#368, FREEZE F-FN-5): a lambda captures the locals and
+// parameters of the function around it that its body names, each copied when
+// the lambda is evaluated, as an assignment would copy it.
+
+import list::List;
+import set::Set;
+import test;
+
+struct Point { x: int, y: int }
+struct Counter { n: int }
+
+fn Counter.adder(): fn(int): int {
+    return fn(x: int): int { return x + self.n; };
+}
+
+fn bump(x: int): int {
+    return x + 1;
+}
+
+fn main(): int {
+    // Each kind of value.
+    immut n = 7;
+    immut s = "hi";
+    mut p = Point::default();
+    p.x = 1;
+    p.y = 2;
+    immut arr: int[3] = [4, 5, 6];
+    immut twice = fn(x: int): int { return x * 2; };
+    immut all = fn(): int {
+        return n + p.x + p.y + arr[2] + twice(1) + s.length();
+    };
+    test::assert(all() == 7 + 1 + 2 + 6 + 2 + 2, "a number, a struct, an array, a function, a string");
+
+    // A copy taken when the lambda is evaluated: later changes are not seen.
+    mut k = 3;
+    immut times = fn(x: int): int { return x * k; };
+    k = 100;
+    p.x = 50;
+    test::assert(times(2) == 6, "the value when the lambda was made");
+    test::assert(all() == 20, "a struct is copied");
+
+    // A reference and a collection are copied as handles: the same object.
+    mut shared: &Counter = heap(Counter::default());
+    mut seen: List<int> = List::default();
+    immut record = fn(x: int): void {
+        shared.n = shared.n + x;
+        seen.push(x);
+    };
+    record(2);
+    record(3);
+    test::assert(shared.n == 5, "a write through a captured reference");
+    test::assert(seen.length() == 2 && seen.get(1) == 3, "a push to a captured List");
+
+    // `self`.
+    mut c = Counter::default();
+    c.n = 40;
+    test::assert(c.adder()(2) == 42, "self is captured");
+
+    // Through a lambda inside a lambda.
+    immut outer = fn(x: int): int {
+        immut inner = fn(y: int): int { return x + y + n; };
+        return inner(1);
+    };
+    test::assert(outer(10) == 18, "a capture of the outer lambda's parameter and of main's local");
+
+    // A loop variable: each iteration's value.
+    mut fs: List<fn(): int> = List::default();
+    for i in 0..4 {
+        fs.push(fn(): int { return i * 10; });
+    }
+    test::assert(fs.get(0)() == 0 && fs.get(3)() == 30, "one copy per evaluation");
+
+    // A local that shadows a function where the lambda is written is the
+    // local in the lambda too.
+    immut bump = fn(x: int): int { return x + 2; };
+    immut g = fn(x: int): int { return bump(x); };
+    test::assert(g(1) == 3, "the shadowing local, not the function");
+
+    // Equality: the same code with the same environment (F-FN-6).
+    immut a = times;
+    test::assert(a == times, "a copy of a closure equals it");
+    immut again = fn(x: int): int { return x * k; };
+    test::assert(again != times, "another evaluation is another environment");
+    test::assert(typeof(times) == "fn(int): int", "a closure's type is its function type");
+    mut distinct: Set<fn(int): int> = Set::default();
+    distinct.add(times);
+    distinct.add(a);
+    distinct.add(again);
+    test::assert(distinct.length() == 2 && distinct.contains(a), "hashed as compared");
+    return 0;
+}

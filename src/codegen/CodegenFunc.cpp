@@ -393,6 +393,10 @@ Value *EmitLoweredFunction(LoweredFunction Kind, Value *A, Value *B) {
   return nullptr;
 }
 
+// The hidden last argument of a lambda that captures (F-1 phase 2): no Turf
+// name can be spelled with a `.` in it.
+static const char *const LambdaEnvArgName = "lambda.env";
+
 Value *FuncDefExprAST::codegen() {
   // TYPE-002 (S14a): a FuncDefExprAST with non-empty TypeParams is an
   // uninstantiated generic TEMPLATE -- the monomorphizer (Monomorphize.cpp)
@@ -507,6 +511,13 @@ Value *FuncDefExprAST::codegen() {
         ParamTypes.push_back(getLLVMType(TurfString().get()));
         ArgNames.push_back("caller_location");
       }
+      // F-1 phase 2 (#368): a lambda that captures takes its environment as
+      // a hidden last argument (CallFnValue()), like `caller_location`
+      // outside the Turf signature.
+      if (!Captures.empty()) {
+        ParamTypes.push_back(PointerType::get(*TheContext, 0));
+        ArgNames.push_back(LambdaEnvArgName);
+      }
       Linkage = Function::InternalLinkage;
     }
 
@@ -546,6 +557,8 @@ Value *FuncDefExprAST::codegen() {
       // actually has would be internally inconsistent DWARF (INV-DEBUG-2).
       if (hasCallerLocation())
         ParamDebugTypes.push_back(getDebugType(TurfString().get()));
+      if (!Captures.empty())
+        ParamDebugTypes.push_back(getDebugType(TurfPtr().get()));
       DISubroutineType *SubTy = DBuilder->createSubroutineType(
           DBuilder->getOrCreateTypeArray(ParamDebugTypes));
 
@@ -676,6 +689,24 @@ Value *FuncDefExprAST::codegen() {
   } else {
     unsigned ArgNo = 1; // DIBuilder::createParameterVariable's ArgNo is 1-based.
     for (auto &Arg : TheFunc->args()) {
+      // The environment is not a variable: its fields are, unpacked below.
+      if (!Captures.empty() && Arg.getName() == LambdaEnvArgName) {
+        llvm::StructType *EnvTy = getLambdaEnvLLVMType(*this, MangledName);
+        for (size_t I = 0; I < Captures.size(); ++I) {
+          const auto &C = Captures[I];
+          Value *FieldPtr = Builder->CreateStructGEP(EnvTy, &Arg, static_cast<unsigned>(I),
+                                                     C.Name + ".captured");
+          Value *V = Builder->CreateLoad(EnvTy->getElementType(static_cast<unsigned>(I)),
+                                         FieldPtr, C.Name);
+          AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunc, C.Name, C.Type.get());
+          Builder->CreateStore(V, Alloca);
+          NamedValues[C.Name] = {Alloca, C.Type};
+          if (Symbols())
+            Symbols()->DeclareSymbol(C.Name, C.Type, Loc, Alloca);
+        }
+        ++ArgNo;
+        continue;
+      }
       TurfTypePtr ParamTurfType = TurfInt(); // fallback
       SourceLocation ParamDeclLoc = Loc; // fallback: the 'fn' keyword itself
       // STD-002: the hidden `caller_location` argument (appended above,
@@ -900,8 +931,15 @@ Value *ExternFuncDeclExprAST::codegen() {
   // Build the LLVM parameter type list.
   std::vector<Type *> ParamLLVMTypes;
   std::vector<TurfTypePtr> ParamTurfTypes;
+  // F-1 phase 2 (FREEZE F-FN-3): a function type is one C function pointer
+  // here, never the `{code, env}` a Turf function value is.
+  auto cType = [](const TurfType *T) -> Type * {
+    if (T && T->isFunc())
+      return PointerType::get(*TheContext, 0);
+    return getLLVMType(T);
+  };
   for (const auto &[PName, PType] : Params_) {
-    ParamLLVMTypes.push_back(getLLVMType(PType.get()));
+    ParamLLVMTypes.push_back(cType(PType.get()));
     ParamTurfTypes.push_back(PType);
   }
 
@@ -910,7 +948,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   // so a re-declaration's signature can be compared against any earlier
   // one -- LLVM interns structurally-identical FunctionTypes to the same
   // pointer within a context, so this comparison is a cheap, exact one.
-  Type *RetLLVMType = getLLVMType(ReturnType_.get());
+  Type *RetLLVMType = cType(ReturnType_.get());
   FunctionType *FT =
       FunctionType::get(RetLLVMType, ParamLLVMTypes, /*isVarArg=*/IsVarArg_);
 
@@ -1045,13 +1083,6 @@ Value *FuncCallExprAST::codegen() {
     if (!CalleeVal)
       return nullptr;
 
-    std::vector<llvm::Type *> ParamLLVMTypes;
-    for (const auto &PT : FT->getParamTypes())
-      ParamLLVMTypes.push_back(getLLVMType(PT.get()));
-    llvm::Type *RetLLVMType = getLLVMType(FT->getReturnType().get());
-    auto *FnLLVMType =
-        llvm::FunctionType::get(RetLLVMType, ParamLLVMTypes, false);
-
     const auto &ParamTypes = FT->getParamTypes();
     std::vector<Value *> ArgVals;
     for (size_t i = 0; i < Args.size(); ++i) {
@@ -1062,10 +1093,8 @@ Value *FuncCallExprAST::codegen() {
         V = CastToType(V, ParamTypes[i], "argcast", Loc);
       ArgVals.push_back(V);
     }
-
-    if (FT->getReturnType()->isVoid())
-      return Builder->CreateCall(FnLLVMType, CalleeVal, ArgVals);
-    return Builder->CreateCall(FnLLVMType, CalleeVal, ArgVals, "calltmp");
+    // `{code, env}` (F-1 phase 2): code(args) or code(args, env).
+    return CallFnValue(CalleeVal, FT, ArgVals);
   }
 
   // `ErrorType::Variant(fields..., [message])` -- the construction of an error
@@ -1573,6 +1602,9 @@ Value *FuncCallExprAST::codegen() {
       // left to un-erase). See the change record's *Removed assumptions*.
       TurfTypePtr ExpectedType = DeclaredType;
       V = CastToType(V, ExpectedType, "argcast", Loc);
+      // F-1 phase 2 (FREEZE F-FN-3): C receives the code pointer alone.
+      if (DeclaredType && DeclaredType->isFunc() && Arg.getType()->isPointerTy())
+        V = FnValueToCPointer(V, CalleeF->getName().str(), Loc);
     }
 
     ArgVals.push_back(V);
@@ -1597,7 +1629,12 @@ Value *FuncCallExprAST::codegen() {
   if (CalleeF->getReturnType()->isVoidTy())
     return Builder->CreateCall(CalleeF, ArgVals);
 
-  return Builder->CreateCall(CalleeF, ArgVals, "calltmp");
+  Value *Result = Builder->CreateCall(CalleeF, ArgVals, "calltmp");
+  // A C function returning a function pointer: a value with no environment.
+  if (ResolvedCallTarget && ResolvedCallTarget->ReturnType &&
+      ResolvedCallTarget->ReturnType->isFunc() && Result->getType()->isPointerTy())
+    return MakeFnValue(Result, nullptr);
+  return Result;
 }
 
 

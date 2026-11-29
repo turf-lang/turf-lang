@@ -1516,6 +1516,48 @@ values an environment. Account: `docs/planning/FUTURE.md` F-1.
   phase 2), a C-facing position never changes size or ABI; a capturing value
   passed there is a compile-time error at that site, never a conversion.
 
+### 6.32 Closures — FROZEN (TDP-2-009 phase 2, #368, 2026-11-29)
+
+Decided with F-1 phase 2, which gives a Turf function value an environment,
+and answering TDP-2-009's two open questions (comparing and hashing a
+closure; how one is spelled in a message). Account:
+`docs/planning/FUTURE.md` F-1.
+
+- **A function value is `{code, env}` (F-FN-4).** Two words. A named
+  function, an instantiation of a generic one and a lambda that captures
+  nothing have a null environment, and their code is the plain function a C
+  caller could call. A lambda that captures gets a new environment each time
+  its expression is evaluated: a collected GC-heap block with its own type
+  descriptor, holding the captured values, so the collector traces what it
+  points to. Its code takes the environment as a hidden last argument; a call
+  through a function value passes it only when there is one. A C-facing
+  position keeps F-FN-3's single pointer.
+- **What a lambda captures, and how (F-FN-5).** A lambda captures each local
+  or parameter of a function around it that its body names, `self` included,
+  and through a lambda written inside another lambda, the outer one's too.
+  The value is taken when the lambda's expression is evaluated, as an
+  assignment would copy it: a number, a struct or a fixed array is copied, and
+  a reference, a collection or a string is copied as a handle that still names
+  the same object. The lambda reads its own copy. Assigning to a captured
+  name, or into a value it holds, is E198; a write through a captured
+  reference or collection reaches the shared object and is checked as it
+  would be outside the lambda (an `immut` local's refuses it). A capture of a
+  reference to the creating function's own storage, or of a value holding
+  one (F-MEM-5's Stack provenance), is E199, and so is a capture of a `T[]`
+  view, whose array may be on any caller's stack.
+- **Comparing, hashing and naming a closure (F-FN-6).** `==` and `!=` compare
+  both words: a named function equals itself, and since each evaluation of a
+  capturing lambda makes a new environment, two closures are equal only when
+  one is a copy of the other. `hash_of` hashes both words, so a function value
+  can be a `Set` element or a `Map` key as before. A closure's type is its
+  function type, `fn(int): int`, in every message and in `typeof`; no message
+  shows the pair or the environment. A message about the lambda itself still
+  calls it "the lambda at line LINE".
+- **Amends F-FN-3.** A capturing lambda written as the argument of an
+  `extern fn`'s function-typed parameter is E200. A value whose environment is
+  known only when the program runs (a variable, a parameter) is checked then:
+  one with an environment panics before C is called. It is never converted.
+
 ## Appendix — frozen-decision IDs
 
 A change record's *Frozen decisions relied on* row cites these IDs
@@ -1613,7 +1655,10 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PANIC-3** | A mandated check may run after the operation it guards if nothing observable happens in between, the unchecked result reaches only memory and other late-checked arithmetic, and the panic's kind and location are those of the first check in place. Late is allowed; skipped still needs a proof (F-OPT-2). | §6.30 above |
 | **F-FN-1** | `fn(params): R { body }` in an expression is a lambda: an unnamed function, no arrow form, no implicit return, no name of its own to recurse with. No type parameters of its own (`fn<T>(` is E108); inside a generic function it has that function's. Diagnostics call it "the lambda at line LINE". | §6.31 above (#367, 2026-11-24) |
 | **F-FN-2** | A non-generic function's name is a value of type `fn(P...): R`; a generic one's type arguments come from `name::<T>` or the expected function type, else E137; overloaded, `@caller_location` and `@test` functions are not values. | §6.31 above |
-| **F-FN-3** | B-7: a C-facing function type (`extern fn` parameter or return, a C-layout struct field) is one C function pointer and accepts only a value with no environment (named function, generic instantiation, capture-free lambda); a capturing value there is a compile-time error, never a conversion. | §6.31 above |
+| **F-FN-3** | B-7: a C-facing function type (`extern fn` parameter or return, a C-layout struct field) is one C function pointer and accepts only a value with no environment (named function, generic instantiation, capture-free lambda); a capturing lambda written there is E200, a value from a variable or parameter with an environment panics when the call runs, and nothing is ever converted (amended by §6.32). | §6.31 and §6.32 above |
+| **F-FN-4** | A Turf function value is `{code, env}`: env is null for a named function, an instantiation and a capture-free lambda, whose code is then a plain C function; a capturing lambda's env is a new GC block with a type descriptor per evaluation, passed to its code as a hidden last argument. | §6.32 above (#368, 2026-11-29) |
+| **F-FN-5** | A lambda captures the enclosing locals and parameters (`self` included, through nested lambdas) its body names, by the value assignment copies, when its expression is evaluated; assigning to a capture or into a captured value is E198; a capture of a Stack-provenance reference or of a `T[]` is E199. | §6.32 above |
+| **F-FN-6** | `==`/`!=` and `hash_of` on function values use both words; a closure's type is its function type in every message and `typeof`. | §6.32 above |
 
 ---
 

@@ -11,6 +11,7 @@
  */
 
 #include "frontend/Parser.h" // IsLibStdWarningLocation
+#include "sema/Monomorphize.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
 #include "sema/SpanLabels.h"
@@ -284,6 +285,7 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   //     doc comment in AST.h). Its type is the FuncType matching that
   //     function's own signature.
   if (Node.ResolvedFunctionRef) {
+    typeCaptureReads(Node);
     if (!Node.ResolvedFunctionRef->TypeParams.empty()) {
       typeGenericFunctionValue(Node);
       return;
@@ -313,6 +315,79 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   // 4. Unknown variable — Resolver should have caught this already.
   //    Be permissive: insert nullptr so we don't emit a cascade error.
   setType(&Node, nullptr);
+}
+
+
+void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
+  if (Node.CaptureReads.empty())
+    return;
+  for (auto &Read : Node.CaptureReads) {
+    Read->accept(*this);
+#ifndef TYPECHECKER_NO_ERRORS
+    const TurfTypePtr T = getType(Read.get());
+    if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->getSize() < 0)
+      StackReferenceCaptureError(SpanLabels::spanOf(&Node, Node.getLoc()), Read->getName(),
+                                 /*IsView=*/true)
+          .withRelated(toSourceLocation(Read->ResolvedSymbol->DeclLoc), "declared here")
+          .raise();
+#endif
+  }
+  auto *Lambda = const_cast<FuncDefExprAST *>(Node.ResolvedFunctionRef->Decl);
+  if (!Lambda || Lambda->Captures.size() != Node.CaptureReads.size())
+    return;
+  // A generic lambda's captures are typed where its template is written (in
+  // the generic function's own template, so `T` where `T` is captured); an
+  // instantiation's clone gets them substituted, so a reference checked in
+  // an instantiation of the function must not retype the template.
+  const bool InTemplate = !FuncStack_.empty() && !FuncStack_.back()->getTypeParams().empty();
+  if (!Lambda->getTypeParams().empty() && !InTemplate) {
+    // An instantiation of the function: these are the clone's types.
+    std::vector<TurfTypePtr> Types;
+    for (const auto &Read : Node.CaptureReads)
+      Types.push_back(getType(Read.get()));
+    Monomorphize::recordLambdaCaptureTypes(Lambda, Node.TypeArgs, std::move(Types));
+    return;
+  }
+  for (size_t I = 0; I < Node.CaptureReads.size(); ++I)
+    if (TurfTypePtr T = getType(Node.CaptureReads[I].get()))
+      Lambda->Captures[I].Type = T;
+}
+
+bool TypeChecker::isHandleType(const TurfType *T) {
+  if (!T)
+    return false;
+  if (T->isReference() || T->isNullableReference() || T->isPointer() ||
+      T->isNamed("ptr") || dynamic_cast<const OpaquePointerType *>(T))
+    return true;
+  // FREEZE F-COLL-1: a collection value names one shared collection.
+  static const char *const Collections[] = {"List", "Map", "Set", "Stack", "Queue"};
+  std::string Base;
+  if (const auto *G = dynamic_cast<const GenericType *>(T))
+    Base = G->getBaseName();
+  else
+    Base = T->getName();
+  Base = Base.substr(0, Base.find('<'));
+  if (const size_t P = Base.rfind("::"); P != std::string::npos)
+    Base = Base.substr(P + 2);
+  for (const char *C : Collections)
+    if (Base == C)
+      return true;
+  return false;
+}
+
+void TypeChecker::rejectCaptureWrite(const VariableExprAST *Root, const ExprAST *Target,
+                                     SourceLocation Loc) {
+  if (!Root || !Root->ResolvedSymbol || !Root->ResolvedSymbol->IsCapture)
+    return;
+  if (Target != Root && isHandleType(Root->ResolvedSymbol->Type.get()))
+    return;
+#ifndef TYPECHECKER_NO_ERRORS
+  CapturedVariableAssignmentError(SpanLabels::spanOf(Root, Loc), Root->getName())
+      .withRelated(toSourceLocation(Root->ResolvedSymbol->DeclLoc), "declared here")
+      .raise();
+#else
+  throw std::runtime_error("CapturedVariableAssignmentError: " + Root->getName());
+#endif
 }
 
 
@@ -983,6 +1058,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
   setType(&Node, RhsTy);
 
   if (LHSVar) {
+    rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
@@ -1224,6 +1300,7 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   const VariableExprAST *LHSVar = findRootVariable(Node.getLHS());
 
   if (LHSVar) {
+    rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
@@ -1394,6 +1471,7 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
   const VariableExprAST *LHSVar = findRootVariable(Node.getOperand());
 
   if (LHSVar) {
+    rejectCaptureWrite(LHSVar, Node.getOperand(), Node.getLoc());
     if (LHSVar->ResolvedSymbol && LHSVar->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())

@@ -215,6 +215,9 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E195", "this loop's body is empty"},
     {"E196", "this function's body is empty"},
     {"E197", "this `recover` block is empty"},
+    {"E198", "the lambda has its own copy of this"},
+    {"E199", "this lambda would keep a reference to local storage"},
+    {"E200", "this lambda captures values"},
 };
 
 // The label for `Code`, or nullptr for a code with no row.

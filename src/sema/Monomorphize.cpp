@@ -9,7 +9,8 @@
 #include "resolve/Resolver.h"
 #include "resolve/SymbolTable.h" // Symbols() -- RegisterType()'s target, distinct from Resolver's own SymTable_
 #include "sema/TypeChecker.h"
-#include "sema/TypeWalk.h" // SMP-002: shared substitute() walker
+#include "sema/TypeWalk.h"
+#include <map> // SMP-002: shared substitute() walker
 #include <cctype>
 #include "sema/TypeCheckerInternal.h" // recordGenericFieldInstantiations(): a clone's own generic fields
 
@@ -1002,6 +1003,13 @@ bool drainFreeFunctionRequests(
       Param.Type = substituteConcreteTypes(Param.Type, Subst);
     Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
     substituteTypesInBody(Clone->getBody(), Subst);
+    // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::Captures).
+    for (auto &C : Clone->Captures)
+      C.Type = substituteConcreteTypes(C.Type, Subst);
+    if (const auto *Seen = lambdaCaptureTypes(Template, Entry.Request.TypeArgs))
+      for (size_t I = 0; I < Clone->Captures.size() && I < Seen->size(); ++I)
+        if ((*Seen)[I])
+          Clone->Captures[I].Type = (*Seen)[I];
 
     auto ClonedSymbol = finishInstantiation(Template, Clone, std::move(ClonedUP),
                                             Entry, PrePassASTs, Collector, PreR);
@@ -1586,6 +1594,32 @@ bool drainStructRequests(
     DidWork = true;
   }
   return DidWork;
+}
+
+namespace {
+std::map<std::pair<const FuncDefExprAST *, std::string>, std::vector<TurfTypePtr>> &
+lambdaCaptureTable() {
+  static std::map<std::pair<const FuncDefExprAST *, std::string>, std::vector<TurfTypePtr>> T;
+  return T;
+}
+std::string typeArgsKey(const std::vector<TurfTypePtr> &TypeArgs) {
+  std::string K;
+  for (const auto &T : TypeArgs)
+    K += (T ? T->getMangledName() : std::string("?")) + "|";
+  return K;
+}
+} // namespace
+
+void recordLambdaCaptureTypes(const FuncDefExprAST *Template,
+                              const std::vector<TurfTypePtr> &TypeArgs,
+                              std::vector<TurfTypePtr> Types) {
+  lambdaCaptureTable()[{Template, typeArgsKey(TypeArgs)}] = std::move(Types);
+}
+
+const std::vector<TurfTypePtr> *lambdaCaptureTypes(const FuncDefExprAST *Template,
+                                                   const std::vector<TurfTypePtr> &TypeArgs) {
+  auto It = lambdaCaptureTable().find({Template, typeArgsKey(TypeArgs)});
+  return It == lambdaCaptureTable().end() ? nullptr : &It->second;
 }
 
 } // namespace Monomorphize

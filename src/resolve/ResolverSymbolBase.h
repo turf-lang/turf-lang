@@ -97,6 +97,10 @@ struct VariableSymbol {
   /// template's body: an immutable `int` whose value each instantiation
   /// fixes (VariableExprAST::SizeValue).
   bool                   IsSizeParam = false;
+  /// F-1 phase 2 (#368): a lambda's copy of a local it captures
+  /// (FuncDefExprAST::Capture::Inner). Immutable: the lambda reads the value
+  /// it was made with, and an assignment to it is E214, not E021.
+  bool                   IsCapture = false;
   /// True once TypeChecker::visitVarDecl has replaced this symbol's `guess`
   /// placeholder Type with its inferred concrete type (SEM-003, §11.8).
   /// Declared here rather than derived from Type itself because by the

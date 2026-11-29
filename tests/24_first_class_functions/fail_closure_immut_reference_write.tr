@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E060
+// EXPECT-FIX: replace 'immut' with 'mut'
+// A write through a captured reference reaches the shared object, so it is
+// checked as outside the lambda: `r` is `immut`.
+
+struct Point { x: int }
+
+fn main(): int {
+    immut r: &Point = heap(Point::default());
+    immut set = fn(): void { r.x = 3; };
+    set();
+    return r.x;
+}

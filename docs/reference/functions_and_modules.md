@@ -396,22 +396,62 @@ fn main(): int {
 }
 ```
 
-- **A lambda uses only its own parameters and locals.** A local or parameter
-  of the function around it, `self` included, is `E040`; pass the value in
-  as a parameter instead:
+- **A lambda captures what it uses.** A local or parameter of the function
+  around it, `self` included, that the lambda's body names is captured: the
+  lambda keeps its own copy, taken when the lambda's expression is evaluated.
+  The lambda can be returned, stored and called after that function has
+  returned:
 
-  <!-- doc-example: fails E040 -->
   ```turflang
+  fn make_adder(n: int): fn(int): int {
+      return fn(x: int): int { return x + n; };
+  }
+
   fn main(): int {
-      mut k: int = 3;
-      immut f = fn(x: int): int { return x * k; };
-      return f(2);
+      immut add5 = make_adder(5);
+      mut k = 3;
+      immut times = fn(x: int): int { return x * k; };
+      k = 100;
+      printline(add5(1));   // 6
+      printline(times(2));  // 6: `times` copied `k` when it was made
+      return 0;
   }
   ```
 
-  Functions, module constants and other lambdas' values passed in are fine.
-  A local that shadows a function where the lambda is written shadows it in
-  the lambda too, so the name is still that local and still `E040`.
+  A value is copied as an assignment copies it: a number, a struct or a
+  fixed array is the lambda's own, and a reference, a collection or a string
+  still names the same object. A lambda inside another lambda can capture the
+  outer lambda's locals and what it captured.
+- **A captured name cannot be assigned.** `count = count + 1` in the lambda
+  is `E198`, and so is a write into a captured struct or array: it would
+  change only the lambda's copy. Write through a captured reference or
+  collection instead, which is the same object outside the lambda:
+
+  ```turflang
+  import list::List;
+
+  struct Counter { n: int }
+
+  fn main(): int {
+      mut count: &Counter = heap(Counter::default());
+      mut seen: List<int> = List::default();
+      immut bump = fn(x: int): void {
+          count.n = count.n + 1;
+          seen.push(x);
+      };
+      bump(4);
+      bump(5);
+      printline(count.n);       // 2
+      printline(seen.length()); // 2
+      return 0;
+  }
+  ```
+
+  A write through an `immut` local's reference is refused as it is outside
+  the lambda (`E060`).
+- **No reference to local storage.** Capturing `&local` (or a value holding
+  one) is `E199`, as is capturing a `T[]` parameter: either could outlive the
+  storage it points into. Use `heap(...)` and capture that reference.
 - **No type parameters of its own.** `fn<T>(...)` is `E108`; write a named
   generic function and use its name. A lambda written inside a generic
   function can use that function's type parameters, and each instantiation of
@@ -420,9 +460,17 @@ fn main(): int {
   recursion. A diagnostic about a lambda calls it "the lambda at line LINE",
   the line its `fn` is on ("I found a path through the lambda at line 7 that
   ends without returning a result").
-- **One pointer.** A lambda's value is a plain function pointer, the same as a
-  named function's, so it can be passed to an `extern fn` that takes a
-  function type (see [Callbacks](ffi_and_unsafe.md#8-callbacks)).
+- **Equality.** Two function values are equal when they run the same code
+  with the same captured values: a named function equals itself, and each
+  evaluation of a lambda that captures makes a new set, so two such closures
+  are equal only when one is a copy of the other. A function value can be a
+  `Set` element or a `Map` key. Its type is its function type, `fn(int): int`,
+  whether it captures or not.
+- **C gets one pointer.** A named function or a lambda that captures nothing
+  can be passed to an `extern fn` that takes a function type (see
+  [Callbacks](ffi_and_unsafe.md#8-callbacks)). A lambda that captures, written
+  in that call, is `E200`; one passed through a variable or parameter stops
+  the program with a panic when the call runs.
 
 ---
 
@@ -1343,7 +1391,9 @@ arguments is an error.
 | Wrong number of arguments | `E044` | `f` takes N arguments, and this call passes M |
 | No overload accepts the argument types | `E056` | No overload of `f` takes the argument types (...) |
 | Unknown function | `E041` | I cannot find a function named `f` |
-| A lambda uses a local of the function around it | `E040` | I cannot use `k` in this lambda, because `k` is a local of the function around it |
+| Assigning to a variable a lambda captured | `E198` | I cannot change `k` in this lambda, because the lambda has its own copy of it, made when the lambda was created |
+| A lambda captures `&local` or a `T[]` | `E199` | I cannot let this lambda capture `r`, because it refers to this function's own local storage, and the lambda can outlive this function |
+| A capturing lambda passed to an `extern fn` | `E200` | I cannot pass this lambda to the C function `qsort`, because it captures `sign`, and C calls a function pointer with no place for captured values |
 | `fn<T>(...)`, a generic lambda | `E108` | I cannot give a lambda type parameters, so `fn<T>(...)` needs a name |
 | Overloaded name used as a value | `E125` | I cannot use `f` as a function value, because it is overloaded and has no single signature |
 | `m::f` or `T::method` used as a value | `E137` | I cannot use `io::printline` as a value, because a qualified function name can only be called |

@@ -1,0 +1,32 @@
+TURF E198 -- ASSIGNMENT TO A VARIABLE A LAMBDA CAPTURED:
+
+CAUSE:
+  Inside a lambda, an assignment (`=`, `+=`, `++`) to a local of the
+  enclosing function, or to a field or element of one that is a struct or
+  array value. The lambda has its own copy, made when it was created, so the
+  change would be lost.
+
+INCORRECT:
+    fn main(): int {
+        mut count = 0;
+        immut bump = fn(): void { count = count + 1; };
+        bump();
+        return count;
+    }
+
+CORRECT (share the value through a heap reference):
+    struct Counter { n: int }
+
+    fn main(): int {
+        mut count: &Counter = heap(Counter::default());
+        immut bump = fn(): void { count.n = count.n + 1; };
+        bump();
+        return count.n;
+    }
+
+FIX:
+  Capture a `&T` from `heap(...)` (or a collection such as `List`) and write
+  through it, or return the new value from the lambda. A write through a
+  captured reference or collection is allowed when the local is `mut`.
+
+RELATED: E060 (assignment to an `immut` variable), E199.

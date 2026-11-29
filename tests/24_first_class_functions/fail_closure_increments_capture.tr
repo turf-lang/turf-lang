@@ -1,0 +1,8 @@
+// EXPECT-DIAG: E198
+// `++` on a captured local is an assignment to the lambda's copy.
+
+fn main(): int {
+    mut n = 1;
+    immut next = fn(): int { n++; return n; };
+    return next();
+}

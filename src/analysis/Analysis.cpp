@@ -107,6 +107,7 @@ public:
   void visitVariable(VariableExprAST &Node) override {
     if (Node.ResolvedSymbol)
       onRead(Node.getLoc(), Node.ResolvedSymbol.get());
+    ASTChildWalker::visitVariable(Node); // a lambda's capture reads
   }
 
   void visitVarDecl(VarDeclExprAST &Node) override {
@@ -2553,6 +2554,21 @@ public:
       ProvMap Before = Map;
       recurse(Node.getBlock());
       Map = Before;
+    }
+  }
+  // Sink (F-1 phase 2, #368): a lambda's environment is a GC-heap block the
+  // function value can carry past this frame, so a capture is a store into a
+  // longer-lived object -- E199, its own code, rather than E086.
+  void visitVariable(VariableExprAST &Node) override {
+    if (!DoReport)
+      return;
+    for (const auto &Read : Node.CaptureReads) {
+      if (!isStackish(classifyProvenance(Read.get(), Map)) && !holdsStack(Read.get()))
+        continue;
+      SourceLocation Loc = Node.hasSpan() ? Node.getSpan() : Node.getLoc();
+      StackReferenceCaptureError(Loc, Read->getName())
+          .withRelated(toSourceLocation(Read->getResolvedSymbol()->DeclLoc), "declared here")
+          .raise();
     }
   }
   void visitPostfixExpr(PostfixExprAST &Node) override { recurse(Node.getOperand()); }

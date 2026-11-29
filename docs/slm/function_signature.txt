@@ -79,8 +79,10 @@ LAMBDAS (a function as a value, written where it is used):
   immut inc: fn(int): int = fn(x: int): int { return x + 1; };
   Same shape as a definition without the name: typed parameters, `:` and
   the return type, a block with `return`. No `=>`, no `|x|`, no implicit
-  return. A lambda captures nothing: a local of the enclosing function
-  used inside it is an error; pass it as a parameter instead.
+  return. A lambda may use locals and parameters of the enclosing
+  function: it captures a copy of each when it is created, and can be
+  returned. Assigning to a captured name is E198; to share changes,
+  capture a `&T` from `heap(...)` or a `List` and write through it.
 
 COMMON MISTAKES:
 - Putting the return type between `fn` and the function name (old/other-

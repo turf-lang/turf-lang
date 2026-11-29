@@ -88,14 +88,13 @@ std::vector<std::string> ResolverScopeTable::getAllVisibleNames() const {
   return Names;
 }
 
-std::vector<std::string> ResolverScopeTable::getLocalVisibleNames() const {
-  std::vector<std::string> Names;
-  std::unordered_set<std::string> Seen;
+std::unordered_map<std::string, std::shared_ptr<VariableSymbol>>
+ResolverScopeTable::getLocalVisibleSymbols() const {
+  std::unordered_map<std::string, std::shared_ptr<VariableSymbol>> Out;
   for (size_t I = ScopeStack_.size(); I > 1; --I)
     for (const auto &Pair : ScopeStack_[I - 1]->Symbols)
-      if (Seen.insert(Pair.first).second)
-        Names.push_back(Pair.first);
-  return Names;
+      Out.emplace(Pair.first, Pair.second); // the innermost declaration wins
+  return Out;
 }
 
 void ResolverScopeTable::dumpScopes(std::ostream &OS) const {

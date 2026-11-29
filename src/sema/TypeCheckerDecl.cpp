@@ -725,6 +725,20 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
                                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
                                    &Node, MonoCollector_);
 
+  // F-1 phase 2 (#368): a lambda's own copy of each local it captures has
+  // the type of the value read where the lambda is written (checked first:
+  // the lambda comes after the declaration it is written in). A captured
+  // value is the lambda's own; only what a captured handle refers to is
+  // shared, so only that may be written, and as the local was declared.
+  for (auto &C : Node.Captures) {
+    if (!C.Inner)
+      continue;
+    if (!C.Type && C.Outer)
+      C.Type = C.Outer->Type;
+    C.Inner->Type = C.Type;
+    C.Inner->IsImmutable = C.OuterImmutable || !isHandleType(C.Type.get());
+  }
+
   // Push the declared return type so visitReturn() can validate it
   ReturnTypeStack_.push_back(Node.getReturnTypePtr());
   FuncStack_.push_back(&Node);

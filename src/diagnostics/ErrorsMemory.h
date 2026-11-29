@@ -245,6 +245,75 @@ public:
   }
 };
 
+// ─── F-1 phase 2 (#368): closures ───────────────────────────────────────────
+
+// E198: an assignment, inside a lambda, to a local it captured. The lambda has
+// its own copy, made when it was evaluated, so the assignment could change only
+// that copy and never the variable it names.
+class CapturedVariableAssignmentError : public TurfError {
+public:
+  CapturedVariableAssignmentError(SourceLocation Loc, const std::string &VarName)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot change `" + Colors::CYAN + VarName +
+                      Colors::BRIGHT_RED +
+                      "` in this lambda, because the lambda has its own copy of it, "
+                      "made when the lambda was created." + Colors::RESET,
+                  "To share a value the lambda changes, put it in a struct on the "
+                  "heap with `heap(...)` and capture the `&` reference, or return "
+                  "the new value from the lambda.") {
+    Category_ = SLM::ErrorCategory::DECLARATION;
+  }
+};
+
+// E199: a lambda capturing a reference into the creating function's own stack
+// storage. The environment is on the GC heap and the function value may
+// outlive the frame, so the reference would dangle (the F-MEM-5 rule E086
+// applies to a field of a longer-lived object).
+class StackReferenceCaptureError : public TurfError {
+public:
+  /// @p IsView: the capture is a `T[]` slice, whose array may be on the
+  /// stack of any function the lambda outlives (a slice is never stored,
+  /// E140).
+  StackReferenceCaptureError(SourceLocation Loc, const std::string &VarName,
+                             bool IsView = false)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot let this lambda capture `" + Colors::CYAN +
+                      VarName + Colors::BRIGHT_RED +
+                      (IsView ? "`, because it is a view of an array that may be in a "
+                                "function's local storage, and the lambda can outlive "
+                                "that function."
+                              : "`, because it refers to this function's own local "
+                                "storage, and the lambda can outlive this function.") +
+                      Colors::RESET,
+                  IsView ? "Copy the elements the lambda needs into a `List` and capture "
+                           "that, or pass the array to the lambda as an argument."
+                         : "Copy the value onto the GC heap with `heap(value)` and capture "
+                           "that reference, or capture the value itself instead of a "
+                           "reference to it.") {
+    Category_ = SLM::ErrorCategory::MEMORY_ERROR;
+  }
+};
+
+// E200: a lambda that captures, passed where C expects a function pointer
+// (FREEZE F-FN-3): C calls one code pointer and has nowhere to pass the
+// environment.
+class CapturingLambdaToCError : public TurfError {
+public:
+  CapturingLambdaToCError(SourceLocation Loc, const std::string &CalleeName,
+                          const std::string &Captured)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot pass this lambda to the C function `" +
+                      Colors::CYAN + CalleeName + Colors::BRIGHT_RED +
+                      "`, because it captures `" + Captured +
+                      "`, and C calls a function pointer with no place for "
+                      "captured values." + Colors::RESET,
+                  "Pass a named function or a lambda that uses only its own "
+                  "parameters, and hand the C function what it needs through "
+                  "its own arguments.") {
+    Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
+  }
+};
+
 class BareErrorAsBindingError : public TurfError {
 public:
   BareErrorAsBindingError(SourceLocation Loc, const std::string &BoundName)

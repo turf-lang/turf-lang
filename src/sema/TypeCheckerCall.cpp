@@ -760,6 +760,26 @@ static TypeWalk::SubstMap writtenSubst(const ResolverFunctionSymbol &Fn,
 void TypeChecker::visitFuncCall(FuncCallExprAST &Node) {
   visitFuncCallImpl(Node);
   applyWrittenConstructedType(Node);
+  // E200 (F-1 phase 2, FREEZE F-FN-3): C calls a function pointer with no
+  // place for an environment, so a lambda written at a call to an `extern
+  // fn` must capture nothing. A value from a variable is checked when the
+  // call runs (FnValueToCPointer()).
+  const ResolverFunctionSymbol *Target = Node.getResolvedCallTarget();
+  if (!Target || !Target->IsExtern)
+    return;
+  const auto Params = Target->paramTypes();
+  for (size_t I = 0; I < Node.getArgs().size() && I < Params.size(); ++I) {
+    const auto *Lambda = dynamic_cast<const VariableExprAST *>(Node.getArgs()[I].get());
+    if (!Lambda || Lambda->CaptureReads.empty() || !Params[I] || !Params[I]->isFunc())
+      continue;
+#ifndef TYPECHECKER_NO_ERRORS
+    std::string Captured;
+    for (size_t C = 0; C < Lambda->CaptureReads.size(); ++C)
+      Captured += (C ? "`, `" : "") + Lambda->CaptureReads[C]->getName();
+    CapturingLambdaToCError(SpanLabels::spanOf(Lambda, Node.getLoc()), Target->BaseName, Captured)
+        .raise();
+#endif
+  }
 }
 
 void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
@@ -2251,6 +2271,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // A transition changes the receiver, like an assignment.
           if (const auto *BaseVar =
                   dynamic_cast<const VariableExprAST *>(Node.getBase())) {
+            rejectCaptureWrite(BaseVar, &Node, Node.getLoc());
             if (BaseVar->ResolvedSymbol && BaseVar->ResolvedSymbol->IsImmutable) {
               ImmutableAssignmentError(SpanLabels::spanOf(BaseVar, Node.getLoc()), BaseVar->getName())
                   .withRelated(toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc),
@@ -2472,6 +2493,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                 /*PlaceIsStoreTarget=*/false);
             if (auto *BaseVarForImmut =
                     dynamic_cast<const VariableExprAST *>(Node.getBase())) {
+              rejectCaptureWrite(BaseVarForImmut, &Node, Node.getLoc());
               if (BaseVarForImmut->ResolvedSymbol &&
                   BaseVarForImmut->ResolvedSymbol->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS

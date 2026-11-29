@@ -150,7 +150,10 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // "can never share a name" only holds within ONE scope -- a local lives in
     // an inner scope and so never collided with the global `fn`.) Reject it,
     // as every language where a local shadows a function does.
-    if (auto VarSym = SymTable_.lookupVariable(CalleeName)) {
+    auto VarSym = SymTable_.lookupVariable(CalleeName);
+    if (!VarSym)
+      VarSym = captureOuterLocal(CalleeName);
+    if (VarSym) {
       // An inferred local (`mut g = sq;`) is still `guess` here: the
       // TypeChecker infers it, and judges the call once it knows the type.
       if (VarSym->Type && (VarSym->Type->isFunc() || VarSym->Type->isGuess())) {
@@ -166,7 +169,6 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
           .raise();
       return;
     }
-    rejectOuterLocal(CalleeName, Node.getLoc());
 
     CurrentFileMatches = SymTable_.lookupCurrentFileFunctions(CalleeName);
 
@@ -838,13 +840,14 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       const_cast<ExprAST *>(Node.getBase()));
   if (BaseVar) {
     auto ExistingVar = SymTable_.lookupVariable(BaseVar->getName());
+    if (!ExistingVar)
+      ExistingVar = captureOuterLocal(BaseVar->getName());
     if (ExistingVar) {
       // Base is a declared variable — resolve it directly (equivalent to
       // what visitVariable() would do, without re-running its lookup).
       BaseVar->ResolvedSymbol = ExistingVar;
       return;
     }
-    rejectOuterLocal(BaseVar->getName(), BaseVar->getLoc());
     if (SymTable_.hasModule(BaseVar->getName())) {
       // Base is a module qualifier used with '.' -- not allowed. '.' is
       // instance-member-access only; a module-qualified call must use

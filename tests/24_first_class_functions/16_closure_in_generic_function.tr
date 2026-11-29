@@ -1,0 +1,37 @@
+// F-1 phase 2 (#368): a lambda written in a generic function captures values
+// of the function's type parameters; each instantiation has its own lambda
+// and its own environment layout.
+
+import test;
+
+fn<T> constant(v: T): fn(): T {
+    return fn(): T { return v; };
+}
+
+fn<T> keep_first(a: T): fn(T): T {
+    return fn(b: T): T {
+        immut get = fn(): T { return a; };
+        return get();
+    };
+}
+
+struct Box<T> { v: T }
+
+// In a generic struct's method `self` is the instantiated struct.
+fn<T> Box.getter(): fn(): T {
+    return fn(): T { return self.v; };
+}
+
+fn main(): int {
+    test::assert(constant(5)() == 5, "T = int");
+    test::assert(constant("s")() == "s", "T = string");
+    test::assert(constant(2.5)() == 2.5, "T = double");
+    test::assert(keep_first(3)(4) == 3, "nested, T = int");
+    test::assert(keep_first("a")("b") == "a", "nested, T = string");
+    mut b: Box<int> = Box::default();
+    b.v = 9;
+    mut s: Box<string> = Box::default();
+    s.v = "x";
+    test::assert(b.getter()() == 9 && s.getter()() == "x", "self in a generic method");
+    return 0;
+}

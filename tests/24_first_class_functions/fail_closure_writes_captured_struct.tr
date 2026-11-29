@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E198
+// EXPECT-DIAG: I cannot change `p` in this lambda
+// A captured struct is copied, so a field write inside the lambda is a write
+// to its copy, not to `p`.
+
+struct Point { x: int }
+
+fn main(): int {
+    mut p = Point::default();
+    immut move = fn(): void { p.x = 3; };
+    move();
+    return p.x;
+}

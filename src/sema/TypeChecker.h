@@ -837,6 +837,19 @@ private:
                                     const std::string &What,
                                     bool PlaceIsStoreTarget);
 
+  /// F-1 phase 2 (#368): E198 for a write rooted at @p Root, a lambda's copy
+  /// of a local it captured: the capture itself (@p Target is @p Root), or
+  /// a place inside a captured value. A write through a captured handle (a
+  /// reference, a pointer, a collection) reaches what it refers to, which
+  /// the lambda shares, and is checked as it would be outside the lambda.
+  void rejectCaptureWrite(const VariableExprAST *Root, const ExprAST *Target,
+                          SourceLocation Loc);
+  /// The types rejectCaptureWrite() lets a lambda write through.
+  static bool isHandleType(const TurfType *T);
+  /// F-1 phase 2: the reads where a lambda is written (VariableExprAST::
+  /// CaptureReads) give its captures their types.
+  void typeCaptureReads(VariableExprAST &Node);
+
   /// The one place an `operator` overload candidate is matched
   /// against concrete operand types -- every operator form (binary, unary,
   /// compound assignment, `++`/`--`, `[]`, `[]=`) calls this instead of

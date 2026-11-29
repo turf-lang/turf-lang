@@ -139,6 +139,13 @@ public:
     if (!Module.empty()) ModuleStack_.push_back(Module);
     bool SavedSuppress = SuppressUnqualifiedVisibilityCheck_;
     SuppressUnqualifiedVisibilityCheck_ = true;
+    const bool SavedInClone = InMonomorphizedClone_;
+    InMonomorphizedClone_ = true;
+    struct Restore {
+      bool &Flag;
+      bool Saved;
+      ~Restore() { Flag = Saved; }
+    } RestoreInClone{InMonomorphizedClone_, SavedInClone};
     resolve(Node);
     SuppressUnqualifiedVisibilityCheck_ = SavedSuppress;
     if (!Module.empty()) ModuleStack_.pop_back();
@@ -723,17 +730,36 @@ private:
   /// where a value or a function belongs), so it never raises.
   std::string visibleTypeKind(const std::string &Name) const;
 
-  /// F-1 phase 1: the locals in scope where each lambda is written, keyed by
-  /// module and the lambda's name (LambdaName()), recorded when the Resolver
-  /// meets the reference the Parser left in its place. The lambda itself is a
-  /// top-level function that comes after the declaration it was written in,
-  /// so the entry is there when its body is resolved.
-  std::unordered_map<std::string, std::vector<std::string>> LambdaOuterLocals_;
-  /// Raises E040 when the function being resolved is a lambda and @p Name is
-  /// a local of the function around it, which a lambda cannot use: it has no
-  /// environment to hold one. The caller has already found that @p Name is
-  /// not a local of the lambda itself.
-  void rejectOuterLocal(const std::string &Name, const SourceLocation &Loc) const;
+  /// F-1: where a lambda is written. Recorded when the Resolver meets the
+  /// reference the Parser left in its place (noteLambdaSite()); the lambda is
+  /// a top-level function that comes after the declaration it was written
+  /// in, so the entry is there when its body is resolved. Keyed by module and
+  /// the lambda's name (LambdaName()).
+  struct LambdaSite {
+    /// The locals and parameters in scope at the reference.
+    std::unordered_map<std::string, std::shared_ptr<VariableSymbol>> Locals;
+    /// The reference, which gets one CaptureRead per capture.
+    VariableExprAST *Ref = nullptr;
+    /// The function the lambda is written in, itself a lambda when they nest.
+    const FuncDefExprAST *Enclosing = nullptr;
+  };
+  std::unordered_map<std::string, LambdaSite> LambdaSites_;
+  /// Set by resolveMonomorphizedClone(): a clone's capture lists are copied
+  /// from its template, complete, and are resolved, not discovered.
+  bool InMonomorphizedClone_ = false;
+  /// F-1 phase 2 (#368): records the site of the lambda @p Ref names, or in
+  /// a clone resolves the capture reads it already has.
+  void noteLambdaSite(VariableExprAST &Ref);
+  /// When the function being resolved is a lambda and @p Name is a local of
+  /// a function around it, captures it (captureIn()) and returns the
+  /// lambda's own copy; null otherwise. The caller has already found that
+  /// @p Name is not a local of the lambda itself.
+  std::shared_ptr<VariableSymbol> captureOuterLocal(const std::string &Name);
+  /// The symbol @p Lambda reads for @p Name: an existing capture's, or a new
+  /// capture's when @p Name is a local where @p Lambda is written -- or,
+  /// through a lambda the site is itself inside, further out, which makes
+  /// that lambda capture it too. Null when @p Name is none of these.
+  std::shared_ptr<VariableSymbol> captureIn(FuncDefExprAST &Lambda, const std::string &Name);
 
   /// Walks every shape @p Ty can take (pointer, reference, array, generic
   /// arguments, error union, function type) and resolves each still-
