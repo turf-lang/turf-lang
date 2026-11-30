@@ -597,11 +597,21 @@ which applies across packages too:
 
 ```
 ● I cannot use the function `hidden`, which is private to module `geometry`.
-  error [E088] private symbol access · main.tr:4:22
+  error [E088] private symbol access · src/main.tr:4:22
 
-  Note: declared in module `geometry` without `pub`  <module geometry/geometry>:44:4
-  Hint: Mark `hidden` as `pub` in geometry.tr with `pub fn hidden(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `geometry` offers: distance_squared, manhattan, pick, size_of_type.
+  4 │     return geometry::hidden(a, b);
+    │                      ━━━━━━ this is private to its module
+
+  Note: declared in module `geometry` without `pub` · /home/you/geometry/src/geometry.tr:44:4
+
+  44 │ fn hidden(a: Point, b: Point): int {
+     │    ──────
+
+  Hint: Mark `hidden` as `pub` in `geometry.tr` with `pub fn hidden(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `geometry` offers: `distance_squared`, `manhattan`, `pick`, `size_of_type`.
 ```
+
+The note names the file the declaration is in and shows its line, so you can
+see what you would have to change without opening the dependency.
 
 So a package has two levels: private to a module, and `pub`; and `pub` in an
 internal module means "visible inside this package". For the same reason the

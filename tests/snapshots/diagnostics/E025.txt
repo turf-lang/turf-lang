@@ -6,8 +6,8 @@ tests/03_typechecker/fail_math_abs_string.tr (1 error)
   7 │     io::printline(math::abs("hello"));
     │                         ━━━ no overload takes these arguments
 
-  Note: candidate: abs(val: double): double  lib/std/core/math.tr:77:8
-  Note: candidate: abs(val: int): int  lib/std/core/math.tr:81:8
+  Note: candidate: abs(val: double): double · lib/std/core/math.tr:77:8
+  Note: candidate: abs(val: int): int · lib/std/core/math.tr:81:8
   Hint: Pass each argument as the type its parameter declares, converting with `to` where they differ (`x to int`); the candidates are listed above.
 
   More: turf explain E025

@@ -8,8 +8,16 @@ tests/07_functions_modules/cycle_b_module.tr (1 error)
   4 │ import cycle_a_module;
     │        ━━━━━━━━━━━━━━ this import leads back to this file
 
-  Note: imports `cycle_a_module` here  tests/07_functions_modules/fail_circular_import_two.tr:15:8
-  Note: imports `cycle_b_module` here  tests/07_functions_modules/cycle_a_module.tr:6:8
+  Note: imports `cycle_a_module` here · tests/07_functions_modules/fail_circular_import_two.tr:15:8
+
+  15 │ import cycle_a_module;
+     │        ──────────────
+
+  Note: imports `cycle_b_module` here · tests/07_functions_modules/cycle_a_module.tr:6:8
+
+  6 │ import cycle_b_module;
+    │        ──────────────
+
   Hint: Remove one of these imports, or move the code both sides need into a third module that neither has to import the other to reach.
 
   More: turf explain E019

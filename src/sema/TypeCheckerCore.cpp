@@ -60,7 +60,7 @@ void productionErrorHandler(SourceLocation Loc, const char *Code,
   // category from it (ErrorsType.h), the same for every construction of it.
   TypeError Err(Loc, Code, Msg, CustomHint, CustomBanner);
   for (const auto &R : Related)
-    Err.withRelated(R.Loc, R.Description);
+    Err.withRelated(R);
   for (const auto &Fact : Hints.KnownTypes)
     Err.withKnownType(Fact);
   if (!Hints.ReceiverDecl.empty())

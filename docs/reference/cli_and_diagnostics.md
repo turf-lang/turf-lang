@@ -581,7 +581,16 @@ Top to bottom:
        │              │
        │              `s` is a `string` because of this
    ```
-5. Zero or more `Note:` lines, one per related location the snippet does not show, each with its `file:line:col` (`Note: candidate: f(s: string): int  other.tr:2:4`): one in another file, on a later line, or beyond the first three.
+5. Zero or more **notes**, one per related location the snippet does not show: one in another file, on a later line, or beyond the first three. A note is a line of words with the place's `file:line:col`, then that place's own source line, underlined `───`:
+
+   ```text
+     Note: imports `cycle_a_module` here · tests/07_functions_modules/fail_circular_import_two.tr:15:8
+
+     15 │ import cycle_a_module;
+        │        ──────────────
+   ```
+
+   A note that lists a function's signature (`Note: candidate: f(s: string): int · other.tr:2:4`) already shows its code and has no source line. Past the first five, a note is its line of words only.
 6. An optional **hint**: one line saying how to fix it.
 7. An optional **`Fix:`**, the corrected line (see [Fixes](#fixes)).
 8. With `--smart`, the model's suggestion, below everything the compiler said (see [`--smart`](#smart)).

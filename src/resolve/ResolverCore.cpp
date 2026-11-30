@@ -42,7 +42,9 @@
 SourceLocation candidateLocation(const ResolverFunctionSymbol &Cand) {
   SourceLocation L = toSourceLocation(Cand.DeclLoc);
   if (!Cand.SourceModule.empty()) {
-    L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
+    L.Filename = LoadedModuleFile(Cand.SourceModule);
+    if (L.Filename.empty())
+      L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
     if (L.Filename.empty())
       L.Filename = "<module " + Cand.SourceModule + ">";
   }

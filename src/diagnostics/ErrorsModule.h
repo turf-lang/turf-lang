@@ -25,13 +25,16 @@ inline std::string DisplayModuleName(const std::string &Identity) {
 // was always its file stem, and is wrong for a dependency's `geometry/util`.
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile); // Parser.h
+std::string LoadedModuleFile(const std::string &Identity);       // Parser.h
 
 // A declaration's location in module `Module`, with the module's file when
 // the symbol table kept only a line and column: a note without it would be
 // read as a place in the file being compiled, and drawn there (DX-5).
 inline SourceLocation InModuleFile(SourceLocation DeclLoc, const std::string &Module) {
   if (DeclLoc.Filename.empty() && !Module.empty()) {
-    DeclLoc.Filename = ResolveModuleFile(Module, SourceFilename);
+    DeclLoc.Filename = LoadedModuleFile(Module);
+    if (DeclLoc.Filename.empty())
+      DeclLoc.Filename = ResolveModuleFile(Module, SourceFilename);
     if (DeclLoc.Filename.empty())
       DeclLoc.Filename = "<module " + Module + ">";
   }

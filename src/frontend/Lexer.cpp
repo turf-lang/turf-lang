@@ -564,6 +564,29 @@ static std::string renderSnippet(const DiagnosticEngine::Diag &D,
   return Out;
 }
 
+// DX-6: the source line of a note's location, its span underlined like a
+// secondary span, with no label (the note's own words are above it). Empty
+// when the file was never read (a location the compiler made up) or the
+// position is not in it.
+static std::string renderNoteLine(const std::string &File, const SourceLocation &L) {
+  auto It = AllSourceLines.find(File);
+  if (It == AllSourceLines.end() || L.Line < 1 ||
+      L.Line > static_cast<int>(It->second.size()))
+    return "";
+  const std::string &Text = It->second[L.Line - 1];
+  if (L.Col < 1 || L.Col > static_cast<int>(Text.size()))
+    return "";
+  const Colors::Palette &P = Colors::palette();
+  const std::string Num = std::to_string(L.Line);
+  const std::string Blank(Num.size(), ' ');
+  std::string Marks;
+  for (int I = spanWidth(L, Text); I > 0; --I)
+    Marks += "─";
+  return "\n" + P.Gutter + "  " + Num + " │ " + Colors::RESET + Text + "\n" + P.Gutter + "  " +
+         Blank + " │ " + Colors::RESET + std::string(L.Col - 1, ' ') + P.Note + Marks +
+         Colors::RESET + "\n";
+}
+
 // The text of a message or hint, in the palette's roles. A message is built
 // with plain codes (Colors.h): BRIGHT_RED or BRIGHT_YELLOW for its words, CYAN
 // for a name it quotes. Every code becomes `Base`, except a name's, which
@@ -685,18 +708,36 @@ static void printDiag(const DiagnosticEngine::Diag &D) {
   // the model's suggestion, and where to read more. One blank line before.
   std::string Tail;
   // The related locations the snippet does not draw -- another file, a later
-  // line, beyond the first few -- are notes, each with its file:line:col.
+  // line, beyond the first few -- are notes, each with its file:line:col and
+  // (DX-6) its own source line, so the reader sees the other place without
+  // opening it. An instantiation chain is five notes, each a place worth
+  // seeing; past that, a note is its line of words only.
+  constexpr size_t MaxNoteSnippets = 5;
+  size_t NotesWithCode = 0;
+  bool LastHadCode = false;
   for (size_t I = 0; I < D.RelatedLocations.size(); ++I) {
     if (Drawn[I])
       continue;
     const auto &Rel = D.RelatedLocations[I];
-    const std::string RelFile =
-        displayPath(Rel.Loc.Filename.empty() ? D.Filename : Rel.Loc.Filename);
+    const std::string &RelPath = Rel.Loc.Filename.empty() ? D.Filename : Rel.Loc.Filename;
     Tail += "  " + P.Note + "Note: " + Colors::RESET +
-            restyle(Rel.Description, P.Note) + P.Gutter + "  " + RelFile + ":" +
+            restyle(Rel.Description, P.Note) + P.Gutter + " · " + displayPath(RelPath) + ":" +
             std::to_string(Rel.Loc.Line) + ":" + std::to_string(Rel.Loc.Col) +
             Colors::RESET + "\n";
+    LastHadCode = false;
+    if (Rel.ShowSource && NotesWithCode < MaxNoteSnippets) {
+      const std::string Code = renderNoteLine(RelPath, Rel.Loc);
+      if (!Code.empty()) {
+        Tail += Code + "\n";
+        ++NotesWithCode;
+        LastHadCode = true;
+      }
+    }
   }
+  // After code, what follows starts after a blank line, as it does below the
+  // primary snippet.
+  if (NotesWithCode > 0 && !LastHadCode)
+    Tail += "\n";
   if (!Hint.empty())
     Tail += "  " + Colors::BOLD + P.Hint + "Hint: " + Colors::RESET + restyle(Hint, P.Hint) +
             "\n";

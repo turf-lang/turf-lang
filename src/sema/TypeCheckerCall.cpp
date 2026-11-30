@@ -1310,7 +1310,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         const size_t Want = writableTypeParams(*ArityMatches.front()).size();
         std::vector<RelatedLocation> Related;
         for (const auto &Cand : ArityMatches)
-          Related.push_back({candidateLocation(*Cand), "declared: " + Cand->signature()});
+          Related.push_back({candidateLocation(*Cand), "declared: " + Cand->signature(), false});
         reportError(Node.getLoc(), ErrCode::WrongTypeArgumentCount,
                     "`" + CalleeName + "` " +
                         (Want == 0 ? std::string("is not generic, so it takes no type arguments")
@@ -1337,7 +1337,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           if (!Overloads.empty()) Overloads += ", ";
           Overloads += Cand->signature();
           Related.push_back({candidateLocation(*Cand),
-                             "overload: " + Cand->signature()});
+                             "overload: " + Cand->signature(), false});
         }
       }
       std::vector<std::vector<std::string>> Params;
@@ -1414,7 +1414,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         if (!Cand)
           continue;
         Related.push_back({candidateLocation(*Cand),
-                           "candidate: " + Cand->signature()});
+                           "candidate: " + Cand->signature(), false});
         if (Cand->SourceModule.empty() ||
             (!CandidateModule.empty() && Cand->SourceModule != CandidateModule))
           OneModule = false;
@@ -2163,7 +2163,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         if (!Overloads.empty()) Overloads += ", ";
         Overloads += ModuleName + "::" + Cand->signature();
         Related.push_back({candidateLocation(*Cand),
-                           "overload: " + ModuleName + "::" + Cand->signature()});
+                           "overload: " + ModuleName + "::" + Cand->signature(), false});
       }
       std::vector<std::vector<std::string>> Params;
       for (const auto *Cand : Candidates)
@@ -2210,7 +2210,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       }
       for (const auto *Cand : ArityMatches)
         Related.push_back({candidateLocation(*Cand),
-                           "candidate: " + ModuleName + "::" + Cand->signature()});
+                           "candidate: " + ModuleName + "::" + Cand->signature(), false});
       reportError(Node.getLoc(), ErrCode::ModuleArityOrType,
                   "No overload of `" + ModuleName + "::" + MethodName +
                       "` takes the argument types (" + ArgTypeStr + ").",
@@ -2588,7 +2588,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           }
           for (const auto *Cand : ArityMatches)
             Related.push_back({candidateLocation(*Cand),
-                               "candidate: " + Cand->signature()});
+                               "candidate: " + Cand->signature(), false});
           reportError(Node.getLoc(), ErrCode::ArgumentType,
                       "No overload of `" + StructName + "." + MethodName +
                           "` takes the argument types (" + ArgTypeStr + ").",
@@ -2977,12 +2977,12 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           for (const auto *Cand : Candidates) {
             KnownSigs.push_back(Cand->signature());
             Related.push_back({candidateLocation(*Cand),
-                               "candidate: " + Cand->signature()});
+                               "candidate: " + Cand->signature(), false});
           }
           auto Err = WrongArityError(Node.getLoc(), StructName + "." + MethodName,
                                      ArgCount, KnownSigs);
           for (const auto &R : Related)
-            Err.withRelated(R.Loc, R.Description);
+            Err.withRelated(R);
           std::vector<std::vector<std::string>> Params;
           for (const auto *Cand : Candidates)
             addOverloadParams(*Cand, Params);
@@ -3065,7 +3065,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         std::vector<RelatedLocation> Related;
         for (const auto *Cand : NamedCandidates)
           Related.push_back({candidateLocation(*Cand),
-                             "candidate: " + Cand->signature()});
+                             "candidate: " + Cand->signature(), false});
         reportError(Node.getLoc(), ErrCode::ArgumentType,
                     "No visible `" + MethodName + "` takes " +
                         SpanLabels::aType(ReceiverTy) + " as its receiver: a call "

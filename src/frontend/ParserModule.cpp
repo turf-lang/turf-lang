@@ -1213,6 +1213,16 @@ DescribeModuleCandidate(const ModuleCandidate &C, const std::string &ImportingFi
 // a real import resolves to. Existence is checked on disk, not by attempting a
 // parse -- a module that exists but has a syntax error still resolves to a
 // real path here (this function answers "where", not "is it valid").
+static std::map<std::string, std::string> &LoadedModuleFiles() {
+  static std::map<std::string, std::string> Files;
+  return Files;
+}
+
+std::string LoadedModuleFile(const std::string &Identity) {
+  auto It = LoadedModuleFiles().find(Identity);
+  return It == LoadedModuleFiles().end() ? "" : It->second;
+}
+
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile) {
   auto Candidates = CollectModuleCandidates(
@@ -1427,6 +1437,7 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
     return nullptr;
   }
 
+  LoadedModuleFiles()[Identity] = ResolvedPath;
   return std::make_unique<ModuleImportExprAST>(Loc, Identity, NameLoc, ResolvedPath,
                                                 std::move(Block), Mode,
                                                 std::move(RequestedSymbols));

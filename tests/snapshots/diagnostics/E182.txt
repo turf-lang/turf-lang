@@ -6,7 +6,11 @@ tests/14_cfg_analysis/mutual_recursion_warns.tr (2 warnings)
   13 │ fn ping(n: int): int {
      │    ━━━━ this recursion has no way to stop
 
-  Note: `pong` is part of the cycle  tests/14_cfg_analysis/mutual_recursion_warns.tr:17:4
+  Note: `pong` is part of the cycle · tests/14_cfg_analysis/mutual_recursion_warns.tr:17:4
+
+  17 │ fn pong(n: int): int {
+     │    ────
+
   Hint: Give one of them a path that returns without calling back into the cycle: a base case, such as `if n == 0 { return 0; }`.
 
   More: turf explain E182
@@ -17,8 +21,16 @@ tests/14_cfg_analysis/mutual_recursion_warns.tr (2 warnings)
   21 │ fn a(n: int): int {
      │    ━ this recursion has no way to stop
 
-  Note: `b` is part of the cycle  tests/14_cfg_analysis/mutual_recursion_warns.tr:25:4
-  Note: `c` is part of the cycle  tests/14_cfg_analysis/mutual_recursion_warns.tr:29:4
+  Note: `b` is part of the cycle · tests/14_cfg_analysis/mutual_recursion_warns.tr:25:4
+
+  25 │ fn b(n: int): int {
+     │    ─
+
+  Note: `c` is part of the cycle · tests/14_cfg_analysis/mutual_recursion_warns.tr:29:4
+
+  29 │ fn c(n: int): int {
+     │    ─
+
   Hint: Give one of them a path that returns without calling back into the cycle: a base case, such as `if n == 0 { return 0; }`.
 
   More: turf explain E182

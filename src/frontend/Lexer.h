@@ -58,6 +58,11 @@ struct SourceLocation {
 struct RelatedLocation {
   SourceLocation Loc;
   std::string Description; // e.g. "declared here", "overload: fn foo(int)"
+  // DX-6: a note in the text form prints the source line it points at. A
+  // note whose words already are that code (an overload candidate's
+  // signature) leaves it out, or a list of candidates would print each one
+  // twice. The JSON form is the same either way.
+  bool ShowSource = true;
 };
 
 // A token lexed ahead of the parser's current one (LG-1, peekToken() below):

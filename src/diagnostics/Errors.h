@@ -151,6 +151,11 @@ public:
     RelatedLocations_.push_back({RelLoc, Desc});
     return *this;
   }
+  // A note built elsewhere, with everything it carries (ShowSource).
+  TurfError &withRelated(const RelatedLocation &R) {
+    RelatedLocations_.push_back(R);
+    return *this;
+  }
 
   // SLM-001 item 3: attach a known-type fact not visible in the pinned
   // source lines (see DiagnosticHints::KnownTypes). Chainable, same shape as
@@ -541,6 +546,10 @@ public:
 
   TurfWarning &withRelated(SourceLocation RelLoc, const std::string &Desc) {
     RelatedLocations_.push_back({RelLoc, Desc});
+    return *this;
+  }
+  TurfWarning &withRelated(const RelatedLocation &R) {
+    RelatedLocations_.push_back(R);
     return *this;
   }
 

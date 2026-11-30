@@ -7,7 +7,11 @@ tests/06_structs/fail_self_containing_struct.tr (1 error)
   19 │ struct A {
      │        ━ this struct contains itself
 
-  Note: field `A::me` has type `A`  tests/06_structs/fail_self_containing_struct.tr:20:5
+  Note: field `A::me` has type `A` · tests/06_structs/fail_self_containing_struct.tr:20:5
+
+  20 │     me: A
+     │     ──
+
   Hint: Make one of these fields a reference or pointer (`&A`, `&?A`, `A*`) instead of holding the struct by value, which would give it no finite size.
 
   Read this one in full before you patch it: turf explain E069

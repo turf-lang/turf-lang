@@ -329,6 +329,13 @@ bool ParseLeadingUnsafeModuleDecl(std::unique_ptr<ExprAST> &OutBlock);
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile = "");
 
+// The file a module was loaded from, by its identity (`geometry/geometry` for
+// a dependency's root module), as the last import of it resolved; "" for a
+// module not loaded. ResolveModuleFile() answers for an import *name* and
+// cannot find a dependency's module by its identity, which is what a note
+// about a declaration in that module carries.
+std::string LoadedModuleFile(const std::string &Identity);
+
 // LEC-001 stage 4: the module identity the file being parsed means by the
 // module qualifier @p Spelled (`util` in `util::f()`, `util::T`). Equal to
 // @p Spelled except for a dependency package's modules, whose identity is

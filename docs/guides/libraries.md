@@ -147,8 +147,12 @@ and a dependent calls `interval::checksum(r)`:
   9 │     io::printline(interval::checksum(r));
     │                             ━━━━━━━━ this is private to its module
 
-  Note: declared in module `interval` without `pub`  <module interval/interval>:87:4
-  Hint: Mark `checksum` as `pub` in interval.tr with `pub fn checksum(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `interval` offers: parse.
+  Note: declared in module `interval` without `pub` · /home/you/interval/src/interval.tr:87:4
+
+  87 │ fn checksum(r: Interval): int {
+     │    ────────
+
+  Hint: Mark `checksum` as `pub` in `interval.tr` with `pub fn checksum(...)`, if other modules are meant to use it. Otherwise, use one of the public functions that `interval` offers: `parse`.
 ```
 
 The fix is on your side: either make it `pub` and own it as part of your API, or

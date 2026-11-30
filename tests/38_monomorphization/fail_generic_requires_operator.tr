@@ -2,12 +2,13 @@
 // EXPECT-DIAG: In this instantiation: I cannot compare two `Big` structs with `==`: a struct has no built-in comparison.
 // EXPECT-DIAG: `Set<Big>.add` needs `Set<Big>.contains` here
 // EXPECT-DIAG: the error itself, inside `Set<Big>.bucket_find`
-// The diagnostic prints the source line of its PRIMARY location as the
-// snippet, so these two lines pin the anchor: it is this file's own call (the
-// outermost user-code request), and no longer the line inside set.tr -- the
-// innermost requester -- that it used to point at.
+// These two lines pin the anchor: the snippet under the message is this
+// file's own call (the outermost user-code request), and the code line never
+// places the error inside set.tr (the innermost requester). The notes below
+// it show the chain's lines in set.tr (DX-6), so a line of set.tr appearing
+// in the output says nothing about where the error is anchored.
 // EXPECT-DIAG: s.add(Big::new(1, 2, 3));
-// EXPECT-NO-DIAG: self.bucket_find(item)
+// EXPECT-NO-DIAG: compared · lib/std/
 // Regression test: D7 (docs/development/changes/TYPE-002.md, S15) -- the
 // plan's own testing scope (ARCHITECTURE_OVERHAUL.md §8's TYPE-002 entry)
 // named `fail_generic_requires_operator.tr`, deferred twice (S12a -> S13a/
