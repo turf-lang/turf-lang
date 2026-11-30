@@ -434,7 +434,7 @@ Value *FuncDefExprAST::codegen() {
     // operatorTarget() dispatch in BinaryExprAST::codegen() would
     // look up a symbol that was never actually registered under that name).
     MangledName = "turf_" + Prefix + sanitizeSymbolName(Name);
-    for (const auto &P : Params) {
+    for (const auto &P : getParams()) {
       MangledName += "_" + P.Type->getMangledName();
     }
   }
@@ -451,7 +451,7 @@ Value *FuncDefExprAST::codegen() {
       try {
         LintExpression(Body.get());
         const SourceLocation FnAt = NameLoc.Line > 0 ? NameLoc : Loc;
-        auto Cfg = CFGBuilder().buildCFG(getSourceName(), ReturnType, Body.get(), FnAt,
+        auto Cfg = CFGBuilder().buildCFG(getSourceName(), getReturnTypePtr(), Body.get(), FnAt,
                                          MangledName);
         runFunctionFlowPasses(*Cfg, Name, FnAt, {});
       } catch (const RecoverUnwind &) {
@@ -471,7 +471,7 @@ Value *FuncDefExprAST::codegen() {
   if (!TheFunc) {
     // Save param types
     std::vector<TurfTypePtr> PTypes;
-    for (const auto &P : Params)
+    for (const auto &P : getParams())
       PTypes.push_back(P.Type);
     FuncParamTypes[MangledName] = PTypes;
 
@@ -492,7 +492,7 @@ Value *FuncDefExprAST::codegen() {
       ArgNames = {"argc", "argv"};
       Linkage = Function::ExternalLinkage;
     } else {
-      for (const auto &P : Params) {
+      for (const auto &P : getParams()) {
         ParamTypes.push_back(getLLVMType(P.Type.get()));
         ArgNames.push_back(P.Name);
       }
@@ -521,7 +521,7 @@ Value *FuncDefExprAST::codegen() {
     }
 
     FunctionType *FT =
-        FunctionType::get(getLLVMType(ReturnType.get()), ParamTypes,
+        FunctionType::get(getLLVMType(getReturnType()), ParamTypes,
                           /*isVarArg=*/false);
     TheFunc = Function::Create(FT, Linkage, MangledName, TheModule.get());
     // Every Turf function keeps a frame pointer: the stack-overflow handler
@@ -547,8 +547,8 @@ Value *FuncDefExprAST::codegen() {
     if (DBuilder) {
       DIFile *File = getOrCreateDebugFile(Loc.Filename);
       std::vector<Metadata *> ParamDebugTypes;
-      ParamDebugTypes.push_back(getDebugType(ReturnType.get()));
-      for (const auto &P : Params)
+      ParamDebugTypes.push_back(getDebugType(getReturnType()));
+      for (const auto &P : getParams())
         ParamDebugTypes.push_back(getDebugType(P.Type.get()));
       // STD-002: keep this list's length matching the REAL LLVM signature
       // (ParamTypes above), which already got the hidden extra parameter --
@@ -604,7 +604,7 @@ Value *FuncDefExprAST::codegen() {
 
   // Store full param types for call-site checking
   FuncParamTypes[MangledName] = {};
-  for (const auto &P : Params)
+  for (const auto &P : getParams())
     FuncParamTypes[MangledName].push_back(P.Type);
 
   // Phase 2: also register this function in the SymbolTable's module registry.
@@ -614,9 +614,9 @@ Value *FuncDefExprAST::codegen() {
     FunctionSymbol FSym;
     FSym.BaseName    = Name; // user-visible name, e.g. "printline"
     FSym.MangledName = MangledName; // e.g. "turf_io_printline_int"
-    FSym.Arity       = static_cast<int>(Params.size());
-    FSym.ReturnType  = ReturnType;
-    for (const auto &P : Params)
+    FSym.Arity       = static_cast<int>(getParams().size());
+    FSym.ReturnType  = getReturnTypePtr();
+    for (const auto &P : getParams())
       FSym.ParamTypes.push_back(P.Type);
 
     // Determine which module this function belongs to.
@@ -656,7 +656,7 @@ Value *FuncDefExprAST::codegen() {
   // Switch to the new function
   Builder->SetInsertPoint(BB);
   NamedValues.clear();
-  CurrentFuncReturnType = ReturnType;
+  CurrentFuncReturnType = getReturnTypePtr();
   CurrentFunction = TheFunc;
   // TOOL-001: `getSubprogram()` reads back whichever of the two codegen()
   // calls actually built it (see the `if (!TheFunc)` block above) -- null
@@ -715,7 +715,7 @@ Value *FuncDefExprAST::codegen() {
       if (Arg.getName() == "caller_location" && hasCallerLocation()) {
         ParamTurfType = TurfString();
       } else {
-        for (const auto &P : Params)
+        for (const auto &P : getParams())
           if (P.Name == Arg.getName()) {
             ParamTurfType = P.Type;
             ParamDeclLoc = P.Loc;
@@ -784,7 +784,7 @@ Value *FuncDefExprAST::codegen() {
   // comment, ValueRange.cpp) -- the LATER runOnCFG() call remains the only
   // place ArrayBoundsError fires, completely unaffected by this.
   if (Body) {
-    auto ElisionCFG = CFGBuilder().buildCFG(Name, ReturnType, Body.get(), Loc, MangledName);
+    auto ElisionCFG = CFGBuilder().buildCFG(Name, getReturnTypePtr(), Body.get(), Loc, MangledName);
     ValueRangePass().markElidableChecks(*ElisionCFG, ParamIDs);
   }
 
@@ -801,7 +801,7 @@ Value *FuncDefExprAST::codegen() {
   // Codegen (runProgramFlowPasses(), F-S4a) already did.
   if (Body && !flowChecked(getNodeID())) {
     CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), ReturnType, Body.get(),
+    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), getReturnTypePtr(), Body.get(),
                                        NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
 
     // Store CFG for later use (push before analyses so it survives raises)
@@ -832,11 +832,11 @@ Value *FuncDefExprAST::codegen() {
       // nine modules and the allocator happened to reuse it. Found with ASan:
       // `turfc --check --module` on a file under a temp directory.
       Builder->ClearInsertionPoint();
-    } else if (ReturnType->isVoid()) {
+    } else if (getReturnTypePtr()->isVoid()) {
       Builder->CreateRetVoid();
     } else {
       // CFG already reported the error, but we still need to generate valid IR
-      Builder->CreateRet(Constant::getNullValue(getLLVMType(ReturnType.get())));
+      Builder->CreateRet(Constant::getNullValue(getLLVMType(getReturnType())));
     }
   }
 

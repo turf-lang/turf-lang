@@ -564,8 +564,8 @@ public:
 
   const SourceLocation &getLoc() const { return Loc; }
   TurfTypePtr getTypeArg() const { return TypeArg; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite `sizeof(T)` to
-  /// `sizeof(int)` (etc.) on a clone -- mirrors VarDeclExprAST::setTypePtr().
+  /// The Monomorphizer's, while it builds a clone: the clone's own type
+  /// argument (`sizeof(T)` becomes `sizeof(int)`).
   void setTypeArg(TurfTypePtr T) { TypeArg = std::move(T); }
   /// Where the type between the parentheses is written.
   SourceLocation TypeLoc;
@@ -993,8 +993,8 @@ public:
 
   const TurfType *getDestType() const { return DestType.get(); }
   TurfTypePtr getDestTypePtr() const { return DestType; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite `x to T` to `x to int`
-  /// (etc.) on a clone -- mirrors VarDeclExprAST::setTypePtr().
+  /// The Monomorphizer's, while it builds a clone: the clone's own
+  /// destination type (`x to T` becomes `x to int`).
   void setDestType(TurfTypePtr T) { DestType = std::move(T); }
   const ExprAST *getOperand() const { return Operand.get(); }
 

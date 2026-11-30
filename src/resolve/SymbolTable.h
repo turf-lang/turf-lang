@@ -287,6 +287,13 @@ public:
 // null rather than a stale table.
 SymbolTable *Symbols();
 
+class StructDeclExprAST;
+// A struct declaration's fields with their types resolved: a generic struct's
+// are its registered TurfStructType's, where each of its own type parameters
+// is an open TurfGenericParamType (Resolver::visitStructDecl()); the
+// declaration keeps them as written (F-S3). Any other struct's are its own.
+const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl);
+
 // Makes `Table` the current symbol table (Symbols()) for this scope's
 // lifetime and puts the previous one back after, the way ParserScope does for
 // the parser (Parser.h).

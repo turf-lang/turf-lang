@@ -252,7 +252,7 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
     return false;
   const TurfType *Slot = nullptr;
   if (SelfDecl)
-    for (const StructField &F : SelfDecl->getFields())
+    for (const StructField &F : resolvedFieldsOf(*SelfDecl))
       if (F.Name == First->getFieldName()) { Slot = F.Type.get(); break; }
   if (Chain.size() == 2)
     return true; // `self.<field> = …` -- always, even if the field type is unresolved
@@ -270,7 +270,7 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
       const StructDeclExprAST *Inner = FindStruct(Slot);
       const TurfType *FieldTy = nullptr;
       if (Inner)
-        for (const StructField &F : Inner->getFields())
+        for (const StructField &F : resolvedFieldsOf(*Inner))
           if (F.Name == FA->getFieldName()) { FieldTy = F.Type.get(); break; }
       Slot = FieldTy;
     } else if (dynamic_cast<const SliceExprAST *>(Next)) {

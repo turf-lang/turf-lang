@@ -193,15 +193,12 @@ namespace {
  * (ResolverStmt.cpp:visitVarDecl): that mechanism only ever produces
  * TurfGenericParamType("T") -- an OPEN parameter, not a concrete type --
  * because it exists to make the erasure-era, type-checked-once-generically
- * body work at all, not to specialize it. By the time the monomorphizer
- * runs, the TEMPLATE this clone came from has already been through that
- * exact substitution once (as part of the whole program's ordinary
- * resolveAll()/checkAll() pass, before sub-pass 2b.5 ever starts) -- so
- * clone() copies a body that ALREADY has TurfGenericParamType("T")
- * uniformly everywhere the Resolver's own pass put it. This walker's job
- * is the second, DIFFERENT substitution: TurfGenericParamType("T") -> a
- * REAL concrete type (e.g. IntType), which nothing else in the compiler
- * does today because nothing else needs to.
+ * body work at all, not to specialize it, and it records the open type in
+ * the SemanticModel under the template's own node (F-S3). clone() copies
+ * the types as written, NamedType("T"), and this walker writes the clone's
+ * own concrete ones (e.g. IntType): the clone is syntax the Monomorphizer
+ * builds (D-30), so its types are its own, not a decision recorded about
+ * a parsed node.
  *
  * Every other node kind is walked purely for recursion (reaching a nested
  * occurrence), never mutated. Coverage mirrors ASTDiff.h's
@@ -220,7 +217,7 @@ void substituteTypesInBody(const ExprAST *Node,
     return;
 
   if (auto *VD = const_cast<VarDeclExprAST *>(dynamic_cast<const VarDeclExprAST *>(Node))) {
-    VD->setTypePtr(substituteConcreteTypes(VD->getTypePtr(), Subst));
+    VD->setWrittenType(substituteConcreteTypes(VD->getTypePtr(), Subst));
     substituteTypesInBody(VD->getInitializer(), Subst);
     return;
   }
@@ -991,17 +988,15 @@ bool drainFreeFunctionRequests(
 
     // Clone, then substitute concrete types throughout: signature first
     // (Params/ReturnType -- direct field access, no walker needed), then
-    // the body (the walker above). The template's OWN Params/ReturnType/
-    // body already carry TurfGenericParamType uniformly (the whole
-    // program's ordinary resolveAll()/checkAll() already ran over it
-    // before sub-pass 2b.5 starts) -- clone() copies that state verbatim,
-    // so there is no NamedType("T") left anywhere in the clone to worry
-    // about; only TurfGenericParamType("T").
+    // the body (the walker above). clone() copies the template's types as
+    // written, with NamedType("T") for a type parameter (the Resolver's
+    // TurfGenericParamType("T") is recorded in the SemanticModel, under the
+    // template's nodes); substituteConcreteTypes() replaces either form.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-    for (auto &Param : Clone->getParamsMut())
+    for (auto &Param : Clone->mutWrittenParams())
       Param.Type = substituteConcreteTypes(Param.Type, Subst);
-    Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
+    Clone->setWrittenReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
     substituteTypesInBody(Clone->getBody(), Subst);
     // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::captures()).
     // The clone is a new node: it gets the template's, without the
@@ -1098,7 +1093,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
 
   auto ClonedUP = CloneExprAST(Template);
   auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-  auto &Params = Clone->getParamsMut();
+  auto &Params = Clone->mutWrittenParams();
 
   // Substitute every param EXCEPT self (index 0) -- self's OWN type is
   // handled separately, below, and differently (never through Subst: a
@@ -1106,7 +1101,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
   // Subst to find in the first place).
   for (size_t i = 1; i < Params.size(); ++i)
     Params[i].Type = substituteConcreteTypes(Params[i].Type, Subst);
-  Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
+  Clone->setWrittenReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
   substituteTypesInBody(Clone->getBody(), Subst);
 
   if (StructOwnParamCount > 0 && !Params.empty() && Params[0].Name == "self") {
@@ -1473,17 +1468,14 @@ bool drainStructRequests(
     for (size_t i = 0; i < TypeParams.size() && i < Entry.Request.TypeArgs.size(); ++i)
       Subst[TypeParams[i]] = Entry.Request.TypeArgs[i];
 
-    // Clone, then substitute every field's type concretely. The template's
-    // OWN Fields already carry TurfGenericParamType uniformly (the whole
-    // program's ordinary resolveAll() already ran Resolver::visitStructDecl()
-    // over it before sub-pass 2b.5 starts, the same way a FuncDefExprAST
-    // template's Params/body already do -- see drainFreeFunctionRequests()'s
-    // own comment), so substituteConcreteTypes() (its first branch already
-    // handles TurfGenericParamType directly) is all that's needed -- no
-    // separate body walker: a struct has no body, only a flat field list.
+    // Clone, then substitute every field's type concretely. clone() copies
+    // the template's fields as written, NamedType("T") for a type parameter
+    // (the resolved ones are the template's registered TurfStructType's,
+    // F-S3), and substituteConcreteTypes() replaces it -- no separate body
+    // walker: a struct has no body, only a flat field list.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<StructDeclExprAST *>(ClonedUP.get());
-    for (auto &Field : Clone->getFieldsMut())
+    for (auto &Field : Clone->mutWrittenFields())
       Field.Type = substituteConcreteTypes(Field.Type, Subst);
     // `void` as a type argument is fine while the struct only points at it
     // (`PoolHeader<void*>`, a `p: T*` field), but a field whose type BECOMES

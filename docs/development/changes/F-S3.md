@@ -130,9 +130,20 @@ compiler shippable.
    `definitionOf()` and `typeOf()` read that model too, never the current
    compilation's (another analysis may be running on another thread);
    turf-lsp reads them instead of AST fields.
-5. **Written types**: the Resolver and Monomorphizer record resolved types
-   instead of replacing the node's; a generic struct's field types are read from
-   its `TurfStructType` only.
+5. **Written types** (landed). A declaration keeps its type as written. The
+   Resolver records a generic function's parameters and return type with its
+   type parameters as open `TurfGenericParamType`s
+   (`setResolvedSignature()`), and a variable's type in a generic body the
+   same way; the TypeChecker records a `guess` variable's inferred type and a
+   struct name's registered struct (`setResolvedType()`). `getParams()`,
+   `getReturnTypePtr()` and `getTypePtr()` answer from the model, and fall
+   back to the written type where nothing was recorded. A generic struct's
+   resolved field types are the `TurfStructType` the Resolver registers, the
+   one copy, read with `resolvedFieldsOf()`; the declaration's fields stay as
+   written. A monomorphized clone copies the written types, and the
+   Monomorphizer writes the clone's own concrete ones (`setWrittenType()`,
+   `mutWrittenParams()`, `mutWrittenFields()`, ...): the clone is syntax it
+   builds (D-30), not a parsed node a decision is recorded about.
 6. **The fields go.** The AST getters are deleted, `NeedsNonNull` moves to
    `AnalysisFacts`, and `docs/architecture/compiler_pipeline.md` (§0, §3–§5, §7)
    and `AGENTS.md` describe the model.

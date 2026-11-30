@@ -402,9 +402,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   const auto TypeParams = Node.getTypeOnlyParams();
   CurrentSizeParams_ = Node.SizeParams;
   if (!TypeParams.empty()) {
-    for (auto &Param : Node.getParamsMut())
+    auto Params = Node.getParams();
+    for (auto &Param : Params)
       Param.Type = substituteTypeParams(Param.Type, TypeParams);
-    Node.setReturnType(substituteTypeParams(Node.getReturnTypePtr(), TypeParams));
+    Node.setResolvedSignature(std::move(Params),
+                              substituteTypeParams(Node.getReturnTypePtr(), TypeParams));
   }
 
   // Validate every parameter type and the return type name a real primitive
@@ -1044,51 +1046,30 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
     }
   }
 
-  // Rewrite any field NamedType("T") that names one of this struct's own
-  // TypeParams into a real TurfGenericParamType("T") -- same rationale and
-  // same mutate-the-shared-AST-node-in-place approach as visitFuncDef(); see
-  // substituteTypeParams()'s doc comment. Most generic struct fields in
-  // practice are pointers (e.g. `data: T*` in lib/std/list.tr), which were
-  // already unaffected by this gap because TurfPointerType lowers to an
-  // opaque pointer regardless of what it points to -- but a bare `val: T`
-  // field would hit the same "bogus opaque struct named T" bug fixed here.
+  // A generic struct's field types with each of its own type parameters as
+  // an open TurfGenericParamType ("T" in `val: T`), not the NamedType("T")
+  // the parser wrote: ParseType() cannot know `T` is a parameter. They are
+  // registered, as the struct's TurfStructType, and that is the one copy
+  // every later pass reads (resolvedFieldsOf()); the declaration keeps its
+  // fields as written (F-S3). Registering them here also keeps a parameter
+  // apart from a real struct of the same name: `struct T { x: int }` beside
+  // `List<T>` is never mistaken for the list's element type.
+  std::vector<StructField> Fields = Node.getFields();
   const auto &TypeParams = Node.getTypeParams();
   if (!TypeParams.empty()) {
-    for (auto &Field : Node.getFieldsMut())
+    for (auto &Field : Fields)
       Field.Type = substituteTypeParams(Field.Type, TypeParams);
-
-    // OVH-006: Symbols()'s registered TurfStructType for this name
-    // (ParseStructDecl(), built at PARSE time, directly from the as-parsed
-    // Fields) is a SEPARATE object from this AST node -- the substitution
-    // two lines up only ever updated the node's OWN field list, so every
-    // downstream consumer that resolves a field type by looking the struct
-    // back up via Symbols()->LookupType(Name) (TypeCheckerCall.cpp's
-    // visitFieldAccess/visitMethodCall, CodegenCore.cpp's mirrors) saw the
-    // stale, unsubstituted NamedType("T") forever, never a real
-    // TurfGenericParamType. That NamedType then had to be told apart from an
-    // ordinary struct reference by a name-lookup heuristic ("not a
-    // registered type => must be a generic param") -- which silently broke
-    // the moment a real, unrelated struct happened to be declared under the
-    // same name as the type parameter (`struct T { x: int }` alongside
-    // `List<T>`, confirmed live: `l.pop()` on a `List<int>` resolved to the
-    // user's own struct `T`, not `int`, because "T" WAS registered
-    // elsewhere the instant that struct existed). Re-registering here, with
-    // the just-substituted field list, makes the registered type agree with
-    // the AST node: one representation, not two, and every one of those
-    // NamedType-vs-registered-type heuristics simply never fires for a
-    // struct's own type parameter again, regardless of what else in the
-    // program happens to be named the same.
     if (Symbols())
       Symbols()->RegisterType(
           Node.getName(),
-          std::make_shared<TurfStructType>(Node.getName(), Node.getFields(),
-                                           Node.getTypeParams()));
+          std::make_shared<TurfStructType>(Node.getName(), Fields, TypeParams));
   }
 
-  // In Pass 2 (here) we validate every field's type via validateNamedType().
-  for (const auto &Field : Node.getFields())
+  // In Pass 2 (here) we validate every field's type via validateNamedType(),
+  // which resolves each spelling in place in the registered types.
+  for (const auto &Field : Fields)
     validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
-                      Node.getTypeParams());
+                      TypeParams);
 }
 
 

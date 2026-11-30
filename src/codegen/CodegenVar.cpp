@@ -62,7 +62,7 @@ void VarDeclExprAST::emitLocalDebugVariable(AllocaInst *Alloca) const {
                                           : NameLoc.Filename);
   unsigned DeclLine = NameLoc.Line > 0 ? NameLoc.Line : Loc.Line;
   DILocalVariable *LV = DBuilder->createAutoVariable(
-      CurrentDebugScope, Name, File, DeclLine, getDebugType(Type.get()),
+      CurrentDebugScope, Name, File, DeclLine, getDebugType(getType()),
       /*AlwaysPreserve=*/true);
   DBuilder->insertDeclare(
       Alloca, LV, DBuilder->createExpression(),
@@ -141,7 +141,7 @@ Value *VarDeclExprAST::codegen() {
   if (InitVal) {
     // An inferred view (`mut v = mk()[1..];`) keeps its source, so a
     // temporary needs storage of its own -- CodegenStoredView().
-    Init = isUnsizedArrayType(Type.get()) ? CodegenStoredView(InitVal.get())
+    Init = isUnsizedArrayType(getType()) ? CodegenStoredView(InitVal.get())
                                           : InitVal->codegen();
     if (!Init)
       return nullptr;
@@ -177,21 +177,21 @@ Value *VarDeclExprAST::codegen() {
           // fine.
           emitLocalDebugVariable(SrcAlloca);
           if (Symbols())
-            Symbols()->DeclareSymbol(Name, Type, Loc, SrcAlloca);
-          NamedValues[Name] = {SrcAlloca, Type};
+            Symbols()->DeclareSymbol(Name, getTypePtr(), Loc, SrcAlloca);
+          NamedValues[Name] = {SrcAlloca, getTypePtr()};
           return Init;
         }
       }
     }
     // ──────────────────────────────────────────────────────────────────────
   } else {
-    Init = GetDefaultValue(Type.get());
+    Init = GetDefaultValue(getType());
   }
 
-  Init = CastToType(Init, Type, "initcast", Loc);
+  Init = CastToType(Init, getTypePtr(), "initcast", Loc);
 
   Function *TheFunction = Builder->GetInsertBlock()->getParent();
-  AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunction, Name, Type.get());
+  AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunction, Name, getType());
 
   Builder->CreateStore(Init, Alloca);
 
@@ -199,11 +199,11 @@ Value *VarDeclExprAST::codegen() {
 
   // Register in symbol table
   if (Symbols()) {
-    Symbols()->DeclareSymbol(Name, Type, Loc, Alloca);
+    Symbols()->DeclareSymbol(Name, getTypePtr(), Loc, Alloca);
   }
 
   // Also keep in NamedValues for backward compatibility
-  NamedValues[Name] = {Alloca, Type};
+  NamedValues[Name] = {Alloca, getTypePtr()};
   return Init;
 }
 

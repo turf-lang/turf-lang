@@ -1,11 +1,25 @@
 #include "sema/SemanticModel.h"
 
+#include "frontend/AST.h"
+
 #include <cstdio>
 #include <cstdlib>
 
 // Not an instance: the compilation owns its model, and this only names the
 // innermost live scope's (SemanticModel.h).
 static SemanticModel *CurrentModel = nullptr;
+
+SemanticModel::SemanticModel() = default;
+SemanticModel::~SemanticModel() = default;
+
+const std::vector<ParamDecl> *SemanticModel::params(uint64_t NodeId) const {
+  auto It = Params_.find(NodeId);
+  return It != Params_.end() ? &It->second : nullptr;
+}
+
+void SemanticModel::setParams(uint64_t NodeId, std::vector<ParamDecl> Params) {
+  Params_[NodeId] = std::move(Params);
+}
 
 const FunctionSymbolList &SemanticModel::candidates(uint64_t NodeId,
                                                    OverloadSite S) const {

@@ -83,7 +83,9 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // always handled this correctly (T erases to a plain 64-bit slot).
   // Non-generic contexts (CurrentFuncTypeParams_ empty) are a no-op, same
   // guard substituteTypeParams() already has internally.
-  Node.setTypePtr(substituteTypeParams(Node.getTypePtr(), CurrentFuncTypeParams_));
+  if (auto Resolved = substituteTypeParams(Node.getTypePtr(), CurrentFuncTypeParams_);
+      Resolved != Node.getTypePtr())
+    Node.setResolvedType(std::move(Resolved));
 
   // 1. Resolve the initializer expression before registering the new name.
   //    This prevents `int x = x;` from passing the resolver.

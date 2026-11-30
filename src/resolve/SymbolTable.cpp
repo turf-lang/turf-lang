@@ -16,6 +16,7 @@
  */
 
 #include "resolve/SymbolTable.h"
+#include "frontend/AST.h"
 #include "sema/Types.h"
 #include "diagnostics/SuggestionIndex.h"
 #include "llvm/IR/Instructions.h" // AllocaInst -- see SymbolTable.h's forward-decl comment (HYG-001)
@@ -27,6 +28,14 @@
 static SymbolTable *CurrentSymbols = nullptr;
 
 SymbolTable *Symbols() { return CurrentSymbols; }
+
+const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl) {
+  if (!Decl.getTypeParams().empty() && CurrentSymbols)
+    if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
+      if (const auto *ST = dynamic_cast<const TurfStructType *>(Ty.get()))
+        return ST->getFields(); // the registry keeps it alive
+  return Decl.getFields();
+}
 
 SymbolTableScope::SymbolTableScope(SymbolTable *Table) : Saved(CurrentSymbols) {
   CurrentSymbols = Table;

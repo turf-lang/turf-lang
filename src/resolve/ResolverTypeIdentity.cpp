@@ -251,7 +251,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
     return;
 
   if (auto *Struct = dynamic_cast<StructDeclExprAST *>(Node)) {
-    for (auto &Field : Struct->getFieldsMut())
+    for (const auto &Field : Struct->getFields())
       resolveTypeSpellingsSilently(Field.Type, Module, Struct->getTypeParams());
     return;
   }
@@ -283,7 +283,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
           Func->setName(*Id + FullName.substr(Dot));
       }
     }
-    for (auto &P : Func->getParamsMut())
+    for (const auto &P : Func->getParams())
       resolveTypeSpellingsSilently(P.Type, Module, TypeParams);
     resolveTypeSpellingsSilently(Func->getReturnTypePtr(), Module, TypeParams);
     return;

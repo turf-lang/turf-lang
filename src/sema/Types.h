@@ -148,8 +148,8 @@ public:
 
   /// True for the `guess` placeholder (SEM-003) -- the type ParseType()
   /// produces for `: guess` or an omitted annotation, before the
-  /// TypeChecker replaces it with the initializer's real type
-  /// (VarDeclExprAST::setTypePtr()). A `guess`-typed node reaching Codegen
+  /// TypeChecker records the initializer's real type as the declaration's
+  /// (VarDeclExprAST::setResolvedType(), in the SemanticModel). A `guess`-typed node reaching Codegen
   /// would mean the TypeChecker skipped inference (a compiler bug); unlike
   /// F-GEN-2's TurfGenericParamType, this has no dedicated Codegen assert
   /// because a `guess` that failed to resolve always already raised a hard
@@ -372,8 +372,9 @@ public:
  * identical AST shape (§11.2). It is a pure placeholder, never a real type
  * for anything downstream of the TypeChecker: `TypeChecker::visitVarDecl`
  * infers the real type from the (already-checked) initializer and
- * overwrites both `VarDeclExprAST::Type` (via `setTypePtr()`) and the
- * declaration's own `VariableSymbol::Type` in place -- the same
+ * records it as the declaration's type (`setResolvedType()`, in the
+ * SemanticModel) and overwrites the declaration's own
+ * `VariableSymbol::Type` in place -- the same
  * "placeholder now, refine later" contract `ForEachExprAST`'s loop
  * variable and a plain-variable-declaration's `NamedType` already use
  * (see `Resolver::visitForEach`'s and `TypeChecker::visitVarDecl`'s own

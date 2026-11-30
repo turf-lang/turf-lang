@@ -91,20 +91,13 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
 // otherwise cause (see that function's comment).
 //
 // A bare `TurfGenericParamType` DOES reach here for a generic struct's own
-// field, as of OVH-006: Resolver::visitStructDecl() rewrites
-// NamedType("T") -> TurfGenericParamType("T") on the STRUCT DECLARATION AST
-// NODE's own field list (Node.getFieldsMut()) AND re-registers the
-// corrected field list into Symbols() at the same moment -- before
-// that fix, Symbols()'s registered TurfStructType was a SEPARATE
-// object, built from a snapshot of the fields at PARSE time (ParserDecl.cpp,
-// before the substitution ever ran) and never updated afterward, so a
-// generic struct's globally-registered field types stayed plain
-// NamedType(paramName) forever -- e.g. List<T>'s `data: T*` read back as
-// TurfPointerType(NamedType("T")), not TurfPointerType
-// (TurfGenericParamType("T")). That NamedType branch below still exists as
-// a defensive fallback (see OVH-006's change record, *Known pitfalls*, for
-// why it was kept rather than deleted), but it is no longer the one that
-// fires for an ordinary generic struct field.
+// field: Resolver::visitStructDecl() registers the struct's TurfStructType
+// with each of its own type parameters as a TurfGenericParamType("T"), and
+// that registered type is the one copy of the resolved field types (F-S3);
+// the declaration keeps NamedType("T") as written. List<T>'s `data: T*`
+// reads back as TurfPointerType(TurfGenericParamType("T")). The NamedType
+// branch below is a defensive fallback (OVH-006's change record, *Known
+// pitfalls*); an ordinary generic struct field never reaches it.
 //
 // External linkage (TypeCheckerInternal.h), not anonymous-namespace-local:
 // TypeCheckerCall.cpp's visitFuncCall/visitMethodCall need this too, as of
@@ -344,8 +337,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
   // both spellings, §11.2); Resolver::visitVarDecl declares the variable
   // with that same placeholder (it does no type inference itself -- see
   // its own comment). Inference happens now, from the initializer's type
-  // just computed above, and is written back onto BOTH the AST node
-  // (setTypePtr(), which Codegen reads directly) and the declaration's own
+  // just computed above, and is recorded as BOTH the declaration's type
+  // (setResolvedType(), in the SemanticModel, which Codegen reads through
+  // getTypePtr()) and the declaration's own
   // VariableSymbol (ResolvedSymbol->Type) so every later reference to this
   // variable -- resolved by the Resolver to the SAME shared_ptr, but not
   // yet visited by the TypeChecker at this point in the file, since the
@@ -446,7 +440,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // now trivially agree) performs the representability check in exactly
     // that order for free.
     DeclTy = InitTy;
-    Node.setTypePtr(InitTy);
+    Node.setResolvedType(InitTy);
     if (Node.resolvedSymbol()) {
       Node.resolvedSymbol()->Type = InitTy;
       Node.resolvedSymbol()->WasGuessInferred = true;
@@ -459,7 +453,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     if (Symbols()) {
       if (auto StructTy = Symbols()->LookupType(NT->getName())) {
         DeclTy = StructTy;
-        Node.setTypePtr(StructTy);
+        Node.setResolvedType(StructTy);
         if (Node.resolvedSymbol()) {
           Node.resolvedSymbol()->Type = StructTy;
         }
@@ -811,13 +805,14 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
 
 
 void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
+  const auto &Fields = resolvedFieldsOf(Node);
   // `unsafe { }` gate (issue #238): a raw ptr/T*-typed FIELD is a gated
   // use, but unlike a var-decl/cast, the diagnostic is raised once against
   // the struct's OWN location (not each field) -- the resolved design
   // (FINAL_SPRINT.md's Track A) requires the ENTIRE struct declaration to
   // be lexically inside `unsafe { }` if it has even one raw pointer field,
   // so "which field" isn't the actionable part of the message.
-  for (const auto &Field : Node.getFields()) {
+  for (const auto &Field : Fields) {
     if (isRawPointer(Field.Type.get())) {
       // Pointed at the field's type, which the message names.
       checkUnsafeGate(Field.Type.get(), Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getNameLoc(),
@@ -828,7 +823,7 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
 
   // E140 (issue #260): a field outlives any one call, so it can't hold a
   // slice of someone else's array.
-  for (const auto &Field : Node.getFields())
+  for (const auto &Field : Fields)
     checkUnsizedArrayPlacement(
         Field.Type.get(), /*AllowAtTop=*/false,
         Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
@@ -844,7 +839,7 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
   // (every struct in the program, generic templates included -- the
   // concreteness gate inside the helper skips a template's own
   // still-open type parameters).
-  for (const auto &Field : Node.getFields())
+  for (const auto &Field : Fields)
     recordGenericFieldInstantiations(Field.Type,
                                      Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getNameLoc(),
                                      &Node, MonoCollector_);

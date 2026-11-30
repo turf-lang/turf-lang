@@ -78,7 +78,7 @@ public:
 
 class VarDeclExprAST : public ExprAST {
   std::string Name;
-  TurfTypePtr Type;
+  TurfTypePtr WrittenType;
   std::unique_ptr<ExprAST> InitVal;
   SourceLocation Loc;      ///< location of the 'mutable'/'immutable' keyword
   SourceLocation NameLoc;  ///< location of the variable's own name token -- see issue #230
@@ -110,7 +110,7 @@ public:
                  TurfTypePtr Type, std::unique_ptr<ExprAST> InitVal,
                  bool IsImmutable, bool HasExplicitInit = true,
                  SourceLocation TypeLoc = {})
-      : Name(std::move(Name)), Type(std::move(Type)),
+      : Name(std::move(Name)), WrittenType(std::move(Type)),
         InitVal(std::move(InitVal)), Loc(Loc), NameLoc(NameLoc), TypeLoc(TypeLoc),
         IsImmutable(IsImmutable), HasExplicitInit(HasExplicitInit) {}
 
@@ -118,9 +118,22 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const SourceLocation &getTypeLoc() const { return TypeLoc; }
   const std::string &getName() const { return Name; }
-  const TurfType *getType() const { return Type.get(); }
-  TurfTypePtr getTypePtr() const { return Type; }
-  void setTypePtr(TurfTypePtr NewType) { Type = std::move(NewType); }
+  /// The declared type: what the written one resolved to when the Resolver
+  /// or the TypeChecker recorded that in the SemanticModel (F-S3), else the
+  /// written one.
+  const TurfType *getType() const { return getTypePtr().get(); }
+  TurfTypePtr getTypePtr() const {
+    auto Resolved = ReadModel().declaredType(getNodeID());
+    return Resolved ? Resolved : WrittenType;
+  }
+  /// The type as written (`guess` when inferred).
+  const TurfTypePtr &getWrittenTypePtr() const { return WrittenType; }
+  /// Records what the written type resolved to.
+  void setResolvedType(TurfTypePtr T) const {
+    WriteModel().setDeclaredType(getNodeID(), std::move(T));
+  }
+  /// The Monomorphizer's, while it builds a clone: the clone's own type.
+  void setWrittenType(TurfTypePtr T) { WrittenType = std::move(T); }
   const ExprAST *getInitializer() const { return InitVal.get(); }
   bool isImmutable() const { return IsImmutable; }
   bool hasExplicitInit() const { return HasExplicitInit; }
@@ -144,7 +157,7 @@ public:
   void emitLocalDebugVariable(llvm::AllocaInst *Alloca) const;
   void accept(ASTVisitor &V) override { V.visitVarDecl(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    auto Cloned = std::make_unique<VarDeclExprAST>(Loc, Name, NameLoc, Type,
+    auto Cloned = std::make_unique<VarDeclExprAST>(Loc, Name, NameLoc, WrittenType,
                                             CloneExprAST(InitVal.get()), IsImmutable, HasExplicitInit, TypeLoc);
     Cloned->IsExported = IsExported;
     Cloned->IsPublicConstant = IsPublicConstant;
@@ -205,8 +218,8 @@ public:
 class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name;
   std::string SourceName; ///< see getSourceName()
-  TurfTypePtr ReturnType;
-  std::vector<ParamDecl> Params;
+  TurfTypePtr WrittenReturnType;
+  std::vector<ParamDecl> WrittenParams;
   std::unique_ptr<ExprAST> Body;
   std::vector<std::string> TypeParams;
   SourceLocation Loc;      ///< location of the 'fn'/'operator' keyword
@@ -241,8 +254,8 @@ public:
                  std::vector<std::string> TypeParams = {},
                  bool IsStaticDecl = false,
                  bool HasCallerLocation = false)
-      : Loc(Loc), NameLoc(NameLoc), Name(std::move(Name)), ReturnType(std::move(ReturnType)),
-        Params(std::move(Params)), Body(std::move(Body)),
+      : Loc(Loc), NameLoc(NameLoc), Name(std::move(Name)), WrittenReturnType(std::move(ReturnType)),
+        WrittenParams(std::move(Params)), Body(std::move(Body)),
         TypeParams(std::move(TypeParams)), IsStaticDecl(IsStaticDecl),
         HasCallerLocation(HasCallerLocation) {}
 
@@ -313,24 +326,35 @@ public:
 
   const SourceLocation &getLoc() const { return Loc; }
   const SourceLocation &getNameLoc() const { return NameLoc; }
-  const TurfType *getReturnType() const { return ReturnType.get(); }
-  TurfTypePtr getReturnTypePtr() const { return ReturnType; }
+  /// The return type: what the written one resolved to when the Resolver
+  /// recorded that in the SemanticModel (a generic function's `T` as its
+  /// open parameter, F-S3), else the written one.
+  const TurfType *getReturnType() const { return getReturnTypePtr().get(); }
+  TurfTypePtr getReturnTypePtr() const {
+    auto Resolved = ReadModel().declaredType(getNodeID());
+    return Resolved ? Resolved : WrittenReturnType;
+  }
   ExprAST *getBodyMut() const { return Body.get(); }
   const ExprAST *getBody() const { return Body.get(); }
-  const std::vector<ParamDecl> &getParams() const { return Params; }
-  /// Mutable access used only by Resolver::visitFuncDef() to rewrite a
-  /// parameter's NamedType("T") into a real TurfGenericParamType("T") when
-  /// "T" names one of this function's own TypeParams -- ParseType() has no
-  /// way to know that at parse time (see substituteTypeParams()'s doc
-  /// comment in Resolver.cpp). Codegen and TypeChecker read Params directly
-  /// from this same shared AST node, so mutating it here is what makes the
-  /// substitution visible to every later pass without each one having to
-  /// redo the same TypeParams lookup independently.
-  std::vector<ParamDecl> &getParamsMut() { return Params; }
+  /// The parameters, their types resolved when the Resolver recorded that in
+  /// the SemanticModel (a generic function's `T` as its open parameter,
+  /// F-S3), else as written.
+  const std::vector<ParamDecl> &getParams() const {
+    const auto *Resolved = ReadModel().params(getNodeID());
+    return Resolved ? *Resolved : WrittenParams;
+  }
+  /// The parameters as written.
+  const std::vector<ParamDecl> &getWrittenParams() const { return WrittenParams; }
+  /// Records the parameters and return type with their types resolved.
+  void setResolvedSignature(std::vector<ParamDecl> P, TurfTypePtr Ret) const {
+    WriteModel().setParams(getNodeID(), std::move(P));
+    WriteModel().setDeclaredType(getNodeID(), std::move(Ret));
+  }
+  /// The Monomorphizer's, while it builds a clone: the clone's own
+  /// parameters and return type.
+  std::vector<ParamDecl> &mutWrittenParams() { return WrittenParams; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
-  /// Mutable return-type setter, used alongside getParamsMut() for the same
-  /// generic-parameter substitution.
-  void setReturnType(TurfTypePtr T) { ReturnType = std::move(T); }
+  void setWrittenReturnType(TurfTypePtr T) { WrittenReturnType = std::move(T); }
   /// TYPE-002 (S12a): once drainFreeFunctionRequests() has substituted
   /// every TurfGenericParamType in this clone's Params/ReturnType/body
   /// with a concrete type, this is no longer generic -- clearing
@@ -377,7 +401,7 @@ public:
   void accept(ASTVisitor &V) override { V.visitFuncDef(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<FuncDefExprAST>(
-        Loc, Name, NameLoc, ReturnType, Params, CloneExprAST(Body.get()), TypeParams,
+        Loc, Name, NameLoc, WrittenReturnType, WrittenParams, CloneExprAST(Body.get()), TypeParams,
         IsStaticDecl, HasCallerLocation);
     Cloned->setVisibility(getVisibility());
     Cloned->setAnnotations(getAnnotations());
@@ -584,9 +608,8 @@ public:
   const std::string &getName() const { return Name; }
   const TurfType *getElementType() const { return ElementType.get(); }
   TurfTypePtr getElementTypePtr() const { return ElementType; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite a generic function
-  /// body's own `T[N] arr;` declaration to a concrete element type on a
-  /// clone -- mirrors VarDeclExprAST::setTypePtr()'s existing contract.
+  /// The Monomorphizer's, while it builds a clone: the clone's own element
+  /// type (a generic body's `T[N] arr;` becomes `int[N] arr;`).
   void setElementTypePtr(TurfTypePtr T) { ElementType = std::move(T); }
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
@@ -645,10 +668,11 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const std::string &getName() const { return Name; }
   const std::vector<StructField> &getFields() const { return Fields; }
-  /// Mutable access used only by Resolver::visitStructDecl() to rewrite a
-  /// field's NamedType("T") into a real TurfGenericParamType("T") -- see the
-  /// identical rationale on FuncDefExprAST::getParamsMut().
-  std::vector<StructField> &getFieldsMut() { return Fields; }
+  /// The fields as written. A generic struct's with their types resolved
+  /// (its `T` an open parameter) are its registered TurfStructType's:
+  /// resolvedFieldsOf() (SymbolTable.h, F-S3).
+  /// The Monomorphizer's, while it builds a clone: the clone's own fields.
+  std::vector<StructField> &mutWrittenFields() { return Fields; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
 
   /// TYPE-002 (S13a): rename a monomorphized clone to its unique mangled

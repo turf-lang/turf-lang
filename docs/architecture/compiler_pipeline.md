@@ -408,6 +408,16 @@ It is a thin wrapper over the shared walker `TypeWalk::substitute()`
 Monomorphizer all see a real parameter type and never re-derive "is this name
 a type parameter".
 
+The declaration itself keeps the type as written. Pass 2 records the
+substituted types in the `SemanticModel` (`setResolvedSignature()` for a
+generic function's parameters and return type, `setResolvedType()` for a
+variable declared in its body), and `getParams()`, `getReturnTypePtr()` and
+`getTypePtr()` answer from there. A generic struct's substituted field types are
+the `TurfStructType` that `visitStructDecl()` registers, read with
+`resolvedFieldsOf()`; its declaration's fields stay as written. A monomorphized
+clone copies the written types, and the Monomorphizer writes the clone's own
+concrete ones.
+
 `buildFunctionSymbol()` also computes the summaries later passes consult:
 `MutatesSelf` (whether an instance method writes into `self`'s own storage),
 `ReturnsParam`, `PossibleErrorTypeNames`, and `Decl` (the exact declaration,

@@ -24,6 +24,8 @@
 #include <unordered_map>
 #include <vector>
 
+struct ParamDecl; // frontend/ASTDecl.h
+
 struct ResolverConstantSymbol;
 struct ResolverFunctionSymbol;
 struct VariableSymbol;
@@ -111,6 +113,11 @@ enum class MethodCallLowering : uint8_t {
 
 class SemanticModel {
 public:
+  SemanticModel();
+  ~SemanticModel(); // out of line: ParamDecl is complete only in the .cpp
+  SemanticModel(const SemanticModel &) = delete;
+  SemanticModel &operator=(const SemanticModel &) = delete;
+
   // The type the TypeChecker inferred for an expression, or null when it has
   // none (not checked, or the check failed). A node checked twice keeps the
   // last answer.
@@ -240,6 +247,21 @@ public:
   const std::vector<LambdaCapture> &captures(uint64_t NodeId) const;
   std::vector<LambdaCapture> &capturesFor(uint64_t NodeId) { return Captures_[NodeId]; }
 
+  // ── Written types ───────────────────────────────────────────────────────
+  // What a declaration's written type resolved to, recorded instead of
+  // replacing the type on the node: a variable's type (a generic body's `T`
+  // as its open parameter, a `guess` as its initializer's type, a struct's
+  // name as the registered struct) and a generic function's return type.
+  // Null: nothing was recorded, and the written type is the answer.
+  TurfTypePtr declaredType(uint64_t NodeId) const { return find(DeclaredTypes_, NodeId); }
+  void setDeclaredType(uint64_t NodeId, TurfTypePtr Ty) {
+    DeclaredTypes_[NodeId] = std::move(Ty);
+  }
+  // A generic function's parameters, their types resolved the same way; null
+  // when the written ones are the answer.
+  const std::vector<ParamDecl> *params(uint64_t NodeId) const;
+  void setParams(uint64_t NodeId, std::vector<ParamDecl> Params);
+
 private:
   static uint64_t key(uint64_t NodeId, OverloadSite S) {
     return NodeId * 8 + static_cast<uint64_t>(S);
@@ -271,6 +293,8 @@ private:
   std::unordered_map<uint64_t, std::string> ModuleNames_;
   std::unordered_map<uint64_t, uint8_t> NameFacts_;
   std::unordered_map<uint64_t, std::vector<LambdaCapture>> Captures_;
+  std::unordered_map<uint64_t, TurfTypePtr> DeclaredTypes_;
+  std::unordered_map<uint64_t, std::vector<ParamDecl>> Params_;
 };
 
 // The current compilation's model, or null outside any.
