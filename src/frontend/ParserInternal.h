@@ -22,6 +22,16 @@ TurfTypePtr ParseType();
 bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs);
 bool isDisallowedVoidType(const TurfType *T);
 
+// DX-7 (ParserStmt.cpp): `int x` where Turf writes `x: int`, CurTok at the
+// type. `What` is "variable", "parameter" or "field"; ModifierWritten says
+// whether `mut`/`immut` is already there. True when it reported.
+bool ReportTypeBeforeName(const char *What, bool ModifierWritten);
+// DX-7 (ParserCore.cpp): an unclosed `(` at OpenLoc, CurTok where the
+// parser gave up. Always raises.
+void ReportUnclosedParen(const SourceLocation &OpenLoc, const std::string &Msg);
+// `func`, `def`, `fun`: another language's `fn` (ParserCore.cpp).
+bool IsForeignFunctionWord(const std::string &Word);
+
 // Defined in ParserLiteral.cpp
 std::unique_ptr<ExprAST> ParseNumberExpr(bool IsInteger);
 std::unique_ptr<ExprAST> ParseBoolExpr();
@@ -71,9 +81,12 @@ std::unique_ptr<ExprAST> ParseModuleConstant(SourceLocation StartLoc, bool IsPub
 // `AsLambda` (F-1 phase 1): CurTok is the `fn` of `fn(params): R { ... }` in
 // an expression. The function gets LambdaName()'s name, is queued for
 // hoisting (ReserveHoistedLambda()), and what is returned is a reference to it.
+// ForeignKeywordLoc: the function was written with another language's word
+// (`func`, `def`, `fun`), already reported and consumed; CurTok is its name.
 std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation = false,
                                       SourceLocation StaticLoc = {},
-                                      bool AsLambda = false);
+                                      bool AsLambda = false,
+                                      SourceLocation ForeignKeywordLoc = {});
 // SY-4: `static` at the start of a declaration, before `fn` (CurTok ==
 // TOK_STATIC). `static pub fn` is E087 with a Fix that reorders the words.
 std::unique_ptr<ExprAST> ParseStaticPrefixed();

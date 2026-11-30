@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E204
+// EXPECT-DIAG: I found the type `int` before the variable name `x`; Turf writes the name first.
+// EXPECT-NO-DIAG: E110
+// EXPECT-NO-DIAG: Fix:
+// DX-7: C's `int x = 5;` was "I expected `mutable` or `immutable`" with a
+// hint about generics. With no `mut`/`immut` written and `x` never assigned
+// again, the hint names both and no fix is chosen.
+
+fn main(): int {
+    int x = 5;
+    return x - 5;
+}

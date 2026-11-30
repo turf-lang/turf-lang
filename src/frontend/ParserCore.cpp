@@ -894,15 +894,14 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
       return nullptr;
     }
   }
+  const SourceLocation OpenLoc = Lex().CurLoc;
   getNextToken(); // eat '('
   auto V = ParseExpression();
   if (!V)
     return nullptr;
 
   if (Parser().CurTok != ')') {
-    SyntaxError(Lex().CurLoc, ErrCode::UnclosedDelimiter,
-                "I did not find the `)` that closes this `(`.")
-        .raise();
+    ReportUnclosedParen(OpenLoc, "I did not find the `)` that closes this `(`.");
     return nullptr;
   }
   getNextToken(); // eat ')'
@@ -1168,16 +1167,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // SY-3: another language's word for `fn` (`func main()`, `def main()`,
     // `fun main()`) followed by the function's name. Without this, `func`
     // and `def` read as a name and the next token as a missing `;` (E102).
-    if ((IdName == "func" || IdName == "def" || IdName == "fun") &&
-        Parser().CurTok == TOK_IDENTIFIER &&
+    if (IsForeignFunctionWord(IdName) && Parser().CurTok == TOK_IDENTIFIER &&
         !(Symbols() && Symbols()->LookupSymbol(IdName))) {
       TurfError Err(IdLoc,
                     "`" + IdName + "` is not a Turf keyword, and a function "
                     "declaration starts with `fn`.",
                     "Write `fn` instead of `" + IdName + "`.");
       Err.withCode(ErrCode::UnknownKeyword);
-      Err.withTokenFixIt(IdLoc, IdName, "fn").raise();
-      return nullptr;
+      Err.withTokenFixIt(IdLoc, IdName, "fn");
+      // DX-7: the rest is a function; read it as one, so its name is
+      // declared and its body is not reported again token by token (the
+      // recovery would otherwise stop at the body's `return` and report the
+      // closing `}`, then every call of the function as unknown).
+      Err.report();
+      return ParseFuncDef(false, {}, false, IdLoc);
     }
 
     bool CouldBeKeywordTypo = false;
@@ -1802,4 +1805,32 @@ static std::unique_ptr<ExprAST> ParseUnaryImpl() {
     return std::make_unique<UnaryExprAST>(Loc, Opc, std::move(Operand));
 
   return nullptr;
+}
+
+bool IsForeignFunctionWord(const std::string &Word) {
+  return Word == "func" || Word == "def" || Word == "fun";
+}
+
+bool AtForeignFunctionKeyword() {
+  return Parser().CurTok == TOK_IDENTIFIER && IsForeignFunctionWord(Lex().IdentifierStr) &&
+         peekToken(0) == TOK_IDENTIFIER &&
+         !(Symbols() && Symbols()->LookupSymbol(Lex().IdentifierStr));
+}
+
+// DX-7: an unclosed `(` is reported where it opened, which is the bracket
+// the writer has to find, with the place the parser gave up as a related
+// span. Where that place is a `;` on the same line (`f(a, b;`), the `)`
+// goes just before it; the re-check drops the fix when it is the wrong `)`,
+// as in `f(g(x);`.
+void ReportUnclosedParen(const SourceLocation &OpenLoc, const std::string &Msg) {
+  const SourceLocation Stop = Lex().CurLoc;
+  SyntaxError E(OpenLoc, ErrCode::UnclosedDelimiter, Msg,
+                "Add a `)` where the expression inside this `(` ends.");
+  E.withLabel("this `(` is never closed");
+  if (Stop.Line > 0)
+    E.withRelated(Stop, "I reached this without finding the `)`");
+  if (Parser().CurTok == ';' && Stop.Line == OpenLoc.Line)
+    E.withFixIt(Stop.Line, Stop.Col, Stop.Col, ")")
+        .withFixReason("The expression ends at the `;`, so its `(` closes there.");
+  E.raise();
 }

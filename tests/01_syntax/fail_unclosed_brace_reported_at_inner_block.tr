@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E104
+// EXPECT-DIAG: I did not find the `}` that closes this block.
+// EXPECT-DIAG: this `}` is indented like an outer block
+// EXPECT-DIAG: if x == 1 {
+// DX-7: the `if` block's `}` is missing, so the `}` meant for `main` closes
+// the `if` and `main` reaches the end of the file. The block reported is the
+// `if`'s, found from the indentation, not `main`'s.
+
+fn main(): int {
+    mut x: int = 1;
+    if x == 1 {
+        x = 2;
+        return x - 2;
+    }

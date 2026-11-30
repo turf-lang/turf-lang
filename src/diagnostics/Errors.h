@@ -454,6 +454,15 @@ public:
                           RelatedLocations_, Category_, getCode(), Hints_);
   }
 
+  // Records the error and returns, where raise() would unwind. For a raise
+  // site that knows what the writer meant well enough to read on as if it
+  // were written that way (DX-7: `func f()` is a function), so what follows
+  // is parsed, and declared, instead of reported again as stray tokens.
+  void report() const {
+    DiagnosticEngine::add(Loc, Message, Hint_, /*IsWarning=*/false,
+                          RelatedLocations_, Category_, getCode(), Hints_);
+  }
+
   static std::string formatRankedSuggestions(const RankedSuggestions &Suggestions) {
     std::string result = "";
     bool hasLocal = !Suggestions.Local.empty();

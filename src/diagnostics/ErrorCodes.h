@@ -113,6 +113,12 @@ inline constexpr const char *ExternFunctionBody = "E116";
 inline constexpr const char *InvalidErrorDeclaration = "E117";
 inline constexpr const char *StatementOutsideFunction = "E118";
 inline constexpr const char *MissingEntryPoint = "E119";
+// DX-7 (TDP-2-028, issue #371): a declaration or a condition written the way
+// another language writes it, recognized before "I expected a `;`".
+inline constexpr const char *MissingDeclarationKeyword = "E201";
+inline constexpr const char *ForeignDeclaration = "E202";
+inline constexpr const char *AssignmentInCondition = "E203";
+inline constexpr const char *TypeBeforeName = "E204";
 inline constexpr const char *InvalidLoopForm = "E120";
 inline constexpr const char *InternalCompilerError = "E121";
 inline constexpr const char *NonAddressableExpression = "E122";
@@ -574,6 +580,11 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {"E198", "CapturedVariableAssignmentError", "Assignment to a variable a lambda captured", SLM::ErrorCategory::DECLARATION, false, 4},
     {"E199", "StackReferenceCaptureError", "Lambda capturing a reference to local storage", SLM::ErrorCategory::MEMORY_ERROR, true, 4},
     {"E200", "CapturingLambdaToCError", "Capturing lambda passed to an `extern fn`", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
+    // DX-7 (TDP-2-028, issue #371): mistakes recognized for what they mean.
+    {ErrCode::MissingDeclarationKeyword, "MissingDeclarationKeywordError", "Declaration without `mut` or `immut`", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::ForeignDeclaration, "ForeignDeclarationError", "Declaration written in another language's way", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::AssignmentInCondition, "AssignmentInConditionError", "`=` where a condition compares", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
+    {ErrCode::TypeBeforeName, "TypeBeforeNameError", "Type written before the name", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
 };
 
 inline constexpr size_t AllErrorCodesCount = sizeof(AllErrorCodes) / sizeof(AllErrorCodes[0]);

@@ -377,6 +377,7 @@ std::vector<std::unique_ptr<ExprAST>> parseEntryFile(std::size_t &PreludeCount,
 
   while (Parser().CurTok != TOK_EOF) {
     const int StartTok = Parser().CurTok;
+    const bool StartsForeignFunction = AtForeignFunctionKeyword();
     g_recoverActive = true;
     try {
       // Stepping over a `;` lexes the next token, so it is guarded too: `;`
@@ -389,7 +390,7 @@ std::vector<std::unique_ptr<ExprAST>> parseEntryFile(std::size_t &PreludeCount,
       auto AST = ParseExpression();
       if (!AST) {
         SkipToNextTopLevelBoundary();
-      } else if (isDeclarationStart(StartTok)) {
+      } else if (isDeclarationStart(StartTok) || StartsForeignFunction) {
         if (Parser().CurTok == ';')
           LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken, "I did not expect a `;` here.",
                      SLM::ErrorCategory::SYNTAX_ERROR);

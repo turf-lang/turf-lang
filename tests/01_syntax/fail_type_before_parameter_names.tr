@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E204
+// EXPECT-DIAG: I found the type `int` before the parameter name `a`; Turf writes the name first.
+// EXPECT-FIX: replace 'int a, int b)' with 'a: int, b: int)'
+// DX-7: every parameter written C-style is rewritten by the one fix; a fix
+// for `a` alone would meet `int b` as a new error on its re-check.
+
+fn add(int a, int b): int {
+    return a + b;
+}
+
+fn main(): int {
+    return add(1, -1);
+}

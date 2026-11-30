@@ -4,9 +4,9 @@ tests/01_syntax/fail_missing_brace.tr (1 error)
   error [E104] unclosed bracket, brace or parenthesis · tests/01_syntax/fail_missing_brace.tr:3:16
 
   3 │ fn main(): int {
-    │                ━ this is never closed
+    │                ━ this `{` is never closed
 
-  Hint: Add a `}` to close the block opened on line 3.
+  Hint: Add a `}` where this block ends.
 
   More: turf explain E104
 

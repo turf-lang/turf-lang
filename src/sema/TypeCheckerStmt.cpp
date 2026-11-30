@@ -164,6 +164,26 @@ void TypeChecker::checkCondition(ExprAST *Cond, SourceLocation Loc,
   TurfTypePtr Ty = getType(Cond);
   if (!Ty || Ty->isBool())
     return;
+  // DX-7: `if x = 5` means `if x == 5`; `=` assigns, and its value is not a
+  // `bool`. A `bool` assignment (`if done = true`) has compiled since 2.0,
+  // so only the case that is already an error is recognized here.
+  if (const auto *Assign = dynamic_cast<const AssignmentExprAST *>(Cond)) {
+    const SourceLocation Op = Assign->getLoc();
+    SLM::DiagnosticHints Hints;
+    if (const std::string *Line = FixItSourceLine(Op);
+        Line && Op.Col >= 1 && static_cast<size_t>(Op.Col) <= Line->size() &&
+        (*Line)[Op.Col - 1] == '=' &&
+        (static_cast<size_t>(Op.Col) == Line->size() || (*Line)[Op.Col] != '=')) {
+      Hints.FixIts.push_back({Op.Line, Op.Col, Op.Col + 1, "=="});
+      Hints.FixReason = "`==` compares the two sides; `=` stores the right one in the left.";
+    }
+    reportError(Op, ErrCode::AssignmentInCondition,
+                std::string("I found `=` in the condition of `") + Construct +
+                    "`, where it stores a value instead of comparing two.",
+                {{Loc, std::string("`") + Construct + "` needs a `bool`"}},
+                "Write `==` to compare the two sides.", "", Hints);
+    return;
+  }
   // DX-5: the condition is the primary span; the keyword is what asks for a
   // `bool`.
   SLM::DiagnosticHints Hints;

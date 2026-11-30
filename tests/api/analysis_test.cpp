@@ -1909,6 +1909,67 @@ static void testCompileErrorTests() {
     std::cerr << render(Other);
 }
 
+// DX-7 (issue #371): a mistake recognized for what it means has its own code,
+// its message names it, and its hint says what to write. Also: an unclosed
+// `(` is reported at the `(`, and `func f()` is read as a function, so a
+// call of `f` is no E041.
+static void testRecognizedIntent() {
+  CurrentTest = "recognized intent (DX-7)";
+  struct Case {
+    const char *Label;
+    const char *Source;
+    const char *Code;
+    const char *MessageFragment;
+    const char *HintFragment;
+    int Line, Col;
+  };
+  const Case Cases[] = {
+      {"no mut/immut", "fn main(): int {\n    x: int = 5;\n    return x;\n}\n",
+       "E201", "without `mut` or `immut`", "Write `mut x`", 2, 5},
+      {"let", "fn main(): int {\n    let x: int = 5;\n    return x;\n}\n",
+       "E202", "with `let`", "Write `mut`", 2, 5},
+      {"walrus", "fn main(): int {\n    x := 5;\n    return x;\n}\n",
+       "E202", "with `:=`", "`immut x = ...`", 2, 5},
+      {"= in a condition", "fn main(): int {\n    mut x: int = 1;\n    if x = 2 {\n        return 1;\n    }\n    return 0;\n}\n",
+       "E203", "I found `=` in the condition of `if`", "Write `==`", 3, 10},
+      {"type before name", "fn main(): int {\n    int x = 5;\n    return x;\n}\n",
+       "E204", "before the variable name `x`", "`immut x: int`", 2, 5},
+      {"type before parameter", "fn f(int a): int {\n    return a;\n}\nfn main(): int { return f(1); }\n",
+       "E204", "before the parameter name `a`", "`a: int`", 1, 6},
+      {"unclosed paren where it opened", "fn main(): int {\n    mut x: int = (1 + 2;\n    return x;\n}\n",
+       "E104", "closes this `(`", "Add a `)`", 2, 18},
+  };
+  for (const auto &C : Cases) {
+    auto R = turf::analyze({{"intent.tr", C.Source}});
+    CHECK(!R.succeeded());
+    bool Found = false;
+    for (const auto &D : R.diagnostics()) {
+      if (D.Code != C.Code)
+        continue;
+      Found = true;
+      CHECK(D.Message.find(C.MessageFragment) != std::string::npos);
+      CHECK(D.Hint.find(C.HintFragment) != std::string::npos);
+      CHECK(static_cast<int>(D.Where.Line) == C.Line && static_cast<int>(D.Where.Col) == C.Col);
+      break;
+    }
+    CHECK(Found);
+    if (!Found)
+      std::cerr << "    case '" << C.Label << "' produced:\n" << render(R);
+  }
+
+  auto Func = turf::analyze({{"func.tr", "func add(a: int, b: int): int {\n    return a + b;\n}\n"
+                                         "fn main(): int { return add(1, 2); }\n"}});
+  bool SawE014 = false, SawUnknown = false;
+  for (const auto &D : Func.diagnostics()) {
+    SawE014 = SawE014 || D.Code == "E014";
+    SawUnknown = SawUnknown || D.Code == "E041" || D.Code == "E103";
+  }
+  CHECK(SawE014);
+  CHECK(!SawUnknown);
+  if (!SawE014 || SawUnknown)
+    std::cerr << render(Func);
+}
+
 static void testAnnotationDiagnostics() {
   CurrentTest = "annotation diagnostics";
   struct Case {
@@ -2824,6 +2885,7 @@ int main() {
   testAmbiguousModuleImport(Dir);
   testModuleNotFoundHintsAtProject(Dir);
   testAnnotationDiagnostics();
+  testRecognizedIntent();
   testPatternDiagnostics();
   testErrorPayloadDiagnostics();
   testGenericOperatorDiagnostics();

@@ -1,4 +1,4 @@
-// EXPECT-DIAG: E103
+// EXPECT-DIAG: E202
 // EXPECT-DIAG: Turf does not declare variables with `var`.
 // EXPECT-FIX: replace 'var' with 'mut'
 // EXPECT-NO-DIAG: E102

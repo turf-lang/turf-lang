@@ -1,0 +1,15 @@
+The name comes first, then the type
+
+The declaration writes the type before the name, as C, C++, Java and C# do:
+
+    int count = 0;
+    fn add(int a, int b): int { ... }
+    struct Point { int x; int y; }
+
+Turf writes the name, then `:`, then the type, in every declaration:
+
+    mut count: int = 0;
+    fn add(a: int, b: int): int { ... }
+    struct Point { x: int, y: int }
+
+Struct fields are separated by `,`, not ended with `;`. For a parameter list or a struct, the fix rewrites every item written the C way, since they usually all are. For a variable with no `mut` or `immut` (`int count = 0;`), the compiler cannot know which you meant, and shows a fix only when one of them is the only one that compiles.

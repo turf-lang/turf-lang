@@ -336,6 +336,11 @@ std::string ResolveModuleFile(const std::string &ModuleName,
 // about a declaration in that module carries.
 std::string LoadedModuleFile(const std::string &Identity);
 
+// DX-7: CurTok is another language's word for `fn` (`func`, `def`, `fun`)
+// followed by a name. ParsePrimary() reports it and parses the function, so
+// a top-level loop treats it as the start of a declaration, as it does `fn`.
+bool AtForeignFunctionKeyword();
+
 // LEC-001 stage 4: the module identity the file being parsed means by the
 // module qualifier @p Spelled (`util` in `util::f()`, `util::T`). Equal to
 // @p Spelled except for a dependency package's modules, whose identity is

@@ -227,7 +227,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
           break;
       }
       if (Parser().CurTok != ')') {
-        LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close the function call.", SLM::ErrorCategory::SYNTAX_ERROR);
+        ReportUnclosedParen(Loc, "I did not find the `)` that closes this call.");
         return nullptr;
       }
       Spans.CloseLine = Lex().CurLoc.Line;

@@ -1,0 +1,18 @@
+tests/03_typechecker/fail_assignment_in_condition.tr (1 error)
+
+● I found `=` in the condition of `if`, where it stores a value instead of comparing two.
+  error [E203] `=` where a condition compares · tests/03_typechecker/fail_assignment_in_condition.tr:10:10
+
+  10 │     if s = "b" {
+     │     ──   ━ this assigns; `==` compares
+     │     │
+     │     `if` needs a `bool`
+
+  Hint: Write `==` to compare the two sides.
+  Fix: replace '=' with '=='
+  10 │     if s == "b" {
+     │          ━━
+  Check before applying: it removes an assignment.
+
+  More: turf explain E203
+

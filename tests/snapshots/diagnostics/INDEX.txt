@@ -195,3 +195,7 @@ E197 tests/14_cfg_analysis/empty_bodies_warn.tr --warn E197
 E198 tests/24_first_class_functions/fail_closure_increments_capture.tr
 E199 tests/24_first_class_functions/fail_closure_captures_slice.tr
 E200 tests/24_first_class_functions/fail_capturing_lambda_to_extern.tr
+E201 tests/01_syntax/fail_declaration_without_mut.tr
+E202 tests/01_syntax/fail_foreign_let_declaration.tr
+E203 tests/03_typechecker/fail_assignment_in_condition.tr
+E204 tests/01_syntax/fail_type_before_variable_name.tr

@@ -132,6 +132,8 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
     }
     // New syntax: name: type
     if (Parser().CurTok != TOK_IDENTIFIER) {
+      if (ReportTypeBeforeName("field", false))
+        return nullptr;
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName, "I expected a field name in this struct definition.", SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
@@ -962,10 +964,12 @@ static SLM::DiagnosticHints MissingReturnTypeHints(const std::vector<ParamDecl> 
 }
 
 std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation StaticLoc,
-                                      bool AsLambda) {
-  SourceLocation FnLoc = Lex().CurLoc;
+                                      bool AsLambda, SourceLocation ForeignKeywordLoc) {
+  const bool ForeignKeyword = ForeignKeywordLoc.Line > 0;
+  SourceLocation FnLoc = ForeignKeyword ? ForeignKeywordLoc : Lex().CurLoc;
   const bool StaticInFront = StaticLoc.Line > 0;
-  getNextToken(); // consume TOK_FN
+  if (!ForeignKeyword)
+    getNextToken(); // consume TOK_FN
   // Taken before the body is parsed, so a lambda inside this one comes after
   // it (Parser.h).
   const size_t LambdaSlot = AsLambda ? ReserveHoistedLambda() : 0;
@@ -1158,6 +1162,8 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
       MisplacedVisibilityError(Lex().CurLoc, MisplacedVisibilityError::Where::OnParameter).raise();
       return nullptr;
     }
+    if (ReportTypeBeforeName("parameter", false))
+      return nullptr;
     if (Parser().CurTok != TOK_IDENTIFIER) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
                  "I expected a parameter name in the parameter list of " +
@@ -1502,6 +1508,8 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
 
   // Parse parameter list -- identical shape to ParseFuncDef()'s.
   while (Parser().CurTok != ')' && Parser().CurTok != TOK_EOF) {
+    if (ReportTypeBeforeName("parameter", false))
+      return nullptr;
     if (Parser().CurTok != TOK_IDENTIFIER) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
                  "I expected a parameter name in the parameter list of `" +
