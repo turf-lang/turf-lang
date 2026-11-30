@@ -1,4 +1,5 @@
 #include "analysis/AliasAnalysis.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "diagnostics/Errors.h"
 #include "diagnostics/SuggestionIndex.h"
@@ -37,17 +38,17 @@ const ResolverFunctionSymbol *callTarget(const ExprAST &Call,
     if (Args)
       for (const auto &A : FC->getArgs())
         Args->push_back(A.get());
-    return FC->getResolvedCallTarget();
+    return sem::getResolvedCallTarget(*FC);
   }
   const auto *MC = dynamic_cast<const MethodCallExprAST *>(&Call);
-  if (!MC || !MC->resolvedViaUFCS())
+  if (!MC || !sem::resolvedViaUFCS(*MC))
     return nullptr;
   if (Args) {
     Args->push_back(MC->getBase());
     for (const auto &A : MC->getArgs())
       Args->push_back(A.get());
   }
-  return MC->getResolvedCallTarget();
+  return sem::getResolvedCallTarget(*MC);
 }
 
 } // namespace
@@ -193,7 +194,7 @@ public:
 
   // An occurrence no parent below claimed: it may let the pointer out.
   void visitVariable(VariableExprAST &Node) override {
-    if (Node.getResolvedSymbol()) Escaped.insert(Node.getResolvedSymbol());
+    if (sem::getResolvedSymbol(Node)) Escaped.insert(sem::getResolvedSymbol(Node));
   }
 
   void visitAssignment(AssignmentExprAST &Node) override {
@@ -201,7 +202,7 @@ public:
   }
   void visitVarDecl(VarDeclExprAST &Node) override {
     if (const ExprAST *Init = Node.getInitializer())
-      bindSymbol(Node.getResolvedSymbol(), Init);
+      bindSymbol(sem::getResolvedSymbol(Node), Init);
   }
   void visitArrayAccess(ArrayAccessExprAST &Node) override {
     safeOrVisit(Node.getBase());
@@ -244,7 +245,7 @@ private:
   // `Target = Value` where Target may be a variable.
   void bind(const ExprAST *Target, const ExprAST *Value) {
     if (auto *V = dynamic_cast<const VariableExprAST *>(Target)) {
-      bindSymbol(V->getResolvedSymbol(), Value);
+      bindSymbol(sem::getResolvedSymbol(*V), Value);
       return;
     }
     // `a[i] = v`, `s.f = v`: v is stored, so it escapes (an acquiring call
@@ -257,7 +258,7 @@ private:
       Sites.push_back({Value, S});
       visitArgs(Value);
     } else if (auto *R = dynamic_cast<const VariableExprAST *>(Value)) {
-      unite(S, R->getResolvedSymbol());
+      unite(S, sem::getResolvedSymbol(*R));
     } else {
       visitChild(Value);
     }
@@ -283,7 +284,7 @@ private:
     }
     if (const ExprAST *Freed = OwnershipAnnotation::releasedArgument(Node)) {
       if (auto *V = dynamic_cast<const VariableExprAST *>(Freed))
-        if (V->getResolvedSymbol()) Released.insert(V->getResolvedSymbol());
+        if (sem::getResolvedSymbol(*V)) Released.insert(sem::getResolvedSymbol(*V));
       std::vector<const ExprAST *> Args;
       if (auto *FC = dynamic_cast<const FuncCallExprAST *>(&Node))
         for (const auto &A : FC->getArgs()) Args.push_back(A.get());
@@ -380,7 +381,7 @@ public:
     if (auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Of))
       Of = AA->getBase();
     auto *V = dynamic_cast<const VariableExprAST *>(Of);
-    const VariableSymbol *Sym = V ? V->getResolvedSymbol() : nullptr;
+    const VariableSymbol *Sym = V ? sem::getResolvedSymbol(*V) : nullptr;
     if (!Sym || !Sym->Type || Sym->Type->isPointer() || Sym->Type->isReference() ||
         Sym->Type->isNullableReference() || Sym->IsParameter)
       return S;
@@ -394,26 +395,26 @@ public:
   }
 
   void visitVarDecl(VarDeclExprAST &Node) override {
-    bind(Node.getResolvedSymbol(), Node.getInitializer());
+    bind(sem::getResolvedSymbol(Node), Node.getInitializer());
     visitChild(Node.getInitializer());
   }
   void visitAssignment(AssignmentExprAST &Node) override {
     if (auto *V = dynamic_cast<const VariableExprAST *>(Node.getLHS()))
-      bind(V->getResolvedSymbol(), Node.getRHS());
+      bind(sem::getResolvedSymbol(*V), Node.getRHS());
     else
       noteWrite(Node.getLHS(), Node.getLoc());
     ASTChildWalker::visitAssignment(Node);
   }
   void visitCompoundAssignment(CompoundAssignmentExprAST &Node) override {
     if (auto *V = dynamic_cast<const VariableExprAST *>(Node.getLHS()))
-      bind(V->getResolvedSymbol(), nullptr);
+      bind(sem::getResolvedSymbol(*V), nullptr);
     else
       noteWrite(Node.getLHS(), Node.getLoc());
     ASTChildWalker::visitCompoundAssignment(Node);
   }
   void visitPostfixExpr(PostfixExprAST &Node) override {
     if (auto *V = dynamic_cast<const VariableExprAST *>(Node.getOperand()))
-      bind(V->getResolvedSymbol(), nullptr);
+      bind(sem::getResolvedSymbol(*V), nullptr);
     else
       noteWrite(Node.getOperand(), Node.getLoc());
     ASTChildWalker::visitPostfixExpr(Node);
@@ -434,7 +435,7 @@ private:
     if (!S) return;
     Parent.try_emplace(S, S);
     if (auto *R = dynamic_cast<const VariableExprAST *>(Value)) {
-      if (const VariableSymbol *RS = R->getResolvedSymbol()) {
+      if (const VariableSymbol *RS = sem::getResolvedSymbol(*R)) {
         Parent.try_emplace(RS, RS);
         Parent[find(S)] = find(RS);
         if (RS->IsParameter) Bindings.push_back({RS, Source{}});
@@ -448,9 +449,9 @@ private:
     if (auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Target)) Base = AA->getBase();
     else if (auto *FA = dynamic_cast<const FieldAccessExprAST *>(Target)) Base = FA->getBase();
     auto *V = dynamic_cast<const VariableExprAST *>(Base);
-    if (V && V->getResolvedSymbol() && V->getResolvedSymbol()->Type &&
-        V->getResolvedSymbol()->Type->isPointer() && !V->getResolvedSymbol()->Type->isReference())
-      Writes.push_back({V->getResolvedSymbol(), Loc, V->getName()});
+    if (V && sem::getResolvedSymbol(*V) && sem::getResolvedSymbol(*V)->Type &&
+        sem::getResolvedSymbol(*V)->Type->isPointer() && !sem::getResolvedSymbol(*V)->Type->isReference())
+      Writes.push_back({sem::getResolvedSymbol(*V), Loc, V->getName()});
   }
   void noteFree(const ExprAST &Call) {
     const ExprAST *Freed = OwnershipAnnotation::releasedArgument(Call);
@@ -459,7 +460,7 @@ private:
     if (auto *MC = dynamic_cast<const MethodCallExprAST *>(&Call)) Loc = MC->getLoc();
     else Loc = static_cast<const FuncCallExprAST &>(Call).getLoc();
     if (auto *V = dynamic_cast<const VariableExprAST *>(Freed))
-      Frees.push_back({V->getResolvedSymbol(), Source{}, Loc, V->getName()});
+      Frees.push_back({sem::getResolvedSymbol(*V), Source{}, Loc, V->getName()});
     else
       Frees.push_back({nullptr, classify(Freed), Loc, ""});
   }
@@ -585,7 +586,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
   // Helper: get the resolved identity of a VariableExprAST (or nullptr)
   auto getVarSymbol = [](const VariableExprAST *V) -> VarKey {
     if (!V) return nullptr;
-    return V->getResolvedSymbol();
+    return sem::getResolvedSymbol(*V);
   };
 
   // Helper: does this call's resolved target declare `@ownership(acquires)`?
@@ -729,7 +730,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
 
       // VarDecl with initializer = malloc() or alias: mut p: ptr<int> = q;
       if (auto Vd = dynamic_cast<VarDeclExprAST *>(Stmt)) {
-        VarKey key = Vd->getResolvedSymbol();
+        VarKey key = sem::getResolvedSymbol(*Vd);
         if (key) {
           bool handled = false;
           if (isAcquire(Vd->getInitializer())) {

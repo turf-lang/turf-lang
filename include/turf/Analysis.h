@@ -43,6 +43,8 @@
 #ifndef TURF_ANALYSIS_H
 #define TURF_ANALYSIS_H
 
+#include "turf/ScopeAccessKind.h"
+
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -55,7 +57,6 @@ class TurfType;
 class ResolverSymbolTable;
 struct VariableSymbol;
 struct ResolverFunctionSymbol;
-enum class ScopeAccessKind; // sema/SemanticModel.h
 
 namespace turf {
 

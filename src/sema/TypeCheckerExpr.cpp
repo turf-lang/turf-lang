@@ -12,8 +12,10 @@
 
 #include "frontend/Parser.h" // IsLibStdWarningLocation
 #include "sema/Monomorphize.h"
+#include "sema/Decisions.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
+#include "analysis/AnalysisFacts.h"
 #include "sema/SpanLabels.h"
 
 // AST.h is needed for the full definition of every node type.
@@ -241,12 +243,12 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   // arguments have nothing to bind. (As a call's callee the name has neither
   // a symbol nor a function reference; visitFuncCall() checks the count.)
   if (!Node.TypeArgs.empty() &&
-      !(Node.resolvedFunctionRef() && !Node.resolvedFunctionRef()->TypeParams.empty()) &&
-      (Node.resolvedFunctionRef() || Node.resolvedSymbol() || Node.resolvedConstant() ||
+      !(sem::resolvedFunctionRef(Node) && !sem::resolvedFunctionRef(Node)->TypeParams.empty()) &&
+      (sem::resolvedFunctionRef(Node) || sem::resolvedSymbol(Node) || sem::resolvedConstant(Node) ||
        LoopVarTypes_.count(Name))) {
     reportError(Node.getLoc(), ErrCode::WrongTypeArgumentCount,
                 "`" + Name + "` " +
-                    (Node.resolvedFunctionRef()
+                    (sem::resolvedFunctionRef(Node)
                          ? std::string("is not generic, so it takes no type arguments.")
                          : std::string("is a variable, not a generic function, so it "
                                        "takes no type arguments.")),
@@ -268,15 +270,15 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   // 2. Read the type from the ResolvedSymbol pointer that the Resolver already
   //    attached to this node (Issue #5).  This is the primary lookup path
   //    in production (after the Resolver has run):
-  if (Node.resolvedSymbol() && Node.resolvedSymbol()->Type) {
-    setType(&Node, Node.resolvedSymbol()->Type);
+  if (sem::resolvedSymbol(Node) && sem::resolvedSymbol(Node)->Type) {
+    setType(&Node, sem::resolvedSymbol(Node)->Type);
     return;
   }
 
   // 2a. An `export immut` constant (no ResolvedSymbol -- see its field's
   //     doc comment in AST.h; the Resolver sets ResolvedConstant instead).
-  if (Node.resolvedConstant() && Node.resolvedConstant()->Type) {
-    setType(&Node, Node.resolvedConstant()->Type);
+  if (sem::resolvedConstant(Node) && sem::resolvedConstant(Node)->Type) {
+    setType(&Node, sem::resolvedConstant(Node)->Type);
     return;
   }
 
@@ -284,14 +286,14 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   //     Resolver to a real `fn` used as a VALUE (see ResolvedFunctionRef's
   //     doc comment in AST.h). Its type is the FuncType matching that
   //     function's own signature.
-  if (Node.resolvedFunctionRef()) {
+  if (sem::resolvedFunctionRef(Node)) {
     typeCaptureReads(Node);
-    if (!Node.resolvedFunctionRef()->TypeParams.empty()) {
+    if (!sem::resolvedFunctionRef(Node)->TypeParams.empty()) {
       typeGenericFunctionValue(Node);
       return;
     }
-    setType(&Node, std::make_shared<FuncType>(Node.resolvedFunctionRef()->ReturnType,
-                                              Node.resolvedFunctionRef()->paramTypes()));
+    setType(&Node, std::make_shared<FuncType>(sem::resolvedFunctionRef(Node)->ReturnType,
+                                              sem::resolvedFunctionRef(Node)->paramTypes()));
     return;
   }
 
@@ -307,7 +309,7 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
 
   // 3. Module qualifier (e.g. `io` in `io.printline(...)`).
   //    Module names have no variable type — leave the type as null (unknown).
-  if (!Node.resolvedModuleName().empty()) {
+  if (!sem::resolvedModuleName(Node).empty()) {
     setType(&Node, nullptr);
     return;
   }
@@ -328,12 +330,12 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
     if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->getSize() < 0)
       StackReferenceCaptureError(SpanLabels::spanOf(&Node, Node.getLoc()), Read->getName(),
                                  /*IsView=*/true)
-          .withRelated(toSourceLocation(Read->resolvedSymbol()->DeclLoc), "declared here")
+          .withRelated(toSourceLocation(sem::resolvedSymbol(*Read)->DeclLoc), "declared here")
           .raise();
 #endif
   }
-  auto *Lambda = const_cast<FuncDefExprAST *>(Node.resolvedFunctionRef()->Decl);
-  if (!Lambda || Lambda->captures().size() != Node.CaptureReads.size())
+  auto *Lambda = const_cast<FuncDefExprAST *>(sem::resolvedFunctionRef(Node)->Decl);
+  if (!Lambda || sem::captures(*Lambda).size() != Node.CaptureReads.size())
     return;
   // A generic lambda's captures are typed where its template is written (in
   // the generic function's own template, so `T` where `T` is captured); an
@@ -350,7 +352,7 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
   }
   for (size_t I = 0; I < Node.CaptureReads.size(); ++I)
     if (TurfTypePtr T = getType(Node.CaptureReads[I].get()))
-      Lambda->mutCaptures()[I].Type = T;
+      sem::mutCaptures(*Lambda)[I].Type = T;
 }
 
 bool TypeChecker::isHandleType(const TurfType *T) {
@@ -377,13 +379,13 @@ bool TypeChecker::isHandleType(const TurfType *T) {
 
 void TypeChecker::rejectCaptureWrite(const VariableExprAST *Root, const ExprAST *Target,
                                      SourceLocation Loc) {
-  if (!Root || !Root->resolvedSymbol() || !Root->resolvedSymbol()->IsCapture)
+  if (!Root || !sem::resolvedSymbol(*Root) || !sem::resolvedSymbol(*Root)->IsCapture)
     return;
-  if (Target != Root && isHandleType(Root->resolvedSymbol()->Type.get()))
+  if (Target != Root && isHandleType(sem::resolvedSymbol(*Root)->Type.get()))
     return;
 #ifndef TYPECHECKER_NO_ERRORS
   CapturedVariableAssignmentError(SpanLabels::spanOf(Root, Loc), Root->getName())
-      .withRelated(toSourceLocation(Root->resolvedSymbol()->DeclLoc), "declared here")
+      .withRelated(toSourceLocation(sem::resolvedSymbol(*Root)->DeclLoc), "declared here")
       .raise();
 #else
   throw std::runtime_error("CapturedVariableAssignmentError: " + Root->getName());
@@ -412,23 +414,23 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
   // opts into its own unary-not meaning. See notOperatorCandidates()'s
   // doc comment (ASTExpr.h) for why this is layered onto the existing
   // desugared shape instead of a real UnaryExprAST('!', ...) node.
-  if (Node.IsDesugaredNot && !Node.notOperatorCandidates().empty() && LhsTy) {
+  if (Node.IsDesugaredNot && !sem::notOperatorCandidates(Node).empty() && LhsTy) {
     TurfTypePtr NotResultTy;
-    for (const auto &C : Node.notOperatorCandidates()) {
+    for (const auto &C : sem::notOperatorCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {getType(Node.getLHS())}, /*RelaxSelf=*/false,
                                 &Node, Node.getLoc(), R)) {
-        if (Node.notOperatorTarget()) {
+        if (sem::notOperatorTarget(Node)) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator!(" + LhsTy->getName() +
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.setNotOperatorTarget(C);
+        sem::setNotOperatorTarget(Node, C);
         NotResultTy = R;
       }
     }
-    if (Node.notOperatorTarget()) {
+    if (sem::notOperatorTarget(Node)) {
       setType(&Node, NotResultTy);
       return;
     }
@@ -444,7 +446,7 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
 
   // Without a user `operator!`, `!x` is logical not and needs a bool, though
   // its desugared `x != true` shape would otherwise compare any numeric `x`.
-  if (Node.IsDesugaredNot && !Node.notOperatorTarget() && LhsTy &&
+  if (Node.IsDesugaredNot && !sem::notOperatorTarget(Node) && LhsTy &&
       !LhsTy->isBool()) {
     reportError(Node.getLoc(), ErrCode::ArithmeticOperand,
                 "I cannot use `!` on " + SpanLabels::aType(LhsTy) +
@@ -469,14 +471,14 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
   // declaration where BOTH operand types are builtin, so a user overload can
   // never shadow a builtin match here -- there is no ordering ambiguity to
   // resolve. Exact-type-match only (sameTypeExact, no numeric coercion).
-  if (isOverloadableBinaryOp(Op) && !Node.operatorCandidates().empty() &&
+  if (isOverloadableBinaryOp(Op) && !sem::operatorCandidates(Node).empty() &&
       LhsTy && RhsTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.operatorCandidates()) {
+    for (const auto &C : sem::operatorCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {getType(Node.getLHS()), getType(Node.getRHS())},
                                 /*RelaxSelf=*/false, &Node, Node.getLoc(), R)) {
-        if (Node.operatorTarget()) {
+        if (sem::operatorTarget(Node)) {
           // Two visible candidates with an identical operand-type signature
           // -- RFC §4.3's universal conflict rule, enforced here at the call
           // site (declaration-site detection needs RFC step 5's
@@ -488,11 +490,11 @@ void TypeChecker::visitBinary(BinaryExprAST &Node) {
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.setOperatorTarget(C);
+        sem::setOperatorTarget(Node, C);
         OpResultTy = R;
       }
     }
-    if (Node.operatorTarget()) {
+    if (sem::operatorTarget(Node)) {
       setType(&Node, OpResultTy);
       return;
     }
@@ -611,24 +613,24 @@ void TypeChecker::visitUnary(UnaryExprAST &Node) {
   // Resolver::validateOperatorDecl() already hard-rejects an all-builtin
   // operand, so a user overload can never shadow a builtin match here.
   // Exact-type-match only (F-OP-1, sameTypeExact, no numeric coercion).
-  if (isOverloadableUnaryOp(Op) && !Node.operatorCandidates().empty() &&
+  if (isOverloadableUnaryOp(Op) && !sem::operatorCandidates(Node).empty() &&
       OperandTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.operatorCandidates()) {
+    for (const auto &C : sem::operatorCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {OperandTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
-        if (Node.operatorTarget()) {
+        if (sem::operatorTarget(Node)) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpToDisplayString(Op) + "(" +
                           OperandTy->getName() + ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.setOperatorTarget(C);
+        sem::setOperatorTarget(Node, C);
         OpResultTy = R;
       }
     }
-    if (Node.operatorTarget()) {
+    if (sem::operatorTarget(Node)) {
       setType(&Node, OpResultTy);
       return;
     }
@@ -730,7 +732,7 @@ void TypeChecker::visitAddressOf(AddressOfExprAST &Node) {
     const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Op);
     const bool Addressable = dynamic_cast<const VariableExprAST *>(Op) ||
                              dynamic_cast<const FieldAccessExprAST *>(Op) ||
-                             (AA && !AA->indexGetTarget());
+                             (AA && !sem::indexGetTarget(*AA));
     if (!Addressable) {
       reportError(Node.getLoc(), ErrCode::NonAddressableExpression,
                   "I cannot take the address of this expression: only a "
@@ -765,7 +767,7 @@ TypeChecker::operatorIndexTemporaryRoot(const ExprAST *Place) {
   while (E) {
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
       // An `operator[]` READ is a call that returns the element by value.
-      if (AA->indexGetTarget())
+      if (sem::indexGetTarget(*AA))
         return IsPointerValued(AA) ? nullptr : AA;
       // A builtin index: addressable storage, unless it indexes a pointer
       // (then the element is the pointee's), in which case there is nothing
@@ -856,8 +858,8 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
   // immutable array would let later writes through `view` change it.
   if (const auto *LV = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
     const auto *LArr = dynamic_cast<const ArrayType *>(LhsTy.get());
-    if (LArr && LArr->getSize() < 0 && LV->getResolvedSymbol() &&
-        !LV->getResolvedSymbol()->IsImmutable &&
+    if (LArr && LArr->getSize() < 0 && sem::getResolvedSymbol(*LV) &&
+        !sem::getResolvedSymbol(*LV)->IsImmutable &&
         checkMutableViewSource(Node.getRHS(), Node.getLoc(), LV->getName())) {
       setType(&Node, nullptr);
       return;
@@ -896,33 +898,33 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
     auto *MutableArrAcc = const_cast<ArrayAccessExprAST *>(ArrAcc);
     TurfTypePtr ArrBaseTy = getType(ArrAcc->getBase());
     TurfTypePtr ArrIndexTy = getType(ArrAcc->getIndex());
-    if (!ArrAcc->indexSetCandidates().empty() && ArrBaseTy && ArrIndexTy && RhsTy) {
-      for (const auto &C : ArrAcc->indexSetCandidates()) {
+    if (!sem::indexSetCandidates(*ArrAcc).empty() && ArrBaseTy && ArrIndexTy && RhsTy) {
+      for (const auto &C : sem::indexSetCandidates(*ArrAcc)) {
         TurfTypePtr Unused;
         // The site is the ArrayAccessExprAST, not the assignment: it is the
         // node Codegen reads indexSetTarget() from.
         if (matchOperatorOverload(C, {ArrBaseTy, ArrIndexTy, RhsTy},
                                   /*RelaxSelf=*/true, MutableArrAcc,
                                   MutableArrAcc->getLoc(), Unused)) {
-          if (MutableArrAcc->indexSetTarget()) {
+          if (sem::indexSetTarget(*MutableArrAcc)) {
             reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                         "More than one visible `operator[]=(" + ArrBaseTy->getName() +
                             ", " + ArrIndexTy->getName() + ", " +
                             RhsTy->getName() + ")` matches here, so I cannot choose one.");
             break;
           }
-          MutableArrAcc->setIndexSetTarget(C);
+          sem::setIndexSetTarget(*MutableArrAcc, C);
         }
       }
-      HandledViaOperatorIndexSet = MutableArrAcc->indexSetTarget() != nullptr;
+      HandledViaOperatorIndexSet = sem::indexSetTarget(*MutableArrAcc) != nullptr;
       // LEC-006: a `[]=` that takes its container by reference exists to
       // MUTATE it (Map: put() changes len/cap). If the container is itself
       // the by-value result of another `[]`, that mutation hits a copy.
       // A by-value self (List) writes through its shared buffer and is fine.
       if (HandledViaOperatorIndexSet &&
-          !MutableArrAcc->indexSetTarget()->Params.empty() &&
-          MutableArrAcc->indexSetTarget()->Params[0].Type &&
-          MutableArrAcc->indexSetTarget()->Params[0].Type->isReference())
+          !sem::indexSetTarget(*MutableArrAcc)->Params.empty() &&
+          sem::indexSetTarget(*MutableArrAcc)->Params[0].Type &&
+          sem::indexSetTarget(*MutableArrAcc)->Params[0].Type->isReference())
         rejectOperatorTemporaryWrite(
             ArrAcc->getBase(), Node.getLoc(),
             "I cannot assign through `operator[]=` on what another "
@@ -954,8 +956,8 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
 #ifndef TYPECHECKER_NO_ERRORS
         {
           NullAssignmentError Err(Node.getLoc(), VarName, LhsTy->getName());
-          if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol())
-            Err.withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
+          if (LHSIsBareVariable && LHSVar && sem::resolvedSymbol(*LHSVar))
+            Err.withRelated(toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc),
                             "declared here");
           Err.raise();
         }
@@ -969,7 +971,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
     if (!typesCompatible(RhsTy.get(), LhsTy.get()) &&
         !literalAcquiresType(Node.getRHS(), LhsTy.get())) {
       std::vector<RelatedLocation> Related;
-      if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol()) {
+      if (LHSIsBareVariable && LHSVar && sem::resolvedSymbol(*LHSVar)) {
         // SEM-003 (§11.6's worked example): a `guess`-inferred variable's
         // declaration doesn't show its type in the source the way an
         // explicit annotation does, so the generic "declared here" note
@@ -977,7 +979,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
         // name the inferred type directly instead.
         // DX-5: a written type is where the expectation came from, and
         // the span points at it.
-        const VariableSymbol &Sym = *LHSVar->resolvedSymbol();
+        const VariableSymbol &Sym = *sem::resolvedSymbol(*LHSVar);
         if (Sym.WasGuessInferred) {
           Related.push_back({toSourceLocation(Sym.DeclLoc),
                              "'" + LHSVar->getName() + "' was inferred as '" +
@@ -1004,13 +1006,13 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
       // model no matter how much surrounding context it is shown.
       SLM::DiagnosticHints Hints;
       const auto *RHSVar = dynamic_cast<const VariableExprAST *>(Node.getRHS());
-      if (LHSIsBareVariable && LHSVar && LHSVar->resolvedSymbol() &&
-          LHSVar->resolvedSymbol()->WasGuessInferred)
+      if (LHSIsBareVariable && LHSVar && sem::resolvedSymbol(*LHSVar) &&
+          sem::resolvedSymbol(*LHSVar)->WasGuessInferred)
         Hints.KnownTypes.push_back(
             "'" + LHSVar->getName() + "' (assignment target) was declared "
             "with 'guess' and inferred as '" + LhsTy->getName() + "'.");
-      if (RHSVar && RHSVar->resolvedSymbol() &&
-          RHSVar->resolvedSymbol()->WasGuessInferred)
+      if (RHSVar && sem::resolvedSymbol(*RHSVar) &&
+          sem::resolvedSymbol(*RHSVar)->WasGuessInferred)
         Hints.KnownTypes.push_back(
             "'" + RHSVar->getName() + "' (assigned value) was declared "
             "with 'guess' and inferred as '" + RhsTy->getName() + "'.");
@@ -1059,24 +1061,24 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
-    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
+    if (sem::resolvedSymbol(*LHSVar) && sem::resolvedSymbol(*LHSVar)->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
+              toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->resolvedConstant()) {
+    } else if (sem::resolvedConstant(*LHSVar)) {
       // `export immut` constants are always immutable (export mut isn't
       // supported yet -- see ExportMutNotSupportedError) and have no
       // ResolvedSymbol to hang the check above off of.
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1138,25 +1140,25 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   // branch of this function -- there is no second evaluation to worry
   // about, unlike a literal `a = a op b` AST rewrite would have caused
   // (§13.5's explicit concern) if this had chosen that route instead.
-  if (isOverloadableBinaryOp(Op) && !Node.operatorCandidates().empty() &&
+  if (isOverloadableBinaryOp(Op) && !sem::operatorCandidates(Node).empty() &&
       LhsTy && RhsTy) {
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.operatorCandidates()) {
+    for (const auto &C : sem::operatorCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {LhsTy, RhsTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
-        if (Node.operatorTarget()) {
+        if (sem::operatorTarget(Node)) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpToDisplayString(Op) + "=(" +
                           LhsTy->getName() + ", " + RhsTy->getName() +
                           ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.setOperatorTarget(C);
+        sem::setOperatorTarget(Node, C);
         OpResultTy = R;
       }
     }
-    if (Node.operatorTarget()) {
+    if (sem::operatorTarget(Node)) {
       // F-OP-2: `a op= b` desugars to `a = a op b` -- the ASSIGNED type is
       // therefore the operator's OWN return type, not necessarily LhsTy
       // (mirrors ordinary compound assignment's own typesCompatible(
@@ -1284,8 +1286,8 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
       if (!typesCompatible(ResultTy.get(), LhsTy.get())) {
         const VariableExprAST *LHSVar_early = findRootVariable(Node.getLHS());
         std::vector<RelatedLocation> Related;
-        if (LHSVar_early && LHSVar_early->resolvedSymbol())
-          Related.push_back({toSourceLocation(LHSVar_early->resolvedSymbol()->DeclLoc),
+        if (LHSVar_early && sem::resolvedSymbol(*LHSVar_early))
+          Related.push_back({toSourceLocation(sem::resolvedSymbol(*LHSVar_early)->DeclLoc),
                              "declared here"});
         reportError(Node.getLoc(), ErrCode::TypeMismatch,
                     "I cannot store " + SpanLabels::aType(ResultTy) + " back in " +
@@ -1301,21 +1303,21 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getLHS(), Node.getLoc());
-    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
+    if (sem::resolvedSymbol(*LHSVar) && sem::resolvedSymbol(*LHSVar)->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
+              toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->resolvedConstant()) {
+    } else if (sem::resolvedConstant(*LHSVar)) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1398,25 +1400,25 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
   // returns differs by direction), but the overload's return type must
   // match OpTy exactly for the implicit store-back to be sound.
   bool HandledViaOperator = false;
-  if (!Node.operatorCandidates().empty() && OpTy) {
+  if (!sem::operatorCandidates(Node).empty() && OpTy) {
     TurfTypePtr IntTy = TurfInt();
     TurfTypePtr OpResultTy;
-    for (const auto &C : Node.operatorCandidates()) {
+    for (const auto &C : sem::operatorCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {OpTy, IntTy}, /*RelaxSelf=*/false, &Node,
                                 Node.getLoc(), R)) {
         OpResultTy = R;
-        if (Node.operatorTarget()) {
+        if (sem::operatorTarget(Node)) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator " + OpSpelling + "(" +
                           OpTy->getName() + ", int)` matches this " + std::string(Dir) +
                           ", so I cannot choose one.");
           break;
         }
-        Node.setOperatorTarget(C);
+        sem::setOperatorTarget(Node, C);
       }
     }
-    if (Node.operatorTarget()) {
+    if (sem::operatorTarget(Node)) {
       if (OpResultTy && !sameTypeExact(OpResultTy.get(), OpTy.get())) {
         reportError(Node.getLoc(), ErrCode::TypeMismatch,
                     "`operator " + OpSpelling + "` returns " +
@@ -1472,21 +1474,21 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
 
   if (LHSVar) {
     rejectCaptureWrite(LHSVar, Node.getOperand(), Node.getLoc());
-    if (LHSVar->resolvedSymbol() && LHSVar->resolvedSymbol()->IsImmutable) {
+    if (sem::resolvedSymbol(*LHSVar) && sem::resolvedSymbol(*LHSVar)->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withMutableDeclarationFix(
-              toSourceLocation(LHSVar->resolvedSymbol()->DeclLoc))
+              toSourceLocation(sem::resolvedSymbol(*LHSVar)->DeclLoc))
           .raise();
 #else
       throw std::runtime_error("ImmutableAssignmentError: " + LHSVar->getName());
 #endif
-    } else if (LHSVar->resolvedConstant()) {
+    } else if (sem::resolvedConstant(*LHSVar)) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(LHSVar->resolvedConstant()->DeclLoc),
+          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1677,7 +1679,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
       ((DestTy->isReference() && !DestTy->isNullableReference()) || CopyOut) &&
       NullablePlace::isPlace(Node.getOperand()) &&
       !dynamic_cast<const VariableExprAST *>(Node.getOperand()))
-    const_cast<ExprAST *>(Node.getOperand())->NeedsNonNull = true;
+    markNeedsNonNull(Node.getOperand()->getNodeID());
   if (OperandTy && OperandTy->isNullableReference() && DestTy &&
       ((DestTy->isReference() && !DestTy->isNullableReference()) || CopyOut) &&
       !NullablePlace::isPlace(Node.getOperand())) {
@@ -1817,7 +1819,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
 
   // Determine if the subject is a string (selects strcmp chain in codegen)
   bool IsStringSubject = SubjectTy && SubjectTy->isNamed("string");
-  Node.SubjectIsString = IsStringSubject;
+  sem::setFact(Node, SemanticModel::Fact::SubjectIsString, IsStringSubject);
 
   // Collect the name for error reporting
   std::string SubjectTypeName =
@@ -1908,7 +1910,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
         // so by returning false), but an unguarded one whose fields all match
         // anything covers its whole variant.
         if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(PatExpr.get());
-            EV && !Guard && EV->FieldsIrrefutable)
+            EV && !Guard && sem::fact(*EV, SemanticModel::Fact::FieldsIrrefutable))
           if (const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead()))
             CoveredValues.insert(Head->getRightName());
       } else {
@@ -2045,7 +2047,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   //    through to "no arm ran" (existing behaviour; rejecting it would add
   //    no soundness, only breakage).
   bool IsEnum = SubjectTy && SubjectTy->isEnum();
-  Node.SubjectIsEnum = IsEnum;
+  sem::setFact(Node, SemanticModel::Fact::SubjectIsEnum, IsEnum);
 
   const TurfEnumType* ET = IsEnum
       ? dynamic_cast<const TurfEnumType*>(SubjectTy.get()) : nullptr;
@@ -2112,7 +2114,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
           .raise();
     }
   }
-  Node.Exhaustive = Covered;
+  sem::setFact(Node, SemanticModel::Fact::Exhaustive, Covered);
 
   // 5. Empty compare{} warning was already emitted by the Parser
   setType(&Node, TurfVoid());

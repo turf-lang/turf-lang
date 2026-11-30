@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
@@ -63,7 +64,7 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // A diagnostic about the type points at the type, not at `mut`.
   const SourceLocation &NameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
   const SourceLocation &TypeAt = Node.getTypeLoc().Line > 0 ? Node.getTypeLoc() : NameAt;
-  validateNamedType(Node.getTypePtr(), TypeAt, CurrentFuncTypeParams_);
+  validateNamedType(sem::declaredTypePtr(Node), TypeAt, CurrentFuncTypeParams_);
 
   // Rewrite a bare `T` (or `T*`, `T[]`, `List<T>`, ...) in this local
   // variable's declared type into a real TurfGenericParamType, exactly like
@@ -83,9 +84,9 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // always handled this correctly (T erases to a plain 64-bit slot).
   // Non-generic contexts (CurrentFuncTypeParams_ empty) are a no-op, same
   // guard substituteTypeParams() already has internally.
-  if (auto Resolved = substituteTypeParams(Node.getTypePtr(), CurrentFuncTypeParams_);
-      Resolved != Node.getTypePtr())
-    Node.setResolvedType(std::move(Resolved));
+  if (auto Resolved = substituteTypeParams(sem::declaredTypePtr(Node), CurrentFuncTypeParams_);
+      Resolved != sem::declaredTypePtr(Node))
+    sem::setResolvedType(Node, std::move(Resolved));
 
   // 1. Resolve the initializer expression before registering the new name.
   //    This prevents `int x = x;` from passing the resolver.
@@ -99,11 +100,11 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
     // The variable is declared at its name: "declared here" notes and the
     // unused-variable warning point there.
     ResolverSourceLocation Loc{NameAt.Line, NameAt.Col};
-    Node.setResolvedSymbol(SymTable_.declareVariable(Node.getName(), Node.getTypePtr(), Loc, Node.isImmutable()));
+    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getName(), sem::declaredTypePtr(Node), Loc, Node.isImmutable()));
     if (const SourceLocation &T = Node.getTypeLoc();
-        Node.resolvedSymbol() && T.EndCol > T.Col && T.EndLine == T.Line) {
-      Node.resolvedSymbol()->TypeLoc = {T.Line, T.Col};
-      Node.resolvedSymbol()->TypeEndCol = T.EndCol;
+        sem::resolvedSymbol(Node) && T.EndCol > T.Col && T.EndLine == T.Line) {
+      sem::resolvedSymbol(Node)->TypeLoc = {T.Line, T.Col};
+      sem::resolvedSymbol(Node)->TypeEndCol = T.EndCol;
     }
   } catch (const std::runtime_error &) {
     // The name is already in the current scope — emit a rich diagnostic.
@@ -186,7 +187,7 @@ void Resolver::visitFor(ForExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    Node.setResolvedLoopVar(SymTable_.declareVariable(Node.getVarName(), TurfInt(), Loc));
+    sem::setResolvedLoopVar(Node, SymTable_.declareVariable(Node.getVarName(), TurfInt(), Loc));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getVarName());
     SourceLocation ErrLoc = Node.getLoc();
@@ -239,7 +240,7 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
   // (`int`) was taken at its word: `f(x)` on an element of an array of
   // function values was E135 "variable of type 'int'".
   try {
-    Node.setResolvedValueVar(
+    sem::setResolvedValueVar(Node, 
         SymTable_.declareVariable(Node.getValueVarName(), TurfGuess(),
                                   Node.ValueVarLoc.Line > 0
                                       ? ResolverSourceLocation{Node.ValueVarLoc.Line,
@@ -266,7 +267,7 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
   // declareVariable()'s same-scope-duplicate throw below.
   if (Node.hasIndexVar()) {
     try {
-      Node.setResolvedIndexVar(
+      sem::setResolvedIndexVar(Node, 
           SymTable_.declareVariable(Node.getIndexVarName(), TurfInt(),
                                     Node.IndexVarLoc.Line > 0
                                         ? ResolverSourceLocation{Node.IndexVarLoc.Line,
@@ -315,7 +316,7 @@ void Resolver::visitReturn(ReturnExprAST &Node) {
   // the warning this feeds (NeverReturnsErrorWarning) only ever suppresses.
   if (const auto *Val = Node.getVal()) {
     if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(Val)) {
-      for (const auto &Candidate : Call->callCandidates())
+      for (const auto &Candidate : sem::callCandidates(*Call))
         if (Candidate && Candidate->ReturnType && Candidate->ReturnType->isErrorUnion())
           ReturnPassesFallible_ = true;
     } else if (dynamic_cast<const MethodCallExprAST *>(Val)) {

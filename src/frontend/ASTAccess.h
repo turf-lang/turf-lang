@@ -7,7 +7,6 @@
 
 #include <unordered_map>
 
-
 // Call to a user-defined function: name(arg1, arg2, ...)
 class FuncCallExprAST : public ExprAST {
   std::unique_ptr<ExprAST> Callee;
@@ -29,91 +28,12 @@ public:
   // node id (F-S3); these read and record it. A clone is a new node, so it
   // starts with nothing decided.
 
-  /// All overloads matching the call name (the Resolver). The TypeChecker
-  /// narrows them to one.
-  const FunctionSymbolList &callCandidates() const {
-    return ReadModel().candidates(getNodeID(), OverloadSite::Call);
-  }
-  FunctionSymbolList &mutCallCandidates() const {
-    return WriteModel().candidatesFor(getNodeID(), OverloadSite::Call);
-  }
 
-  /// The single overload selected by TypeChecker::visitFuncCall() after
-  /// narrowing callCandidates() to one match (arity + type compatible).
-  /// For bare intrinsics (typeof, sizeof, …) this is left null — the
-  /// TypeChecker still sets the node's type directly.
-  /// A tool reads it through the facade (AnalysisResult::functionOf()).
-  const std::shared_ptr<ResolverFunctionSymbol> &resolvedCallTarget() const {
-    return ReadModel().target(getNodeID(), OverloadSite::Call);
-  }
-  void setResolvedCallTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
-    WriteModel().setTarget(getNodeID(), OverloadSite::Call, std::move(Fn));
-  }
-  const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return resolvedCallTarget().get();
-  }
 
-  /// Which language-level bare intrinsic (`heap`, `typeof`, `gc_alloc`, ...)
-  /// this call is, or BareIntrinsic::None. Set by the Resolver ONLY when no
-  /// declared function of the callee's name exists, so a program's own
-  /// `heap()` is an ordinary call and never this. Every pass after the
-  /// Resolver reads this tag instead of comparing the callee's name
-  /// (src/sema/Intrinsics.h).
-  BareIntrinsic resolvedIntrinsic() const { return ReadModel().intrinsic(getNodeID()); }
-  void setResolvedIntrinsic(BareIntrinsic I) const { WriteModel().setIntrinsic(getNodeID(), I); }
-  bool isIntrinsic(BareIntrinsic I) const { return resolvedIntrinsic() == I; }
 
-  /// The function type of a callee that is neither a name nor `Left::Right`
-  /// (`pick()("x")`, `ops[0](1)`): TypeChecker::visitFuncCall() sets it when
-  /// the call checks, and Codegen calls through the callee's value with it.
-  /// Null for every other call.
-  TurfTypePtr indirectCalleeType() const { return ReadModel().indirectCalleeType(getNodeID()); }
-  void setIndirectCalleeType(TurfTypePtr Ty) const {
-    WriteModel().setIndirectCalleeType(getNodeID(), std::move(Ty));
-  }
 
-  /// TYPE-002 (docs/development/changes/TYPE-002.md, S11b): the concrete
-  /// type-parameter-name -> concrete-type map TypeChecker::visitFuncCall()
-  /// builds via collectGenericSubstitution() to resolve this call's return
-  /// type (TypeCheckerCall.cpp). Empty for the overwhelming majority of
-  /// calls, which aren't generic at all -- an empty map is not itself an
-  /// instantiation request.
-  const GenericSubstitutionMap &genericSubstitution() const {
-    return ReadModel().substitution(getNodeID());
-  }
-  void setGenericSubstitution(GenericSubstitutionMap Subst) const {
-    WriteModel().substitutionFor(getNodeID()) = std::move(Subst);
-  }
 
-  /// TYPE-002 (S13b): for a `StructName::default()`/`StructName::new(...)`
-  /// construction call (ScopeAccessKind::DefaultConstruct/ConstructorCall),
-  /// the CONCRETE instantiation type (`Box<Big>`, not the bare `Box` the
-  /// call's own type is -- U-5, docs/development/changes/TYPE-002.md: a
-  /// construction call cannot carry its own type argument, only the type
-  /// written or expected where it goes, or (LG-3) its own arguments). Null
-  /// for every other call. Read by FuncCallExprAST::codegen()'s
-  /// DefaultConstruct/ConstructorCall branch (CodegenFunc.cpp) so the alloca
-  /// it builds uses the per-instantiation TurfStructType
-  /// (drainStructRequests(), S13a) instead of the shared base struct.
-  TurfTypePtr constructedType() const { return ReadModel().constructedType(getNodeID()); }
-  /// LG-3: constructedType() came from the call's own arguments
-  /// (TypeChecker::inferConstructedType()), not from a written or expected
-  /// type, so a parameter it is passed to may still widen it (`Box::new(6)`
-  /// for a `Box<double>`): noteConstructed() replaces it then.
-  bool constructedTypeInferred() const {
-    return ReadModel().constructedTypeInferred(getNodeID());
-  }
-  void setConstructedType(TurfTypePtr Ty, bool Inferred = false) const {
-    WriteModel().setConstructedType(getNodeID(), std::move(Ty), Inferred);
-  }
 
-  /// `typeof(x)`: the TypeChecker's type for `x`, which Codegen names. Null
-  /// when the type is still open (a generic body); Codegen then reads the
-  /// operand's type from the model.
-  TurfTypePtr typeOfOperand() const { return ReadModel().typeOfOperand(getNodeID()); }
-  void setTypeOfOperand(TurfTypePtr Ty) const {
-    WriteModel().setTypeOfOperand(getNodeID(), std::move(Ty));
-  }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFuncCall(*this); }
@@ -129,7 +49,6 @@ public:
 
 // ScopeAccessKind (what a `Left::Right` turns out to mean) is in
 // sema/SemanticModel.h: the Resolver decides it, and the model holds it.
-
 
 // `Left::Right` -- the general namespace-resolution operator. Originally
 // only ever meant an enum-variant reference (EnumName::Variant); now also
@@ -164,35 +83,8 @@ class ScopeAccessExprAST : public ExprAST {
     // identity is its bare spelling, so the text alone can't say "done".
     bool LeftIsTypeIdentity = false;
 public:
-    // What the Resolver (visitScopeAccess / visitFuncCall for the call
-    // form) decided this node refers to, in the SemanticModel (F-S3).
-    // Unresolved until then, and in a clone until it is resolved. A tool
-    // reads it through the facade (AnalysisResult::scopeKindOf()).
-    ScopeAccessKind resolvedKind() const { return ReadModel().scopeKind(getNodeID()); }
-    void setResolvedKind(ScopeAccessKind K) const { WriteModel().setScopeKind(getNodeID(), K); }
 
-    /// Set by the Resolver on a bare `ErrorType::Variant` that is a direct
-    /// operand of `==`/`!=` or the head of a pattern, where only the variant's
-    /// IDENTITY is read. Only there may it name a variant that has payload
-    /// fields: anywhere else a bare reference is a value, and a variant with
-    /// fields has no value without its payload (LEC-004, FREEZE.md §6.18).
-    bool isTagOperand() const {
-      return ReadModel().fact(getNodeID(), SemanticModel::NameFact::TagOperand);
-    }
-    void setTagOperand(bool On) const {
-      WriteModel().setFact(getNodeID(), SemanticModel::NameFact::TagOperand, On);
-    }
 
-    /// The constant a `module::CONST` value reference reads, when
-    /// resolvedKind() == ModuleConstantRef -- see
-    /// VariableExprAST::resolvedConstant()'s doc comment for the storage-
-    /// lifetime reasoning, identical here.
-    const ResolverConstantSymbol *resolvedConstant() const {
-      return ReadModel().constant(getNodeID());
-    }
-    void setResolvedConstant(const ResolverConstantSymbol *C) const {
-      WriteModel().setConstant(getNodeID(), C);
-    }
 
     ScopeAccessExprAST(SourceLocation Loc, std::string LeftName,
                        SourceLocation LeftLoc, std::string RightName,
@@ -287,7 +179,6 @@ class ArrayLiteralExprAST : public ExprAST {
   SourceLocation Loc;
 
 public:
-  TurfTypePtr CachedType;
   ArrayLiteralExprAST(SourceLocation Loc, std::vector<std::unique_ptr<ExprAST>> Elements)
       : Elements(std::move(Elements)), Loc(Loc) {}
 
@@ -301,7 +192,6 @@ public:
     for (const auto &E : Elements)
       ClonedElements.push_back(CloneExprAST(E.get()));
     auto Cloned = std::make_unique<ArrayLiteralExprAST>(Loc, std::move(ClonedElements));
-    Cloned->CachedType = CachedType;
     return Cloned;
   }
 };
@@ -321,42 +211,7 @@ public:
   const ExprAST *getBase() const { return Base.get(); }
   const ExprAST *getIndex() const { return Index.get(); }
 
-  /// LANG-001: `operator[]` (read) candidates -- gathered by
-  /// Resolver::visitArrayAccess() whenever the base ISN'T already a real
-  /// array/pointer/string (those keep their builtin indexing; a struct base
-  /// is the only case an `operator[]` overload can apply to). The
-  /// TypeChecker's choice is indexGetTarget(). In the SemanticModel, by node
-  /// id (F-S3), like BinaryExprAST's operator overloads.
-  const FunctionSymbolList &indexGetCandidates() const {
-    return ReadModel().candidates(getNodeID(), OverloadSite::IndexGet);
-  }
-  FunctionSymbolList &mutIndexGetCandidates() const {
-    return WriteModel().candidatesFor(getNodeID(), OverloadSite::IndexGet);
-  }
-  const std::shared_ptr<ResolverFunctionSymbol> &indexGetTarget() const {
-    return ReadModel().target(getNodeID(), OverloadSite::IndexGet);
-  }
-  void setIndexGetTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
-    WriteModel().setTarget(getNodeID(), OverloadSite::IndexGet, std::move(Fn));
-  }
 
-  /// `operator[]=` (write) candidates -- gathered alongside the read
-  /// candidates above (the Resolver can't yet know whether THIS particular
-  /// access will end up as an assignment target; that's decided later, in
-  /// TypeChecker::visitAssignment(), by exact-matching (BaseType, IndexType,
-  /// RHSType) against these). Never consulted by an ordinary read.
-  const FunctionSymbolList &indexSetCandidates() const {
-    return ReadModel().candidates(getNodeID(), OverloadSite::IndexSet);
-  }
-  FunctionSymbolList &mutIndexSetCandidates() const {
-    return WriteModel().candidatesFor(getNodeID(), OverloadSite::IndexSet);
-  }
-  const std::shared_ptr<ResolverFunctionSymbol> &indexSetTarget() const {
-    return ReadModel().target(getNodeID(), OverloadSite::IndexSet);
-  }
-  void setIndexSetTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
-    WriteModel().setTarget(getNodeID(), OverloadSite::IndexSet, std::move(Fn));
-  }
 
   llvm::Value *codegen() override;
   llvm::Value *codegenLValue() override;
@@ -427,71 +282,14 @@ public:
   const std::string &getMethod() const { return Method; }
   const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return Args; }
 
-  /// The single overload selected by TypeChecker::visitMethodCall() after
-  /// narrowing module-qualified candidates (e.g. io.printline), in the
-  /// SemanticModel (F-S3). A tool reads it through the facade
-  /// (AnalysisResult::functionOf()).
-  const std::shared_ptr<ResolverFunctionSymbol> &resolvedCallTarget() const {
-    return ReadModel().target(getNodeID(), OverloadSite::Call);
-  }
-  void setResolvedCallTarget(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
-    WriteModel().setTarget(getNodeID(), OverloadSite::Call, std::move(Fn));
-  }
-  const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return resolvedCallTarget().get();
-  }
 
   // How this call lowers, decided by TypeChecker::visitMethodCall() and kept
   // in the SemanticModel by node id (F-S3); a clone starts with none of it.
 
-  /// True when the TypeChecker resolved this call via UFCS (a free function
-  /// taking the receiver as its first argument, per
-  /// STRING_UFCS_OPERATOR_CHAR_RFC.md §5) rather than a bound struct method.
-  /// Codegen passes the receiver by value, like an ordinary argument, instead
-  /// of the self pointer every bound method takes.
-  bool resolvedViaUFCS() const { return lowers(MethodCallLowering::ViaUFCS); }
-  void setResolvedViaUFCS(bool On) const { setLowers(MethodCallLowering::ViaUFCS, On); }
 
-  /// True when the UFCS callee takes a struct and the receiver is a pointer
-  /// to it (`self.f()` inside a method): Codegen loads the receiver and
-  /// passes the value (TypeChecker::tryUFCSOnReceiver()).
-  bool ufcsLoadsReceiver() const { return lowers(MethodCallLowering::UFCSLoadsReceiver); }
-  void setUFCSLoadsReceiver(bool On) const {
-    setLowers(MethodCallLowering::UFCSLoadsReceiver, On);
-  }
 
-  /// True once the TypeChecker confirms this is a `.transition(State)` call
-  /// on a `TurfMachineType`-typed receiver (src/sema/Types.h). A machine
-  /// transition lowers to a plain store or a runtime-guarded switch, never an
-  /// ordinary call.
-  bool isMachineTransition() const { return lowers(MethodCallLowering::MachineTransition); }
-  void setMachineTransition(bool On) const {
-    setLowers(MethodCallLowering::MachineTransition, On);
-  }
 
-  /// True only when isMachineTransition() AND TypeChecker::visitCompare()
-  /// statically narrowed the receiver to one state for the compare arm this
-  /// call sits in, and the declared edge exists (MachineNarrowStack_):
-  /// Codegen emits a plain store with no runtime guard.
-  bool transitionCompileTimeProven() const {
-    return lowers(MethodCallLowering::TransitionCompileTimeProven);
-  }
-  void setTransitionCompileTimeProven(bool On) const {
-    setLowers(MethodCallLowering::TransitionCompileTimeProven, On);
-  }
 
-  /// TYPE-002 (docs/development/changes/TYPE-002.md, S11b): mirrors
-  /// FuncCallExprAST::genericSubstitution(), but built from the RECEIVER's
-  /// own GenericType (e.g. `l: List<int>` => T=int) by
-  /// TypeChecker::visitMethodCall, not by unifying arguments against declared
-  /// parameter types. Empty for a non-generic method call or a call on a
-  /// non-generic struct.
-  const GenericSubstitutionMap &genericSubstitution() const {
-    return ReadModel().substitution(getNodeID());
-  }
-  void setGenericSubstitution(GenericSubstitutionMap Subst) const {
-    WriteModel().substitutionFor(getNodeID()) = std::move(Subst);
-  }
 
   /// LG-2: `obj.method::<T>(...)` -- type arguments written for a generic
   /// function called through UFCS. Empty for every other method call.
@@ -510,10 +308,6 @@ public:
   }
 
 private:
-  bool lowers(MethodCallLowering L) const { return ReadModel().lowering(getNodeID(), L); }
-  void setLowers(MethodCallLowering L, bool On) const {
-    WriteModel().setLowering(getNodeID(), L, On);
-  }
 };
 
 #endif

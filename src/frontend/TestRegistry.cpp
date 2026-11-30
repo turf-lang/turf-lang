@@ -1,6 +1,7 @@
 // TDP-2-006: the `@test` functions one compile has seen. See TestRegistry.h.
 
 #include "frontend/TestRegistry.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h"
 
@@ -76,7 +77,7 @@ void noteTest(const FuncDefExprAST &F) {
   T.DeclLoc = F.getLoc();
   T.BodyEnd = F.BodyEnd;
   T.SpecOk = TestAnnotation::parse(*Ann, T.Spec).empty();
-  T.ReturnsError = F.getReturnType() && F.getReturnType()->isErrorUnion();
+  T.ReturnsError = sem::returnType(F) && sem::returnType(F)->isErrorUnion();
   g_State.Tests.push_back(std::move(T));
 }
 

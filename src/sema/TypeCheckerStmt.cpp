@@ -11,6 +11,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 
 // AST.h is needed for the full definition of every node type.
@@ -44,7 +45,7 @@ const VariableSymbol *nullableVar(const ExprAST *E) {
   const auto *VE = dynamic_cast<const VariableExprAST *>(E);
   if (!VE)
     return nullptr;
-  const VariableSymbol *Sym = VE->getResolvedSymbol();
+  const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
   return Sym && Sym->Type && Sym->Type->isNullableReference() ? Sym : nullptr;
 }
 
@@ -66,7 +67,7 @@ public:
     ASTChildWalker::visitFieldAccess(N);
   }
   void visitMethodCall(MethodCallExprAST &N) override {
-    if (N.getResolvedCallTarget() && (!N.resolvedViaUFCS() || N.ufcsLoadsReceiver()))
+    if (sem::getResolvedCallTarget(N) && (!sem::resolvedViaUFCS(N) || sem::ufcsLoadsReceiver(N)))
       if (const VariableSymbol *S = nullableVar(N.getBase()))
         Uses.push_back({S, S->Name, N.getMethod(), N.getLoc(), DeferredNullableUse::Method});
     ASTChildWalker::visitMethodCall(N);
@@ -360,8 +361,8 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   // TurfInt(), `for x in 0.0..3.0 step x += 1.0 { ... }` hung at run time:
   // `x += 1.0` added 1 to the double's bit pattern instead of 1.0 to its
   // value.
-  if (Node.resolvedLoopVar())
-    Node.resolvedLoopVar()->Type = LoopVarTy;
+  if (sem::resolvedLoopVar(Node))
+    sem::resolvedLoopVar(Node)->Type = LoopVarTy;
 
   if (Node.getStep())
     const_cast<ExprAST *>(Node.getStep())->accept(*this);
@@ -422,10 +423,10 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   // Same reasoning as visitFor(): LoopVarTypes_ only affects
   // visitVariable()'s answer, so the symbols' types are updated too.
   LoopVarTypes_[Node.getValueVarName()] = ElemTy;
-  if (Node.resolvedValueVar())
-    Node.resolvedValueVar()->Type = ElemTy;
-  if (Node.hasIndexVar() && Node.resolvedIndexVar())
-    Node.resolvedIndexVar()->Type = TurfInt();
+  if (sem::resolvedValueVar(Node))
+    sem::resolvedValueVar(Node)->Type = ElemTy;
+  if (Node.hasIndexVar() && sem::resolvedIndexVar(Node))
+    sem::resolvedIndexVar(Node)->Type = TurfInt();
 
   if (Node.getBody()) {
     ControlScope Scope(*this, /*Loop=*/true);
@@ -546,7 +547,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
         if (!Compatible && RetTy->isErrorUnion() &&
             typesCompatible(RetTy.get(), Declared)) {
           Compatible = true;
-          Node.PassesThroughFallible = true;
+          sem::setFact(Node, SemanticModel::Fact::PassesThroughFallible);
         }
       } else {
         Compatible = typesCompatible(RetTy.get(), Declared) ||

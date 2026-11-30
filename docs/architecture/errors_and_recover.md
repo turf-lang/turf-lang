@@ -351,9 +351,9 @@ fn twice(n: int): !int {
 ### 1.11 The pass-through `return`
 
 `return f();` where `f(): !T` and the enclosing function returns exactly `!T`
-returns the fallible value as it is (`ReturnExprAST::PassesThroughFallible`, set
-by `TypeChecker::visitReturn()` and read by Codegen, which cannot tell it from
-`return g(x);` by shape). It never unwraps or converts: nothing implicitly turns a
+returns the fallible value as it is (the `PassesThroughFallible` fact, recorded in
+the `SemanticModel` by `TypeChecker::visitReturn()` and read by Codegen, which
+cannot tell it from `return g(x);` by shape). It never unwraps or converts: nothing implicitly turns a
 `!T` into a `T`, and a `!T` becomes a `T` only through `recover` or `try`, each
 explicit at the call site.
 
@@ -403,8 +403,9 @@ that the rest of the pipeline treats as authoritative; see
 *own*, separately parsed AST. What the two decide is kept in the compilation's
 `SemanticModel` by node id, so Codegen reads what was decided about the tree it
 lowers and never a fact recorded on the other: the error system reads
-`ScopeAccessExprAST::resolvedKind()`, `RecoverExprAST::ResolvedSuccessType`,
-`TryExprAST::ResolvedSuccessType` and `ReturnExprAST::PassesThroughFallible`.
+`sem::resolvedKind()` for a `Left::Right`, the success type a `recover` or `try`
+unboxes (`sem::typeFor(N, TypeRole::Success)`) and the `PassesThroughFallible`
+fact of a `return` (`src/sema/Decisions.h`).
 
 ### 2.2 Lexer
 
@@ -457,13 +458,13 @@ class RecoverExprAST : public ExprAST {
     std::unique_ptr<ExprAST> ProduceExpr;   // Kind == Produce
     std::string              BoundName;     // Kind == AsRun
     std::unique_ptr<ExprAST> Block;         // Kind == Run / AsRun (a BlockExprAST)
-public:
-    TurfTypePtr ResolvedSuccessType;        // set by TypeChecker, read by Codegen
 };
 ```
 
 `Block` reuses the ordinary `BlockExprAST` every other `{ ... }` body uses.
-**`TryExprAST`** (`ASTStmt.h`) carries the operand and a `ResolvedSuccessType`.
+**`TryExprAST`** (`ASTStmt.h`) carries the operand. The success type `T` that both
+unbox is in the `SemanticModel` (`TypeRole::Success`): the TypeChecker records it
+and Codegen reads it.
 **`ErrorVariantPatternExprAST`** (`src/frontend/ASTExpr.h`) is the `matches E::V(...)`
 header.
 
@@ -684,8 +685,8 @@ standing in for it, because `inferRelationalType()` allows `==` against
 
 **`visitTry()`** rejects (E095) a `try` with no enclosing function, in a function
 whose return type is not `!V` (the hint differs for `main`, via `CurrentFuncName_`),
-and on an operand that is not `!U`; otherwise it stashes `U` on
-`TryExprAST::ResolvedSuccessType` for Codegen and types the expression `U`.
+and on an operand that is not `!U`; otherwise it records `U` as the node's success
+type (`TypeRole::Success`) for Codegen and types the expression `U`.
 **`visitErrorDecl()`** (`TypeCheckerDecl.cpp`) applies the `unsafe` gate to a
 raw-pointer field and records generic field instantiations (a `List<string>` used
 only as a payload field would otherwise never be instantiated).
@@ -694,9 +695,10 @@ only as a payload field would otherwise never be instantiated).
 `ErrorVariantPatternExprAST`: the subject must be an error (E092), the pattern's
 head must belong to a declared-error subject's type, the field list must be
 complete or end in `..`, and each sub-pattern is checked against its field's
-declared type by the code a struct pattern's fields use (`FieldTypes` is stored for
-Codegen). It always returns "refutable" (never a catch-all); `FieldsIrrefutable`
-feeds `visitCompare()`'s coverage of a declared error type's variants.
+declared type by the code a struct pattern's fields use (the field types are
+recorded for Codegen, `sem::fieldTypes()`). It always returns "refutable" (never a
+catch-all); the `FieldsIrrefutable` fact feeds `visitCompare()`'s coverage of a
+declared error type's variants.
 
 **`visitFieldAccess()`**'s `AnyErrorType` branch (`TypeCheckerCall.cpp`), checked
 before the ordinary struct-field machinery (an `AnyErrorType` base is never a
@@ -706,8 +708,8 @@ struct): `.message` is typed `string`; any other field name is E096.
 ordinary `typesCompatible()`: a function declared `!T` may return something
 compatible with `T`, *or* a value of any declared error type (§1.3: there is no
 single type to check against), decided by `isDeclaredErrorTypeValue()`. A returned
-`!T` operand is accepted against exactly the declared `!T`, and the node records
-`PassesThroughFallible`. `fn foo(): int { return divide(10, 0); }` (`divide`
+`!T` operand is accepted against exactly the declared `!T`, and the
+`PassesThroughFallible` fact is recorded for the node. `fn foo(): int { return divide(10, 0); }` (`divide`
 returning `!int`) is rejected by the ordinary generic fallback with no extra code:
 `!int` and `int` are not compatible by any existing rule.
 
@@ -719,9 +721,8 @@ erased on purpose (§2.4).
 **`visitRecoverExpr()`** (`TypeCheckerCall.cpp`):
 1. Visits the wrapped expression; if its type is not `isErrorUnion()`, raises
    E132 and stops.
-2. `SuccessTy` = the wrapped type's success type, stashed on
-   `Node.ResolvedSuccessType` (§2.3) for Codegen, which cannot rely on this
-   TypeChecker instance's inferred-type map (§2.1).
+2. `SuccessTy` = the wrapped type's success type, recorded as the node's
+   success type (`TypeRole::Success`, §2.3) for Codegen.
 3. `Produce`: visits the produce expression and checks it against `SuccessTy` via
    `typesCompatible()`; the `void`-success rejection falls out of this generically.
 4. `Run`/`AsRun`: visits the block, then requires `AllPathsDiverge(Block)` unless
@@ -735,7 +736,7 @@ static bool AllPathsDiverge(const ExprAST *E) {
   // return / break / continue            -> true
   // Block: any diverging statement       -> true (the rest is unreachable)
   // If: has an else and every branch diverges
-  // Compare: some arm certain to run (otherwise, or Exhaustive) and every
+  // Compare: some arm certain to run (otherwise, or the Exhaustive fact) and every
   //          arm body, otherwise included, diverges
   // While/For/anything else              -> false (may fall through)
 }
@@ -869,14 +870,14 @@ value into a `%FallibleValue` via `WrapFallibleValue(RawVal, IsError)` before `r
 where `IsError = IsErrorConstructionExpr(Val)`. A bare `return;` when `T` is `void`
 wraps `{isOk = true, successBits = 0, errorPayload = null}`: the function's LLVM
 return type is never bare `void` once its declared type is `!void`. A pass-through
-`return` (`PassesThroughFallible`) emits `ret` of the operand's `%FallibleValue`
+`return` (the `PassesThroughFallible` fact) emits `ret` of the operand's `%FallibleValue`
 directly instead of wrapping it again.
 
 **`try`** (`TryExprAST::codegen()`, `CodegenControlFlow.cpp`, beside
 `ReturnExprAST`): evaluates the `!U` operand and branches on `isOk`. The failure
 block extracts `errorPayload`, runs `FlushPendingDefers(0)` (hence the placement:
 that helper is file-static), and returns `WrapFallibleValue(err, true)`; the success
-block unboxes `U` from `successBits` (`ResolvedSuccessType`) and is where the
+block unboxes `U` from `successBits` (the node's success type) and is where the
 builder is left. The error pointer travels as-is, so tag, payload and message arrive
 unchanged.
 
@@ -940,8 +941,8 @@ enum diagnostics do.
    call, then the produce expression (`Kind == Produce`, so no block or bound-name
    handling).
 4. **TypeCheck**: the call's type is `!int` (`TurfErrorUnionType(TurfInt())`).
-   `TypeChecker::visitRecoverExpr()` unwraps to `SuccessTy = int`, stashes it on
-   `Node.ResolvedSuccessType`, checks `-1` against `int`, and types the whole
+   `TypeChecker::visitRecoverExpr()` unwraps to `SuccessTy = int`, records it as the
+   node's success type, checks `-1` against `int`, and types the whole
    `RecoverExprAST` as `int`.
 5. **Codegen**: `math::divide`'s body, on its `b == 0` path, builds
    `MathError::DivisionByZero` as a pointer to the global constant

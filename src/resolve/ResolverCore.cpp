@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
@@ -343,7 +344,7 @@ static int ReturnedParamIndex(const FuncDefExprAST &Node) {
   const std::string &Name = *Scan.Returned.begin();
   if (Scan.Written.count(Name))
     return -1;
-  const auto &Params = Node.getParams();
+  const auto &Params = sem::params(Node);
   for (size_t I = 0; I < Params.size(); ++I)
     if (Params[I].Name == Name && Params[I].Type &&
         (Params[I].Type->isReference() || Params[I].Type->isNullableReference()))
@@ -547,13 +548,13 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   ResolverFunctionSymbol Sym;
   Sym.BaseName = Node.getName();
   Sym.SourceModule = ModuleName;
-  Sym.Params.reserve(Node.getParams().size());
+  Sym.Params.reserve(sem::params(Node).size());
   const auto TypeOnly = Node.getTypeOnlyParams();
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     Sym.Params.push_back(
         {Param.Name, substituteTypeParams(Param.Type, TypeOnly)});
   }
-  Sym.ReturnType = substituteTypeParams(Node.getReturnTypePtr(), TypeOnly);
+  Sym.ReturnType = substituteTypeParams(sem::returnTypePtr(Node), TypeOnly);
   Sym.TypeParams = Node.getTypeParams();
   Sym.SizeParams = Node.SizeParams;
   Sym.Decl = &Node; // see ResolverFunctionSymbol::Decl
@@ -756,7 +757,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     bool AsType = spellsTypeName(Sym.ReturnType.get(), SP);
     SourceLocation AsTypeAt =
         Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : toSourceLocation(Sym.DeclLoc);
-    for (const auto &P : Node.getParams())
+    for (const auto &P : sem::params(Node))
       if (spellsTypeName(P.Type.get(), SP)) {
         AsTypeAt = P.TypeLoc.Line > 0 ? P.TypeLoc : AsTypeAt;
         AsType = true;
@@ -773,7 +774,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
           .raise();
       return;
     }
-    for (const auto &P : Node.getParams())
+    for (const auto &P : sem::params(Node))
       if (P.Name == SP) {
         TypeError(P.Loc.Line > 0 ? P.Loc : toSourceLocation(Sym.DeclLoc),
                   ErrCode::SizeParameter,
@@ -1055,7 +1056,7 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   ResolverConstantSymbol Sym;
   Sym.Name = Var.getName();
   Sym.SourceModule = ModuleName;
-  Sym.Type = Var.getTypePtr();
+  Sym.Type = sem::declaredTypePtr(Var);
   Sym.DeclLoc = {NameAt.Line, NameAt.Col};
   Sym.IsPublic = Var.isPublicConstant();
 

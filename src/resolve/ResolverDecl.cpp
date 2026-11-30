@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
@@ -138,9 +139,9 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
 
 static void checkAnnotations(const FuncDefExprAST &Node) {
   std::vector<std::pair<std::string, TurfTypePtr>> Params;
-  for (const auto &P : Node.getParams())
+  for (const auto &P : sem::params(Node))
     Params.emplace_back(P.Name, P.Type);
-  checkAnnotations(Node, Params, Node.getReturnTypePtr(), /*IsExtern=*/false);
+  checkAnnotations(Node, Params, sem::returnTypePtr(Node), /*IsExtern=*/false);
 }
 
 static void checkAnnotations(const ExternFuncDeclExprAST &Node) {
@@ -180,7 +181,7 @@ void Resolver::visitFuncDef(FuncDefExprAST &Node) {
     CurrentSizeParams_ = SavedSizeParams;
     CurrentFuncDef_ = SavedFunc;
     EnclosingFuncDef_ = SavedEnclosing;
-    Node.TestBodyFailed = true;
+    sem::setFact(Node, SemanticModel::Fact::TestBodyFailed);
     return;
   }
   g_recoverActive = SavedRecover;
@@ -258,12 +259,12 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
     // diagnostic underlines the private type, not the function's name.
     const std::string Shown = TypeIdentity::bareName(Node.getName());
     const char *Kind = Shown.find('.') != std::string::npos ? "method" : "function";
-    for (const auto &P : Node.getParams())
+    for (const auto &P : sem::params(Node))
       if (P.Name != "self")
         checkNoPrivateInPublic(P.TypeLoc.Line > 0 ? P.TypeLoc : Node.getNameLoc(), Kind, Shown,
                                {P.Type.get()});
     checkNoPrivateInPublic(Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(), Kind,
-                           Shown, {Node.getReturnType()});
+                           Shown, {sem::returnType(Node)});
   }
 
   // `new`/`default`/`static` reservation checks. These are all syntactically
@@ -377,7 +378,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // turning any reference to it in main's body into a confusing "undefined
   // variable" codegen error. Reject the declaration itself, up front, with
   // a diagnostic that names the actual constraint.
-  if (Node.getName() == "main" && !Node.getParams().empty()) {
+  if (Node.getName() == "main" && !sem::params(Node).empty()) {
     SemanticError(Node.getLoc(),
                    "I cannot give `main` parameters, because it is the program's "
                    "entry point.",
@@ -402,11 +403,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   const auto TypeParams = Node.getTypeOnlyParams();
   CurrentSizeParams_ = Node.SizeParams;
   if (!TypeParams.empty()) {
-    auto Params = Node.getParams();
+    auto Params = sem::params(Node);
     for (auto &Param : Params)
       Param.Type = substituteTypeParams(Param.Type, TypeParams);
-    Node.setResolvedSignature(std::move(Params),
-                              substituteTypeParams(Node.getReturnTypePtr(), TypeParams));
+    sem::setResolvedSignature(Node, std::move(Params),
+                              substituteTypeParams(sem::returnTypePtr(Node), TypeParams));
   }
 
   // Validate every parameter type and the return type name a real primitive
@@ -426,10 +427,10 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // not.)
   // A diagnostic about a type in the signature points at that type.
   const SourceLocation &FnNameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
-  for (const auto &Param : Node.getParams())
+  for (const auto &Param : sem::params(Node))
     validateNamedType(Param.Type, Param.TypeLoc.Line > 0 ? Param.TypeLoc : FnNameAt, TypeParams,
                       /*AllowBareGeneric=*/Param.Name == "self");
-  validateNamedType(Node.getReturnTypePtr(),
+  validateNamedType(sem::returnTypePtr(Node),
                     Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt, TypeParams);
 
   ++FunctionNestingDepth_;
@@ -437,7 +438,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // Each function body gets its own scope; parameters are visible inside it.
   SymTable_.enterScope();
 
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     try {
       // ParamDecl::Loc is now populated with the parameter name's real
       // source location (see its doc comment in AST.h) -- previously
@@ -485,7 +486,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
 
   auto Sym = std::make_shared<ResolverFunctionSymbol>(
       buildFunctionSymbol(Node, currentModuleName()));
-  Node.setResolvedDef(Sym);
+  sem::setResolvedDef(Node, Sym);
 
   registerFunctionSignature(Node, currentModuleName());
 
@@ -493,7 +494,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // mutates directly, and (in visitMethodCall) every `self.m()` it makes. See
   // ResolverSymbolTable::mutatesSelfTransitively().
   const bool IsInstanceMethod =
-      !Node.getParams().empty() && Node.getParams()[0].Name == "self" &&
+      !sem::params(Node).empty() && sem::params(Node)[0].Name == "self" &&
       Node.getName().find('.') != std::string::npos;
   if (IsInstanceMethod)
     SymTable_.noteInstanceMethod(&Node, currentModuleName(), Sym->MutatesSelf);
@@ -507,14 +508,14 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // gets its own copies of them, typed by the substitution.
   if (Node.IsLambda) {
     if (InMonomorphizedClone_) {
-      for (auto &C : Node.mutCaptures()) {
+      for (auto &C : sem::mutCaptures(Node)) {
         C.Inner = std::make_shared<VariableSymbol>(
             C.Name, C.Type, ResolverSourceLocation{Node.getLoc().Line, Node.getLoc().Col},
             /*ScopeDepth=*/1, /*IsImmutable=*/true);
         C.Inner->IsCapture = true;
       }
     } else {
-      Node.mutCaptures().clear();
+      sem::mutCaptures(Node).clear();
     }
   }
 
@@ -547,7 +548,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // existing warning happens to dodge this by living in Codegen (which
   // only runs once), which only runs once per function; this is the first
   // Resolver-level warning, so it's the first to hit it.
-  if (Node.getReturnType() && Node.getReturnType()->isErrorUnion()) {
+  if (sem::returnType(Node) && sem::returnType(Node)->isErrorUnion()) {
     // OVH-012: Sym->ReturnsReboundError (`json::parse`'s `recover as err
     // run { return err; };` shape -- see its own doc comment,
     // ResolverSymbolBase.h) is just as real a "this function can fail" as
@@ -1091,7 +1092,7 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    Node.setResolvedSymbol(SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable()));
+    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable()));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getName());
     if (Prev) {
@@ -1126,19 +1127,19 @@ void Resolver::visitArrayAccess(ArrayAccessExprAST &Node) {
   // primitive self type -- see validateOperatorDecl()'s all-primitive/
   // orphan checks), so these stay empty and TypeChecker's existing builtin
   // indexing path is completely unaffected.
-  Node.mutIndexGetCandidates().clear();
-  Node.mutIndexSetCandidates().clear();
+  sem::mutIndexGetCandidates(Node).clear();
+  sem::mutIndexSetCandidates(Node).clear();
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexGetName()))
-    Node.mutIndexGetCandidates().push_back(
+    sem::mutIndexGetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexGetName()))
-    Node.mutIndexGetCandidates().push_back(
+    sem::mutIndexGetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexSetName()))
-    Node.mutIndexSetCandidates().push_back(
+    sem::mutIndexSetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexSetName()))
-    Node.mutIndexSetCandidates().push_back(
+    sem::mutIndexSetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 

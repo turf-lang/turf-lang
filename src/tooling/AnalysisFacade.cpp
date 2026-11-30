@@ -13,6 +13,7 @@
  */
 
 #include "turf/Analysis.h"
+#include "sema/Decisions.h"
 #include "turf/FrontEndIsolation.h"
 
 #include "frontend/AST.h"
@@ -936,7 +937,7 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       auto *F = dynamic_cast<FuncDefExprAST *>(I->Program[K].get());
       // A compile_error test whose expected error was taken has that error
       // in no list here (TestRegistry.h); it is skipped like one that has.
-      if (!F || !F->getBody() || !F->getTypeParams().empty() || F->TestBodyFailed)
+      if (!F || !F->getBody() || !F->getTypeParams().empty() || sem::fact(*F, SemanticModel::Fact::TestBodyFailed))
         continue;
       const int First = F->getLoc().Line;
       int End = std::numeric_limits<int>::max();
@@ -957,14 +958,14 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       std::string Mangled = F->getName();
       if (Mangled != "main") {
         Mangled = "turf_" + sanitizeSymbolName(F->getName());
-        for (const auto &P : F->getParams())
+        for (const auto &P : sem::params(*F))
           if (P.Type)
             Mangled += "_" + P.Type->getMangledName();
       }
 
       g_recoverActive = true;
       try {
-        auto Cfg = CFGBuilder().buildCFG(F->getName(), F->getReturnTypePtr(),
+        auto Cfg = CFGBuilder().buildCFG(F->getName(), sem::returnTypePtr(*F),
                                          F->getBodyMut(), F->getLoc(), Mangled);
         runFunctionFlowPasses(*Cfg, F->getName(), F->getLoc(), {});
       } catch (const RecoverUnwind &) {

@@ -16,6 +16,7 @@
 // make it current with a SemanticModelScope.
 
 #include "sema/Intrinsics.h"
+#include "turf/ScopeAccessKind.h"
 #include "sema/Types.h"
 
 #include <cstdint>
@@ -29,44 +30,6 @@ struct ParamDecl; // frontend/ASTDecl.h
 struct ResolverConstantSymbol;
 struct ResolverFunctionSymbol;
 struct VariableSymbol;
-
-// What a `Left::Right` scope-access expression (ScopeAccessExprAST) turns
-// out to mean, decided by the Resolver (the parser stays fully agnostic).
-// Unresolved is a node the Resolver has not decided -- no entry in the model;
-// a clone starts there.
-enum class ScopeAccessKind {
-    Unresolved,
-    EnumVariant,      // Color::Red
-    ModuleFunctionRef, // io::printline (as a call target)
-    ModuleTypeRef,     // list::List<int> (in type position)
-    StaticMethodRef,   // StructName::method(...) (as a call target, no instance)
-    ModuleConstantRef, // math::PI -- a qualified reference to an `export immut` constant
-    ConstructorCall,   // StructName::new(...) (as a call target)
-    DefaultConstruct,  // StructName::default() (as a call target)
-    // ErrorType::Variant -- a bare, non-callable reference to a user-
-    // declared `error` type's variant
-    // (docs/architecture/errors_and_recover.md), e.g. the
-    // `MathError::DivisionByZero` in `err == MathError::DivisionByZero` or
-    // `return MathError::DivisionByZero;`. Semantically identical to
-    // EnumVariant (bare name, no payload, rejected if called) -- kept as a
-    // separate kind rather than reusing EnumVariant only because error types
-    // lower differently in Codegen (a tag string, not an integer ordinal) and
-    // participate in `!T`/`recover`/AnyErrorType comparisons that plain enums
-    // don't.
-    ErrorVariantRef,
-    // `ErrorType::Variant(args)` -- the construction of an error value, as a
-    // call target. A variant with N >= 1 declared payload fields takes those N
-    // arguments, or N + 1 where the extra trailing `string` is the message
-    // (LEC-004, FREEZE.md §6.18); a variant with no fields takes exactly one
-    // argument, its message (STD-002, ARCHITECTURE_OVERHAUL.md
-    // §8/§15.6(c)). Any other count is rejected by Resolver::visitFuncCall()'s
-    // isErrorTypeName() branch (ResolverCall.cpp). Reuses `Left::Right(args)`'s
-    // existing generic call parsing (§2.3/§2.5 of errors_and_recover.md) with
-    // zero new grammar, exactly like ConstructorCall/DefaultConstruct above.
-    // (Named ErrorVariantConstructWithMessage until LEC-004 gave variants
-    // fields of their own.)
-    ErrorVariantConstruct,
-};
 
 /// One local a lambda captures (FuncDefExprAST::captures()).
 struct LambdaCapture {
@@ -228,20 +191,44 @@ public:
   const std::string &moduleName(uint64_t NodeId) const;
   void setModuleName(uint64_t NodeId, std::string Name) { ModuleNames_[NodeId] = std::move(Name); }
 
-  // Yes/no facts about a name.
-  enum class NameFact : uint8_t {
-    StructName = 1, ///< a VariableExprAST naming a struct (a static call's base)
-    TagOperand = 2, ///< a bare `ErrorType::Variant` read only for its identity
+  // Yes/no facts about a node.
+  enum class Fact : uint16_t {
+    StructName = 1,             ///< a VariableExprAST naming a struct (a static call's base)
+    TagOperand = 2,             ///< a bare `ErrorType::Variant` read only for its identity
+    PassesThroughFallible = 4,  ///< a `return` whose `!T` operand is returned as it is
+    SubjectIsString = 8,        ///< a `compare` on a string (a strcmp chain)
+    SubjectIsEnum = 16,         ///< a `compare` on an enum
+    Exhaustive = 32,            ///< a `compare` whose arms cover every value
+    FieldsIrrefutable = 64,     ///< an error-variant pattern whose fields all match anything
+    TestBodyFailed = 128,       ///< a compile_error test's error was reported in this `fn`
   };
-  bool fact(uint64_t NodeId, NameFact F) const {
-    auto It = NameFacts_.find(NodeId);
-    return It != NameFacts_.end() && (It->second & static_cast<uint8_t>(F));
+  bool fact(uint64_t NodeId, Fact F) const {
+    auto It = Facts_.find(NodeId);
+    return It != Facts_.end() && (It->second & static_cast<uint16_t>(F));
   }
-  void setFact(uint64_t NodeId, NameFact F, bool On) {
-    uint8_t &Bits = NameFacts_[NodeId];
-    const auto Bit = static_cast<uint8_t>(F);
-    Bits = static_cast<uint8_t>(On ? (Bits | Bit) : (Bits & ~Bit));
+  void setFact(uint64_t NodeId, Fact F, bool On) {
+    uint16_t &Bits = Facts_[NodeId];
+    const auto Bit = static_cast<uint16_t>(F);
+    Bits = static_cast<uint16_t>(On ? (Bits | Bit) : (Bits & ~Bit));
   }
+
+  // ── Types a pass decided for a construct ────────────────────────────────
+  enum class TypeRole : uint8_t {
+    Success,  ///< a `recover`'s or `try`'s success type T (every `!T` lowers alike)
+    Literal,  ///< an array literal's widened type (`null[n]` has no element type)
+    Matched,  ///< the value a struct pattern is matched against
+  };
+  TurfTypePtr typeFor(uint64_t NodeId, TypeRole R) const {
+    return find(RoleTypes_, NodeId * 4 + static_cast<uint64_t>(R));
+  }
+  void setTypeFor(uint64_t NodeId, TypeRole R, TurfTypePtr Ty) {
+    RoleTypes_[NodeId * 4 + static_cast<uint64_t>(R)] = std::move(Ty);
+  }
+  // A pattern's field types, one per listed field: a struct pattern's (the
+  // field's type for this instantiation) and an error-variant pattern's (the
+  // payload field's declared type).
+  const std::vector<TurfTypePtr> &fieldTypes(uint64_t NodeId) const;
+  std::vector<TurfTypePtr> &fieldTypesFor(uint64_t NodeId) { return FieldTypes_[NodeId]; }
 
   // A lambda's captures, in the order its body first names them.
   const std::vector<LambdaCapture> &captures(uint64_t NodeId) const;
@@ -291,7 +278,9 @@ private:
   std::unordered_map<uint64_t, const ResolverConstantSymbol *> Constants_;
   std::unordered_map<uint64_t, ScopeAccessKind> ScopeKinds_;
   std::unordered_map<uint64_t, std::string> ModuleNames_;
-  std::unordered_map<uint64_t, uint8_t> NameFacts_;
+  std::unordered_map<uint64_t, uint16_t> Facts_;
+  std::unordered_map<uint64_t, TurfTypePtr> RoleTypes_;
+  std::unordered_map<uint64_t, std::vector<TurfTypePtr>> FieldTypes_;
   std::unordered_map<uint64_t, std::vector<LambdaCapture>> Captures_;
   std::unordered_map<uint64_t, TurfTypePtr> DeclaredTypes_;
   std::unordered_map<uint64_t, std::vector<ParamDecl>> Params_;

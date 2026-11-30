@@ -4,7 +4,6 @@
 #include "frontend/AST.h"
 #include "frontend/Annotation.h"
 
-
 // Which of the four `import` forms this statement used. Bare is the
 // original, only-ever-supported form (`import io;`) -- qualified-access
 // only, nothing pasted flat. The other three are on-demand: they each pull
@@ -118,20 +117,9 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const SourceLocation &getTypeLoc() const { return TypeLoc; }
   const std::string &getName() const { return Name; }
-  /// The declared type: what the written one resolved to when the Resolver
-  /// or the TypeChecker recorded that in the SemanticModel (F-S3), else the
-  /// written one.
-  const TurfType *getType() const { return getTypePtr().get(); }
-  TurfTypePtr getTypePtr() const {
-    auto Resolved = ReadModel().declaredType(getNodeID());
-    return Resolved ? Resolved : WrittenType;
-  }
-  /// The type as written (`guess` when inferred).
+  /// The type as written (`guess` when inferred). What it resolved to:
+  /// sem::declaredTypePtr() (sema/Decisions.h).
   const TurfTypePtr &getWrittenTypePtr() const { return WrittenType; }
-  /// Records what the written type resolved to.
-  void setResolvedType(TurfTypePtr T) const {
-    WriteModel().setDeclaredType(getNodeID(), std::move(T));
-  }
   /// The Monomorphizer's, while it builds a clone: the clone's own type.
   void setWrittenType(TurfTypePtr T) { WrittenType = std::move(T); }
   const ExprAST *getInitializer() const { return InitVal.get(); }
@@ -142,15 +130,6 @@ public:
   bool isPublicConstant() const { return IsPublicConstant; }
   void setPublicConstant(bool V) { IsPublicConstant = V; }
 
-  /// The variable the Resolver declared for this node, in the SemanticModel
-  /// (F-S3); a clone has none until it is resolved.
-  const std::shared_ptr<VariableSymbol> &resolvedSymbol() const {
-    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
-  }
-  void setResolvedSymbol(std::shared_ptr<VariableSymbol> Sym) const {
-    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
-  }
-  const VariableSymbol *getResolvedSymbol() const { return resolvedSymbol().get(); }
 
   llvm::Value *codegen() override;
   /// `-g` only: the DW_TAG_variable for this local, at @p Alloca (CodegenVar.cpp).
@@ -191,7 +170,6 @@ struct ParamDecl {
   // {0,0} like Loc for the synthetic 'self' parameter.
   SourceLocation TypeLoc;
 };
-
 
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
@@ -293,20 +271,6 @@ public:
   /// can write, and it is private.
   bool IsLambda = false;
 
-  /// F-1 phase 2 (#368): one local of an enclosing function this lambda uses.
-  /// The Resolver records it the first time the lambda's body names it
-  /// (Resolver::captureOuterLocal()); the lambda reads its own copy, Inner,
-  /// which the function value's environment holds. Type is the captured
-  /// value's type, set by the TypeChecker where the lambda is written (and
-  /// substituted in a generic instantiation's clone, which keeps the names).
-  using Capture = LambdaCapture;
-  /// In the order the body first names them; the environment's field order.
-  /// In the SemanticModel (F-S3): the Resolver records them, the TypeChecker
-  /// types them, and the Monomorphizer gives a clone its template's,
-  /// substituted.
-  const std::vector<Capture> &captures() const { return ReadModel().captures(getNodeID()); }
-  std::vector<Capture> &mutCaptures() const { return WriteModel().capturesFor(getNodeID()); }
-
   /// TDP-2-006 (TestRegistry.h): where the first token after the body's `}`
   /// is, set by ParseFuncDef(). A diagnostic from the `fn` up to here is
   /// "inside the test", which is what a compile_error test's outcome is
@@ -318,38 +282,16 @@ public:
   /// Where each of getTypeParams() is written in `<...>` (empty for a lambda,
   /// whose type parameters are its enclosing function's).
   std::vector<SourceLocation> TypeParamLocs;
-  /// Set by the Resolver or the TypeChecker when an error was reported inside
-  /// a compile_error test's body and taken as the test's (TestRegistry.h):
-  /// every later pass skips this declaration, as a compile stops after the
-  /// pass that rejected a program.
-  bool TestBodyFailed = false;
 
   const SourceLocation &getLoc() const { return Loc; }
   const SourceLocation &getNameLoc() const { return NameLoc; }
-  /// The return type: what the written one resolved to when the Resolver
-  /// recorded that in the SemanticModel (a generic function's `T` as its
-  /// open parameter, F-S3), else the written one.
-  const TurfType *getReturnType() const { return getReturnTypePtr().get(); }
-  TurfTypePtr getReturnTypePtr() const {
-    auto Resolved = ReadModel().declaredType(getNodeID());
-    return Resolved ? Resolved : WrittenReturnType;
-  }
   ExprAST *getBodyMut() const { return Body.get(); }
   const ExprAST *getBody() const { return Body.get(); }
-  /// The parameters, their types resolved when the Resolver recorded that in
-  /// the SemanticModel (a generic function's `T` as its open parameter,
-  /// F-S3), else as written.
-  const std::vector<ParamDecl> &getParams() const {
-    const auto *Resolved = ReadModel().params(getNodeID());
-    return Resolved ? *Resolved : WrittenParams;
-  }
-  /// The parameters as written.
+  /// The parameters and return type as written. With a generic function's
+  /// `T` resolved to its open parameter: sem::params(), sem::returnTypePtr()
+  /// (sema/Decisions.h).
   const std::vector<ParamDecl> &getWrittenParams() const { return WrittenParams; }
-  /// Records the parameters and return type with their types resolved.
-  void setResolvedSignature(std::vector<ParamDecl> P, TurfTypePtr Ret) const {
-    WriteModel().setParams(getNodeID(), std::move(P));
-    WriteModel().setDeclaredType(getNodeID(), std::move(Ret));
-  }
+  const TurfTypePtr &getWrittenReturnTypePtr() const { return WrittenReturnType; }
   /// The Monomorphizer's, while it builds a clone: the clone's own
   /// parameters and return type.
   std::vector<ParamDecl> &mutWrittenParams() { return WrittenParams; }
@@ -387,15 +329,6 @@ public:
     return Out;
   }
 
-  /// The function symbol the Resolver registered for this declaration, in
-  /// the SemanticModel (F-S3); a clone has none until it is resolved.
-  const std::shared_ptr<ResolverFunctionSymbol> &resolvedDef() const {
-    return ReadModel().function(getNodeID());
-  }
-  void setResolvedDef(std::shared_ptr<ResolverFunctionSymbol> Fn) const {
-    WriteModel().setFunction(getNodeID(), std::move(Fn));
-  }
-  const ResolverFunctionSymbol *getResolvedDef() const { return resolvedDef().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFuncDef(*this); }
@@ -584,7 +517,6 @@ public:
     }
 };
 
-
 // Array declaration: int[5] arr   or   int[3] arr = [1, 2, 3]
 class ArrayDeclExprAST : public ExprAST {
   std::string Name;
@@ -627,22 +559,13 @@ public:
   const std::unique_ptr<ExprAST> &getInitExpr() const { return InitExpr; }
   bool isImmutable() const { return IsImmutable; }
 
-  /// The variable the Resolver declared for this node, in the SemanticModel
-  /// (F-S3); a clone has none until it is resolved.
-  const std::shared_ptr<VariableSymbol> &resolvedSymbol() const {
-    return ReadModel().symbol(getNodeID(), SymbolSlot::Name);
-  }
-  void setResolvedSymbol(std::shared_ptr<VariableSymbol> Sym) const {
-    WriteModel().setSymbol(getNodeID(), SymbolSlot::Name, std::move(Sym));
-  }
-  const VariableSymbol *getResolvedSymbol() const { return resolvedSymbol().get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitArrayDecl(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<ArrayDeclExprAST>(Loc, Name, ElementType, Size,
                                               CloneExprList(InitList), 
-                                              InitExpr ? InitExpr->clone() : nullptr,
+                                              CloneExprAST(InitExpr.get()),
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
     Cloned->TypeLoc = TypeLoc;

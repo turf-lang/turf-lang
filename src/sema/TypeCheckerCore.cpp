@@ -11,6 +11,7 @@
  */
 
 #include "analysis/AnalysisFacts.h"
+#include "sema/Decisions.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
 #include "sema/SpanLabels.h"
@@ -219,7 +220,7 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
       return;
     // A bare name that is not a variable (a function used as a value, an
     // `export immut` constant) has no declared type of its own to report.
-    if (!V->getResolvedSymbol())
+    if (!sem::getResolvedSymbol(*V))
       continue;
     TurfTypePtr Ty = getType(V);
     if (!Ty || Ty->isFunc())
@@ -235,7 +236,7 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
       continue;
     Hints.KnownTypes.push_back(
         Name + ": " + Ty->getName() +
-        (V->getResolvedSymbol()->WasGuessInferred
+        (sem::getResolvedSymbol(*V)->WasGuessInferred
              ? " (declared with 'guess': this type was inferred)"
              : ""));
   }
@@ -346,7 +347,7 @@ void TypeChecker::reportError(SourceLocation Loc, const char *Code,
   // types and the structs they are.
   SLM::DiagnosticHints H = Hints;
   if (H.Params.empty() && !FuncStack_.empty() && FuncStack_.back())
-    if (const auto *Def = FuncStack_.back()->getResolvedDef())
+    if (const auto *Def = sem::getResolvedDef(*FuncStack_.back()))
       for (const auto &P : Def->Params)
         H.Params.push_back(P.Name + ": " + (P.Type ? P.Type->getName() : "?"));
   if (OperandScope_) {
@@ -455,7 +456,7 @@ static const char *const RawPointerSignatureHint =
 void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
   if (HasRawPointerCapability(Node.getLoc().Filename))
     return;
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     // The implicit `self` parameter (ParserDecl.cpp's ParseFuncDef()) is
     // always synthesized as a raw TurfPointerType(StructName), the same
     // "pass-by-reference" idiom this whole issue is narrowing everywhere
@@ -476,12 +477,12 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
           "");
     }
   }
-  if (isRawPointer(Node.getReturnType())) {
+  if (isRawPointer(sem::returnType(Node))) {
     reportError(
         Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
         ErrCode::RawPointerOutsideUnsafe,
         "`" + Node.getName() + "` cannot return the raw pointer type `" +
-            Node.getReturnType()->getName() + "`.",
+            sem::returnType(Node)->getName() + "`.",
         {},
         RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
         "");
@@ -655,10 +656,10 @@ TypeChecker::tryFoldUntypedIntConstant(const ExprAST *E, bool IsTopLevel) {
   // the same conversion at Codegen time.
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
     const std::string *Digits = nullptr;
-    if (VE->resolvedConstant() && VE->resolvedConstant()->Type &&
-        VE->resolvedConstant()->Type->isNamed("int")) {
-      Digits = &VE->resolvedConstant()->IntVal;
-    } else if (const VariableSymbol *VS = VE->getResolvedSymbol()) {
+    if (sem::resolvedConstant(*VE) && sem::resolvedConstant(*VE)->Type &&
+        sem::resolvedConstant(*VE)->Type->isNamed("int")) {
+      Digits = &sem::resolvedConstant(*VE)->IntVal;
+    } else if (const VariableSymbol *VS = sem::getResolvedSymbol(*VE)) {
       if (VS->IsImmutable && VS->HasFoldedIntConstant)
         Digits = &VS->FoldedIntConstant;
     }
@@ -766,9 +767,7 @@ bool TypeChecker::arrayLiteralWidensToNullableRefs(const ExprAST *Val,
   // Codegen builds the literal from its CachedType: `null[n]` has no
   // pointer element type of its own.
   auto Widened = makeArrayType(L->getElementTypePtr(), L->getSize());
-  auto *Lit = const_cast<ArrayLiteralExprAST *>(
-      static_cast<const ArrayLiteralExprAST *>(Val));
-  Lit->CachedType = Widened;
+  sem::setTypeFor(*Val, SemanticModel::TypeRole::Literal, Widened);
   setType(Val, Widened);
   return true;
 }
@@ -788,7 +787,7 @@ bool TypeChecker::nullablePlaceNarrows(const ExprAST *Val, const TurfType *Dest)
       !typesCompatible(S->getPointee().get(), D->getPointee().get()) ||
       !typesCompatible(D->getPointee().get(), S->getPointee().get()))
     return false;
-  const_cast<ExprAST *>(Val)->NeedsNonNull = true;
+  markNeedsNonNull(Val->getNodeID());
   return true;
 }
 

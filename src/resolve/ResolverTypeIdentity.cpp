@@ -12,6 +12,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h"
 #include "diagnostics/Errors.h"
@@ -283,9 +284,9 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
           Func->setName(*Id + FullName.substr(Dot));
       }
     }
-    for (const auto &P : Func->getParams())
+    for (const auto &P : sem::params(*Func))
       resolveTypeSpellingsSilently(P.Type, Module, TypeParams);
-    resolveTypeSpellingsSilently(Func->getReturnTypePtr(), Module, TypeParams);
+    resolveTypeSpellingsSilently(sem::returnTypePtr(*Func), Module, TypeParams);
     return;
   }
 

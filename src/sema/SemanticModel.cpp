@@ -66,6 +66,12 @@ const std::vector<LambdaCapture> &SemanticModel::captures(uint64_t NodeId) const
   return It != Captures_.end() ? It->second : None;
 }
 
+const std::vector<TurfTypePtr> &SemanticModel::fieldTypes(uint64_t NodeId) const {
+  static const std::vector<TurfTypePtr> None;
+  auto It = FieldTypes_.find(NodeId);
+  return It != FieldTypes_.end() ? It->second : None;
+}
+
 SemanticModel *Model() { return CurrentModel; }
 
 SemanticModelScope::SemanticModelScope(SemanticModel *M) : Saved(CurrentModel) {

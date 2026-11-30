@@ -29,7 +29,7 @@ file map at the end.
 source.tr
    |
    v
- Lexer --tokens--> Parser --AST--> Resolver (2 passes) --annotated AST--> TypeChecker
+ Lexer --tokens--> Parser --AST--> Resolver (2 passes) --AST + model--> TypeChecker
                                                                               |
                                   Codegen <--(clones appended)-- Monomorphizer <--+
 ```
@@ -38,8 +38,8 @@ source.tr
 |---|---|---|
 | Lexer | source bytes | a stream of tokens, each carrying a `SourceLocation` |
 | Parser | token stream | an AST: a tree of `ExprAST` subclasses (every node kind listed in `TURF_AST_NODE_LIST`, `src/frontend/ASTVisitor.h`) |
-| Resolver | AST | the same AST, mutated in place: every name reference gets its resolved identity (symbol, overload candidates, owning module) written onto the node |
-| TypeChecker | resolved AST | the inferred `TurfTypePtr` of each expression, in the compilation's `SemanticModel` (keyed by node id), plus a few values written onto nodes |
+| Resolver | AST | every name reference's resolved identity (symbol, overload candidates, owning module), recorded in the compilation's `SemanticModel` by node id; the AST is unchanged |
+| TypeChecker | AST + model | the inferred `TurfTypePtr` of each expression and every other decision (chosen overloads, substitutions, facts), in the same model |
 | Monomorphizer | type-checked AST + the instantiation requests the TypeChecker recorded | fully concrete clones of every generic declaration actually used (section 7) |
 | Codegen | type-annotated AST | LLVM IR, then a native object file, then a linked binary (`--emit-llvm` stops at IR text) |
 
@@ -342,10 +342,10 @@ names and locations, and the Resolver records the kind (`resolvedKind()`,
 `Resolver.h` and the symbol tables in `ResolverSymbolTable.h` (a composite over
 `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`). The
 Resolver records a resolved identity for every name reference in the
-compilation's `SemanticModel`, by node id (`resolvedSymbol()`,
-`resolvedKind()`, `callCandidates()`, ...; `src/sema/SemanticModel.h`), so
-later passes read it back without a second lookup and the AST keeps only what
-the parser built.
+compilation's `SemanticModel`, by node id (`sem::resolvedSymbol()`,
+`sem::resolvedKind()`, `sem::callCandidates()`, ...; section 4), so later
+passes read it back without a second lookup and the AST keeps only what the
+parser built.
 
 ### Pass 1 hoists, pass 2 resolves
 
@@ -455,13 +455,47 @@ model (`SemanticModelScope`, read with `Model()`), and so does each query-facade
 analysis. The pre-pass checker, the main-pass checker and the checker of each
 monomorphized clone all record into it; their trees never share a node id.
 
+### The `SemanticModel`
+
+The AST holds what the parser built: names, written types, spans. Everything a
+pass decides about a node is in the compilation's `SemanticModel`
+(`src/sema/SemanticModel.h`, decision D-30), keyed by node id, never by
+pointer, so the pre-pass and main-pass trees, a monomorphized clone (a new
+tree with new ids) and a nested analysis never share an entry:
+
+- the type of each expression;
+- what a name, declaration, loop variable or pattern binding resolves to, the
+  function a call or operator chose and the overloads it chose from, a
+  `Left::Right`'s kind, a lambda's captures;
+- a generic call's substitution and a construction call's instantiated type;
+- what a written type resolved to (a generic function's `T` as its open
+  parameter, a `guess` as its inferred type);
+- facts such as a `compare`'s exhaustiveness or a pass-through `return`, and
+  the types a `recover` or a pattern unboxes.
+
+A pass asks about a node with the free functions of `src/sema/Decisions.h`
+(`sem::resolvedSymbol(Var)`, `sem::params(Fn)`,
+`sem::fact(Cmp, SemanticModel::Fact::Exhaustive)`, ...), which read or record
+the current model. A node with no entry was not decided: the pass never
+reached it or stopped at an error there. A tool asks the facade
+(`include/turf/Analysis.h`), which reads the result's own model. Facts the
+flow-analysis passes need (a node to prove non-null, a `recover` block the CFG
+holds) are in `AnalysisFacts` (`src/analysis/AnalysisFacts.h`), the same way.
+
+A generic struct's resolved field types are the one copy in its registered
+`TurfStructType` (`resolvedFieldsOf()`). A clone records the id of the node it
+was copied from (`ExprAST::getClonedFrom()`) and copies none of its decisions;
+the Monomorphizer, which builds it, asks what was decided about the original.
+
+### One type-inference engine
+
 There is one type-inference engine. Codegen's `getExprType()`
 (`CodegenCore.cpp`) reads the model, resolving a declared struct, enum or error
 name to its registered type, and infers nothing itself: the type the
-TypeChecker gave an expression is the type Codegen lowers. A few other results
-are still written onto the node, next to the Resolver's own annotations: for
-example `RecoverExprAST::ResolvedSuccessType`, because every `!T` lowers to the
-same runtime shape whatever `T` is. F-S3 moves those into the model as well.
+TypeChecker gave an expression is the type Codegen lowers. The other results
+are in the model too, beside the Resolver's: for example the success type a
+`recover` unboxes (`TypeRole::Success`), because every `!T` lowers to the same
+runtime shape whatever `T` is.
 
 ### Generic signatures in the checker
 
@@ -632,8 +666,8 @@ checked too.
 blocks. It branches from just before the statement: one edge to the run block
 (built like any block, so loops, `return`, `break` and `continue` inside it
 have their edges), one edge to the block that holds the statement. The run
-block therefore sees only what was assigned before the statement. It sets
-`RecoverExprAST::BlockInCFG`, and the statement walkers (`AnalysisVisitor` for
+block therefore sees only what was assigned before the statement. It records
+that in `AnalysisFacts` (`RecoverBlockInCFG`), and the statement walkers (`AnalysisVisitor` for
 liveness and definite assignment, `EscapeCheckVisitor`, `NarrowingVisitor`)
 skip a block the CFG holds. A `recover` block in a loop condition, and a
 `defer`'s statement, are not split; they are walked inside their statement.
@@ -747,8 +781,8 @@ each pass handles them explicitly.
 | Lexer | `_` alone is `TOK_WILDCARD`; `_name` is an identifier. |
 | Parser | `ParsePattern()` (`ParserStmt.cpp`) reads a header with the ordinary expression parser and reinterprets it: an expression followed by `{` was a struct name; in a nested position a bare identifier becomes a binding. `ParsingPatternHeader` switches off the "struct brace-literal is removed" hint for exactly that call. |
 | Resolver | `resolveArmPattern()` (`ResolverExpr.cpp`): one arm scope, each binding declared once (immutable, placeholder type), a struct pattern's name validated by `validateNamedType()` like any annotation, stacked headers' binding sets compared. `normalizeHeaderPattern()` turns a bare `E::V` over an error type into a pattern. |
-| TypeChecker | `visitCompare()` owns arm order, guards, unreachable arms and exhaustiveness. `checkPattern()` (`TypeCheckerPattern.cpp`) types one pattern against the subject, using `instantiatedFieldType()` (shared with `p.field`) so a generic instance's field type is the same either way, and records `FieldPattern::FieldType` and `StructPatternExprAST::MatchedType` for Codegen. For error patterns the subject must be an error, the field list complete or `..`, and sub-patterns are typed against the variant's declared fields. |
-| CFG | `CFGBuilder::visitCompare()` builds a chain, not a fan-out: one test block per header holding the pattern and then the guard as its last statement, the match edge going to the arm body first and the fail edge to the next header. A pattern is a block statement, so `AnalysisVisitor::visitBindingPattern()` makes each binding a definition on the edge into the arm, and `NullabilityPass` narrows through a guard as through an `if`. The last header's fail edge is omitted when `CompareExprAST::Exhaustive` proves nothing falls through. |
+| TypeChecker | `visitCompare()` owns arm order, guards, unreachable arms and exhaustiveness. `checkPattern()` (`TypeCheckerPattern.cpp`) types one pattern against the subject, using `instantiatedFieldType()` (shared with `p.field`) so a generic instance's field type is the same either way, and records each field's type (`sem::fieldTypes()`) and the matched type (`TypeRole::Matched`) for Codegen. For error patterns the subject must be an error, the field list complete or `..`, and sub-patterns are typed against the variant's declared fields. |
+| CFG | `CFGBuilder::visitCompare()` builds a chain, not a fan-out: one test block per header holding the pattern and then the guard as its last statement, the match edge going to the arm body first and the fail edge to the next header. A pattern is a block statement, so `AnalysisVisitor::visitBindingPattern()` makes each binding a definition on the edge into the arm, and `NullabilityPass` narrows through a guard as through an `if`. The last header's fail edge is omitted when the `Exhaustive` fact (`sem::fact()`) proves nothing falls through. |
 | Monomorphizer | A guard is substituted like any body expression (`substituteTypesInBody()`); a pattern over a generic struct records the instantiation as a field access would. `StructPatternExprAST::clone()` shares its type spelling, so a clone keeps the template's resolution. |
 | Codegen | `needsPatternCodegen()` (any struct pattern, `_` or guard) selects `CompareExprAST::codegenPatterns()` (`CodegenPattern.cpp`); otherwise the original `switch`/`strcmp` lowering runs. The pattern lowering snapshots the subject once into an entry-block slot, emits the ordered test chain, and registers bindings as entry-block allocas for the guard and body only. An error pattern compares the tag with `strcmp` and reads each field out of the payload struct. It is never a catch-all. |
 
@@ -957,7 +991,9 @@ takes is decided per pass:
   reports E150 for `N` spelled as a type or sharing a parameter's name, and E129
   for one no array uses. The function's scope declares each size parameter as an
   immutable `int` (`VariableSymbol::IsSizeParam`), so the body's reads of `N`
-  resolve, and `visitVariable()` marks them (`VariableExprAST::IsSizeParamRef`).
+  resolve. The Monomorphizer finds those reads in a clone by asking what the
+  Resolver decided for the template node each one was copied from
+  (`ExprAST::getClonedFrom()`).
 - *TypeChecker.* A template with a size parameter has its body skipped
   (`visitFuncDef()`); each instantiation's clone is checked with real lengths, so
   a body error is reported at the call that needs it, under the usual "In this

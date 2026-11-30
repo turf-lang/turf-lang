@@ -13,8 +13,10 @@ inline std::unique_ptr<ExprAST> CloneExprAST(const ExprAST *Node) {
   if (!Node)
     return nullptr;
   auto Copy = Node->clone();
-  if (Copy)
+  if (Copy) {
     Copy->setSpan(Node->getSpan());
+    Copy->ClonedFrom = Node->getNodeID();
+  }
   return Copy;
 }
 
@@ -235,7 +237,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
   if (auto *OrigDecl = dynamic_cast<const VarDeclExprAST *>(OriginalAST)) {
     auto *ModDecl = dynamic_cast<const VarDeclExprAST *>(ModifiedAST);
     if (OrigDecl->getName() != ModDecl->getName() ||
-        !OrigDecl->getType()->isEquivalent(ModDecl->getType())) {
+        !OrigDecl->getWrittenTypePtr()->isEquivalent(ModDecl->getWrittenTypePtr().get())) {
       ChangedIDs.insert(OriginalAST->getNodeID());
       ChangedIDs.insert(ModifiedAST->getNodeID());
     }
@@ -380,14 +382,14 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
     auto *ModFunc = dynamic_cast<const FuncDefExprAST *>(ModifiedAST);
     bool signatureChanged = false;
     if (OrigFunc->getName() != ModFunc->getName() ||
-        !OrigFunc->getReturnType()->isEquivalent(ModFunc->getReturnType())) {
+        !OrigFunc->getWrittenReturnTypePtr()->isEquivalent(ModFunc->getWrittenReturnTypePtr().get())) {
       signatureChanged = true;
-    } else if (OrigFunc->getParams().size() != ModFunc->getParams().size()) {
+    } else if (OrigFunc->getWrittenParams().size() != ModFunc->getWrittenParams().size()) {
       signatureChanged = true;
     } else {
-      for (size_t i = 0; i < OrigFunc->getParams().size(); ++i) {
-        if (OrigFunc->getParams()[i].Name != ModFunc->getParams()[i].Name ||
-            !OrigFunc->getParams()[i].Type->isEquivalent(ModFunc->getParams()[i].Type.get())) {
+      for (size_t i = 0; i < OrigFunc->getWrittenParams().size(); ++i) {
+        if (OrigFunc->getWrittenParams()[i].Name != ModFunc->getWrittenParams()[i].Name ||
+            !OrigFunc->getWrittenParams()[i].Type->isEquivalent(ModFunc->getWrittenParams()[i].Type.get())) {
           signatureChanged = true;
           break;
         }

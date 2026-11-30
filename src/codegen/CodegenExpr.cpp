@@ -17,6 +17,7 @@
  */
 
 #include "analysis/AnalysisFacts.h"
+#include "sema/Decisions.h"
 #include "codegen/Codegen.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
@@ -203,8 +204,8 @@ Value *BinaryExprAST::codegen() {
   // reason other than every other branch of this function unconditionally
   // evaluating both sides first (harmless -- a BoolExprAST::codegen() is a
   // single constant, not a side effect).
-  if (notOperatorTarget()) {
-    std::string MangledName = notOperatorTarget()->mangledName();
+  if (sem::notOperatorTarget(*this)) {
+    std::string MangledName = sem::notOperatorTarget(*this)->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -212,7 +213,7 @@ Value *BinaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *notOperatorTarget(), {L}, Loc, "nottmp");
+    return CallOperator(CalleeF, *sem::notOperatorTarget(*this), {L}, Loc, "nottmp");
   }
 
   // ── Operator overload dispatch ──────────────────────────────────────────
@@ -224,8 +225,8 @@ Value *BinaryExprAST::codegen() {
   // name lookup, direct call). No argument casting needed: exact-match
   // resolution guarantees L/R already have the exact types the overload
   // declares.
-  if (operatorTarget()) {
-    std::string MangledName = operatorTarget()->mangledName();
+  if (sem::operatorTarget(*this)) {
+    std::string MangledName = sem::operatorTarget(*this)->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -233,7 +234,7 @@ Value *BinaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *operatorTarget(), {L, R}, Loc, "optmp");
+    return CallOperator(CalleeF, *sem::operatorTarget(*this), {L, R}, Loc, "optmp");
   }
 
   // Two function values are equal when they call the same code with the same
@@ -533,8 +534,8 @@ Value *UnaryExprAST::codegen() {
   // function is the erasure-era LLVM-type-guessing fallback (§9.7/D18) and
   // has no reliable answer for a struct operand anyway -- irrelevant once a
   // real operator overload applies.
-  if (operatorTarget()) {
-    std::string MangledName = operatorTarget()->mangledName();
+  if (sem::operatorTarget(*this)) {
+    std::string MangledName = sem::operatorTarget(*this)->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -542,7 +543,7 @@ Value *UnaryExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    return CallOperator(CalleeF, *operatorTarget(), {OperandV}, Loc, "unaryoptmp");
+    return CallOperator(CalleeF, *sem::operatorTarget(*this), {OperandV}, Loc, "unaryoptmp");
   }
 
   TurfTypePtr OperandType = getTurfTypeFromLLVM(OperandV->getType());
@@ -678,9 +679,9 @@ Value *CastExprAST::codegen() {
   // pointer words", which is precise, not a fallback, for a raw byte
   // buffer.
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(Operand.get())) {
-    if (FC->isIntrinsic(BareIntrinsic::GcAlloc) ||
-        FC->isIntrinsic(BareIntrinsic::GcAllocZeroed) ||
-        FC->isIntrinsic(BareIntrinsic::GcRealloc)) {
+    if (sem::isIntrinsic(*FC, BareIntrinsic::GcAlloc) ||
+        sem::isIntrinsic(*FC, BareIntrinsic::GcAllocZeroed) ||
+        sem::isIntrinsic(*FC, BareIntrinsic::GcRealloc)) {
       if (auto *DestPtr = dynamic_cast<const TurfPointerType *>(DestType.get())) {
         llvm::Type *ElemTy = getLLVMType(DestPtr->getPointee().get());
         if (ElemTy && !ElemTy->isVoidTy()) {

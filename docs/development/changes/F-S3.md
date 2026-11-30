@@ -6,8 +6,8 @@ compiles, runs or is diagnosed differently.
 
 | | |
 |---|---|
-| **Status** | in progress |
-| **Dates** | 2026-11-30 – |
+| **Status** | landed |
+| **Dates** | 2026-11-30 |
 | **Line** | 2.4.0 |
 | **Depends on** | F-S2 (a compilation owns its state), F-S4a (`AnalysisFacts`, the first side table) |
 | **Needed by** | DX-8 (#372): every independent error in one run |
@@ -72,7 +72,7 @@ still overwrites a node in place, and DX-8 still cannot tell "undecided" from
 
 ## What the model holds
 
-| Group | Today on the AST | Written by |
+| Group | Where it was before F-S3 | Written by |
 |---|---|---|
 | Expression types | `TypeChecker::NodeTypes_` (keyed by pointer), `TypeOfOperand`, `IndirectCalleeType`, `CachedType`, `FieldTypes`, `ResolvedSuccessType` | TypeChecker |
 | Resolved written types | `setTypePtr()` / `setReturnType()` / `setElementTypePtr()` on declarations | Resolver, Monomorphizer |
@@ -80,7 +80,8 @@ still overwrites a node in place, and DX-8 still cannot tell "undecided" from
 | Calls | `ResolvedCandidates`, `ResolvedCallTarget`, `ResolvedIntrinsic`, `ResolvedViaUFCS`, `ResolvedOperatorTarget`, `ResolvedIndexGet/Set{Candidates,Target}` | Resolver, TypeChecker |
 | Instantiations | `GenericSubstitution` (calls, method calls), `ConstructedType`, `ConstructedTypeInferred`, the `InstantiationCollector`'s requests | TypeChecker, Monomorphizer |
 
-`ExprAST::NeedsNonNull` is an analysis fact and moves to `AnalysisFacts`.
+`NeedsNonNull` (a `&?T` place the TypeChecker let through) is an analysis
+fact and is in `AnalysisFacts`, beside `RecoverBlockInCFG`.
 Written syntax stays on the node: a call's written type arguments
 (`TypeArgs`), spans, names, the declared type as spelled.
 
@@ -144,9 +145,22 @@ compiler shippable.
    Monomorphizer writes the clone's own concrete ones (`setWrittenType()`,
    `mutWrittenParams()`, `mutWrittenFields()`, ...): the clone is syntax it
    builds (D-30), not a parsed node a decision is recorded about.
-6. **The fields go.** The AST getters are deleted, `NeedsNonNull` moves to
-   `AnalysisFacts`, and `docs/architecture/compiler_pipeline.md` (§0, §3–§5, §7)
-   and `AGENTS.md` describe the model.
+6. **The fields go** (landed). The last fields a pass set on the AST are in
+   the model: a `recover`'s and a `try`'s success type, an array literal's
+   widened type and a struct pattern's matched type (`TypeRole`); a
+   pattern's field types (`fieldTypes()`); and the facts `PassesThroughFallible`,
+   `SubjectIsString`, `SubjectIsEnum`, `Exhaustive`, `FieldsIrrefutable` and
+   `TestBodyFailed` (`Fact`). `NeedsNonNull` and a `recover` block's place in
+   the CFG are in `AnalysisFacts`. The AST's accessors that forwarded to the
+   model are gone: a pass asks with the free functions of
+   `src/sema/Decisions.h` (`sem::resolvedSymbol(Var)`, `sem::params(Fn)`, ...),
+   and `frontend/AST.h` no longer includes the model. A size parameter's read
+   in a clone is found from the Resolver's symbol for the template node it was
+   copied from: a clone records that node's id (`ExprAST::getClonedFrom()`),
+   provenance and not a decision. `ScopeAccessKind`, which the facade returns,
+   is in `include/turf/ScopeAccessKind.h`. The sandbox's structural
+   comparison (`ASTDiff.h`) compares written types. `compiler_pipeline.md` §0,
+   §3 and §4 and `AGENTS.md` describe the model.
 
 ## Verification
 

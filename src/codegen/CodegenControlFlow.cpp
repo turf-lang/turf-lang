@@ -17,6 +17,7 @@
  */
 
 #include "codegen/Codegen.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
 #include "sema/Builtins.h"
@@ -876,7 +877,7 @@ Value *CompareExprAST::codegen() {
   }
 
   // ─── String subject: strcmp chain ────────────────────────────────────────
-  if (SubjectIsString) {
+  if (sem::fact(*this, SemanticModel::Fact::SubjectIsString)) {
     // Look up (or declare) strcmp
     FunctionType *StrcmpTy = FunctionType::get(
         Type::getInt32Ty(*TheContext),
@@ -1148,7 +1149,7 @@ Value *ReturnExprAST::codegen() {
 
     // Type validation and compatibility are handled by the TypeChecker.
 
-    if (IsFallibleReturn && PassesThroughFallible) {
+    if (IsFallibleReturn && sem::fact(*this, SemanticModel::Fact::PassesThroughFallible)) {
       // LEC-004, `return f();` where `f` returns the `!T` this function
       // returns: RetVal already IS a FallibleValue, success or error, so it is
       // handed back as it is -- wrapping it again would box a whole
@@ -1214,7 +1215,9 @@ Value *TryExprAST::codegen() {
   if (!FV)
     return nullptr;
 
-  TurfTypePtr SuccessTy = ResolvedSuccessType ? ResolvedSuccessType : TurfVoid();
+  TurfTypePtr SuccessTy = sem::typeFor(*this, SemanticModel::TypeRole::Success);
+  if (!SuccessTy)
+    SuccessTy = TurfVoid();
 
   Function *TheFunction = Builder->GetInsertBlock()->getParent();
   Value *IsOk = Builder->CreateExtractValue(FV, 0, "try.isok");

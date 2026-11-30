@@ -17,6 +17,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 
 #include "frontend/AST.h"
@@ -68,7 +69,7 @@ bool isValuePatternShape(const ExprAST *E) {
       dynamic_cast<const BoolExprAST *>(E))
     return true;
   if (const auto *S = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return S->resolvedKind() == ScopeAccessKind::EnumVariant;
+    return sem::resolvedKind(*S) == ScopeAccessKind::EnumVariant;
   return false;
 }
 
@@ -124,8 +125,8 @@ bool TypeChecker::checkPattern(
           .raise();
       return true;
     }
-    if (B->resolvedVar())
-      B->resolvedVar()->Type = BoundTy;
+    if (sem::resolvedVar(*B))
+      sem::resolvedVar(*B)->Type = BoundTy;
     ArmBindingTypes[B->getName()] = BoundTy;
     return true;
   }
@@ -222,10 +223,13 @@ bool TypeChecker::checkPattern(
       }
     }
 
-    S->MatchedType = Ty;
+    sem::setTypeFor(*S, SemanticModel::TypeRole::Matched, Ty);
 
     bool Irrefutable = true;
-    for (auto &F : S->getFieldsMut()) {
+    auto &FieldTys = sem::mutFieldTypes(*S);
+    FieldTys.assign(S->getFields().size(), nullptr);
+    for (size_t FI = 0; FI < S->getFields().size(); ++FI) {
+      auto &F = S->getFieldsMut()[FI];
       const StructField *Field = nullptr;
       for (const auto &SF : STy->getFields())
         if (SF.Name == F.Name) {
@@ -249,8 +253,8 @@ bool TypeChecker::checkPattern(
         return false;
       }
 
-      F.FieldType = instantiatedFieldType(*STy, GenericArgs, Field->Type);
-      if (!checkPattern(F.Sub.get(), F.FieldType, F.Loc, ArmBindingTypes))
+      FieldTys[FI] = instantiatedFieldType(*STy, GenericArgs, Field->Type);
+      if (!checkPattern(F.Sub.get(), FieldTys[FI], F.Loc, ArmBindingTypes))
         Irrefutable = false;
     }
 
@@ -392,16 +396,17 @@ bool TypeChecker::checkPattern(
       }
     }
 
-    EV->FieldTypes.clear();
+    auto &PayloadTys = sem::mutFieldTypes(*EV);
+    PayloadTys.clear();
     bool AllIrrefutable = true;
     for (size_t I = 0; I < Listed; ++I) {
-      EV->FieldTypes.push_back(Info->Fields[I].Type);
+      PayloadTys.push_back(Info->Fields[I].Type);
       if (!checkPattern(EV->getSubsMut()[I].get(), Info->Fields[I].Type, EV->getLoc(),
                         ArmBindingTypes))
         AllIrrefutable = false;
     }
     // Fields a trailing `..` ignores are irrefutable by construction.
-    EV->FieldsIrrefutable = AllIrrefutable;
+    sem::setFact(*EV, SemanticModel::Fact::FieldsIrrefutable, AllIrrefutable);
 
     // Never a catch-all: it covers one variant, and an error value is an open
     // union. Coverage of a declared error type's variants is visitCompare()'s.

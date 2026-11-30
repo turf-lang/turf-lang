@@ -11,6 +11,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 #include "frontend/TestAnnotation.h"
 #include "frontend/TestRegistry.h"
@@ -288,8 +289,8 @@ void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
   const std::string Struct =
       SC ? TypeIdentity::bareName(SC->getLeftName()) : std::string("List");
   const std::string Member =
-      SC && SC->resolvedKind() == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
-  const std::string Example = SC && SC->resolvedKind() != ScopeAccessKind::Unresolved
+      SC && sem::resolvedKind(*SC) == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
+  const std::string Example = SC && sem::resolvedKind(*SC) != ScopeAccessKind::Unresolved
                                   ? Struct + "<int>"
                                   : std::string("List<int>");
   reportError(SpanLabels::spanOf(Node.getInitializer(),
@@ -319,9 +320,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
   // Visit the initializer first (bottom-up). A declared function type is what
   // a generic function named there is instantiated at.
   if (Node.getInitializer())
-    visitWithExpectedType(Node.getInitializer(), Node.getTypePtr());
+    visitWithExpectedType(Node.getInitializer(), sem::declaredTypePtr(Node));
 
-  TurfTypePtr DeclTy = Node.getTypePtr();
+  TurfTypePtr DeclTy = sem::declaredTypePtr(Node);
 
   // E140 (issue #260): `mut r: &int[]`, `mut l: List<int[]>`, ... A plain
   // `mut a: int[]` is an ArrayDeclExprAST instead (visitArrayDecl()).
@@ -440,10 +441,10 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // now trivially agree) performs the representability check in exactly
     // that order for free.
     DeclTy = InitTy;
-    Node.setResolvedType(InitTy);
-    if (Node.resolvedSymbol()) {
-      Node.resolvedSymbol()->Type = InitTy;
-      Node.resolvedSymbol()->WasGuessInferred = true;
+    sem::setResolvedType(Node, InitTy);
+    if (sem::resolvedSymbol(Node)) {
+      sem::resolvedSymbol(Node)->Type = InitTy;
+      sem::resolvedSymbol(Node)->WasGuessInferred = true;
     }
   }
 
@@ -453,9 +454,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     if (Symbols()) {
       if (auto StructTy = Symbols()->LookupType(NT->getName())) {
         DeclTy = StructTy;
-        Node.setResolvedType(StructTy);
-        if (Node.resolvedSymbol()) {
-          Node.resolvedSymbol()->Type = StructTy;
+        sem::setResolvedType(Node, StructTy);
+        if (sem::resolvedSymbol(Node)) {
+          sem::resolvedSymbol(Node)->Type = StructTy;
         }
       }
     }
@@ -592,13 +593,13 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         // succeeds) is a value already proven to fit `int`. Only for
         // exactly `int` -- `int32`/`double` locals are never referenced as
         // an operand of further int literal arithmetic.
-        if (Node.isImmutable() && DeclTy->isNamed("int") && Node.resolvedSymbol()) {
+        if (Node.isImmutable() && DeclTy->isNamed("int") && sem::resolvedSymbol(Node)) {
           if (auto Folded = tryFoldUntypedIntConstant(Node.getInitializer(),
                                                        /*IsTopLevel=*/true)) {
             llvm::SmallString<48> S;
             Folded->toString(S, 10, /*Signed=*/true);
-            Node.resolvedSymbol()->HasFoldedIntConstant = true;
-            Node.resolvedSymbol()->FoldedIntConstant = S.str().str();
+            sem::resolvedSymbol(Node)->HasFoldedIntConstant = true;
+            sem::resolvedSymbol(Node)->FoldedIntConstant = S.str().str();
           }
         }
       }
@@ -611,7 +612,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
 // inside a compile_error test's body ends only that declaration, and is the
 // test's (TestRegistry.h).
 void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
-  if (Node.TestBodyFailed)
+  if (sem::fact(Node, SemanticModel::Fact::TestBodyFailed))
     return;
   if (!TestAnnotation::isCompileErrorTest(Node)) {
     checkFuncDef(Node);
@@ -641,7 +642,7 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
     InCallerLocationFunc_ = SavedCallerLocation;
     CurrentFuncName_ = SavedFuncName;
     CurrentModule_ = SavedModule;
-    Node.TestBodyFailed = true;
+    sem::setFact(Node, SemanticModel::Fact::TestBodyFailed);
     return;
   }
   g_recoverActive = SavedRecover;
@@ -656,7 +657,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
 
   // E140 (issue #260): `T[]` is legal as a parameter's own type -- that is
   // what it is for -- and nowhere else in a signature.
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     if (Param.Name == "self")
       continue;
     checkUnsizedArrayPlacement(
@@ -665,7 +666,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
         "The parameter `" + Param.Name + "` of `" + Node.getName() + "`", "");
   }
   checkUnsizedArrayPlacement(
-      Node.getReturnType(), /*AllowAtTop=*/false,
+      sem::returnType(Node), /*AllowAtTop=*/false,
       Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
       "The return type of `" + Node.getName() + "`",
       "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
@@ -677,12 +678,12 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // compile died with "monomorphized struct instantiation 'Box_gen1_int' was
   // never given a real layout" (found by turf-fuzz: a helper taking a
   // `List<int>` that no local instantiates). Same census as a struct field's.
-  for (const auto &Param : Node.getParams())
+  for (const auto &Param : sem::params(Node))
     if (Param.Name != "self")
       recordGenericFieldInstantiations(Param.Type,
                                        Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
                                        &Node, MonoCollector_);
-  recordGenericFieldInstantiations(Node.getReturnTypePtr(),
+  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
                                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
                                    &Node, MonoCollector_);
 
@@ -691,7 +692,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // the lambda comes after the declaration it is written in). A captured
   // value is the lambda's own; only what a captured handle refers to is
   // shared, so only that may be written, and as the local was declared.
-  for (auto &C : Node.mutCaptures()) {
+  for (auto &C : sem::mutCaptures(Node)) {
     if (!C.Inner)
       continue;
     if (!C.Type && C.Outer)
@@ -701,7 +702,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   }
 
   // Push the declared return type so visitReturn() can validate it
-  ReturnTypeStack_.push_back(Node.getReturnTypePtr());
+  ReturnTypeStack_.push_back(sem::returnTypePtr(Node));
   FuncStack_.push_back(&Node);
 
   // STD-002: save/restore rather than a blind push/pop pair, since a `fn`
@@ -722,7 +723,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // empty SourceModule therefore means "keep the context I was given", not
   // "the main file". (A main-file function's context is "" anyway.)
   const std::string SavedModule = CurrentModule_;
-  if (const auto *Def = Node.getResolvedDef())
+  if (const auto *Def = sem::getResolvedDef(Node))
     if (!Def->SourceModule.empty())
       CurrentModule_ = Def->SourceModule;
 
@@ -1087,7 +1088,7 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
     if (AllRefs && Pointee && AnyNullable) {
       ElemType = std::make_shared<TurfNullableReferenceType>(Pointee);
       auto ArrTy = makeArrayType(ElemType, Node.getElements().size());
-      Node.CachedType = ArrTy;
+      sem::setTypeFor(Node, SemanticModel::TypeRole::Literal, ArrTy);
       setType(&Node, ArrTy);
       return;
     }
@@ -1108,7 +1109,7 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
   checkLiteralRepresentable(Node.getElements()[0].get(), ElemType.get(), Node.getLoc());
 
   auto ArrTy = makeArrayType(ElemType, Node.getElements().size());
-  Node.CachedType = ArrTy;
+  sem::setTypeFor(Node, SemanticModel::TypeRole::Literal, ArrTy);
   setType(&Node, ArrTy);
 }
 

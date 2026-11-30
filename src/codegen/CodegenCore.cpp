@@ -17,6 +17,7 @@
  */
 
 #include "codegen/Codegen.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
 #include "sema/Builtins.h"
@@ -594,7 +595,7 @@ Value *CallOperator(Function *F, const ResolverFunctionSymbol &Target,
 /// ever created today.
 bool IsErrorTagExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef;
+    return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef;
   // STD-002: `ErrorType::Variant("msg")` -- a FuncCallExprAST wrapping the
   // same ScopeAccessExprAST callee shape, mirroring how ConstructorCall/
   // DefaultConstruct are ALSO FuncCallExprAST-wrapped (§2.8.1a of
@@ -603,10 +604,10 @@ bool IsErrorTagExpr(const ExprAST *E) {
   // reference) but not illegal -- handled here rather than left to crash.
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct;
+      return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct;
   }
   if (auto *Var = dynamic_cast<const VariableExprAST *>(E)) {
-    if (const auto *Sym = Var->getResolvedSymbol())
+    if (const auto *Sym = sem::getResolvedSymbol(*Var))
       return Sym->Type && (Sym->Type->isAnyError() || Sym->Type->isUserError());
   }
   return false;
@@ -627,12 +628,12 @@ bool IsErrorTagExpr(const ExprAST *E) {
 /// `TurfErrorValue*` now, so its tag needs an actual field read.
 Value *GetErrorTagValue(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E)) {
-    if (SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef)
+    if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef)
       return BuildBareTagString(SA->getLeftName(), SA->getRightName());
   }
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee())) {
-      if (SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct)
+      if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct)
         return BuildBareTagString(SA->getLeftName(), SA->getRightName());
     }
   }
@@ -656,10 +657,10 @@ Value *GetErrorTagValue(const ExprAST *E) {
 /// Resolver, like resolvedKind(), is safe to depend on here).
 bool IsErrorConstructionExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->resolvedKind() == ScopeAccessKind::ErrorVariantRef;
+    return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef;
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->resolvedKind() == ScopeAccessKind::ErrorVariantConstruct;
+      return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct;
   }
   return false;
 }
@@ -723,7 +724,7 @@ llvm::StructType *getLambdaEnvLLVMType(const FuncDefExprAST &Lambda,
   if (auto *Existing = llvm::StructType::getTypeByName(*TheContext, Name))
     return Existing;
   std::vector<llvm::Type *> Fields;
-  for (const auto &C : Lambda.captures())
+  for (const auto &C : sem::captures(Lambda))
     Fields.push_back(getLLVMType(C.Type.get()));
   return llvm::StructType::create(*TheContext, Fields, Name);
 }

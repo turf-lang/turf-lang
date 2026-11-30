@@ -17,6 +17,7 @@
  */
 
 #include "codegen/Codegen.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
 #include "sema/Builtins.h"
@@ -55,7 +56,7 @@ Value *MethodCallExprAST::codegen() {
   // only when the receiver is TurfMachineType-typed, Method == "transition",
   // and Args[0] resolves to a state of the SAME machine -- Codegen doesn't
   // re-verify any of that, only picks a lowering strategy.
-  if (isMachineTransition()) {
+  if (sem::isMachineTransition(*this)) {
     Function *TheFunction = Builder->GetInsertBlock()->getParent();
 
     Value *TargetVal = Args[0]->codegen(); // inlined ordinal constant
@@ -76,7 +77,7 @@ Value *MethodCallExprAST::codegen() {
     if (!Ptr)
       return nullptr;
 
-    if (transitionCompileTimeProven()) {
+    if (sem::transitionCompileTimeProven(*this)) {
       // TypeChecker's compare-arm narrowing already proved this specific
       // edge exists -- a plain store, zero runtime cost, no switch needed.
       // Returns a non-null sentinel, NOT a literal nullptr -- this is a
@@ -174,7 +175,7 @@ Value *MethodCallExprAST::codegen() {
     // an empty ArgVals (the module path assumed zero explicit args) against
     // CalleeF's real argument count (the struct method's self parameter),
     // an out-of-bounds std::vector access that aborted the process.
-    const std::string &ModuleName = Var->resolvedModuleName();
+    const std::string &ModuleName = sem::resolvedModuleName(*Var);
     bool IsModule = !ModuleName.empty();
     if (IsModule) {
       // Codegen all arguments (a `T[]` parameter takes a slice --
@@ -182,8 +183,8 @@ Value *MethodCallExprAST::codegen() {
       std::vector<Value *> ArgVals;
       for (size_t I = 0; I < Args.size(); ++I) {
         const bool ToSlice =
-            resolvedCallTarget() && I < resolvedCallTarget()->Params.size() &&
-            isUnsizedArrayType(resolvedCallTarget()->Params[I].Type.get());
+            sem::resolvedCallTarget(*this) && I < sem::resolvedCallTarget(*this)->Params.size() &&
+            isUnsizedArrayType(sem::resolvedCallTarget(*this)->Params[I].Type.get());
         Value *V = ToSlice ? CodegenSliceArgument(Args[I].get()) : Args[I]->codegen();
         if (!V) return nullptr;
         ArgVals.push_back(V);
@@ -192,13 +193,13 @@ Value *MethodCallExprAST::codegen() {
       // resolvedCallTarget() is set by the TypeChecker during overload resolution.
       // If it's null the TypeChecker already emitted a type-mismatch error; just
       // propagate nullptr so Codegen can bail out cleanly.
-      if (!resolvedCallTarget()) {
+      if (!sem::resolvedCallTarget(*this)) {
         LogErrorAt(Loc, ErrCode::ModuleArityOrType,
                    "I found no overload of `" + ModuleName + "." +
                             Method + "` that matches this call, as the type error above explains.", SLM::ErrorCategory::FUNCTION_SIGNATURE);
         return nullptr;
       }
-      std::string MangledName = resolvedCallTarget()->mangledName();
+      std::string MangledName = sem::resolvedCallTarget(*this)->mangledName();
 
       llvm::Function *CalleeF = TheModule->getFunction(MangledName);
       // If the function isn't in the LLVM module, that's a compiler bug —
@@ -256,8 +257,8 @@ Value *MethodCallExprAST::codegen() {
   // argument-passing shape as the module-call branch above -- NOT the
   // struct-method branch's self-pointer convention below, which only
   // applies to genuine `fn StructName.method(...)` declarations.
-  if (resolvedViaUFCS()) {
-    if (!resolvedCallTarget()) {
+  if (sem::resolvedViaUFCS(*this)) {
+    if (!sem::resolvedCallTarget(*this)) {
       llvm::report_fatal_error(
           "Internal error: a UFCS method call with no resolvedCallTarget(). "
           "This is a compiler bug.");
@@ -267,7 +268,7 @@ Value *MethodCallExprAST::codegen() {
     // `arr.sum()`) takes a slice, exactly as in an ordinary call --
     // CodegenSliceArgument() also covers a receiver with no address of its
     // own (`makeArr().sum()`), which used to be an internal error here.
-    const auto &Params = resolvedCallTarget()->Params;
+    const auto &Params = sem::resolvedCallTarget(*this)->Params;
     auto EvalArg = [&](ExprAST *E, size_t ParamIdx) -> Value * {
       if (ParamIdx < Params.size() &&
           isUnsizedArrayType(Params[ParamIdx].Type.get()))
@@ -279,7 +280,7 @@ Value *MethodCallExprAST::codegen() {
       return nullptr;
     // `self.f()` for a `fn f(t: T)`: the receiver is a `T*`, the callee
     // takes the struct by value (TypeChecker::tryUFCSOnReceiver()).
-    if (ufcsLoadsReceiver() && ReceiverVal->getType()->isPointerTy() &&
+    if (sem::ufcsLoadsReceiver(*this) && ReceiverVal->getType()->isPointerTy() &&
         !Params.empty())
       ReceiverVal = Builder->CreateLoad(getLLVMType(Params[0].Type.get()),
                                         ReceiverVal, "ufcsrecv");
@@ -295,10 +296,10 @@ Value *MethodCallExprAST::codegen() {
     // struct-method branch below supplies it: `s.substring(1, 3)` read past
     // ArgVals in the cast loop and asserted (found by REL-005's benchmarks;
     // `strings::substring(s, 1, 3)` was fine).
-    if (resolvedCallTarget()->HasCallerLocation)
+    if (sem::resolvedCallTarget(*this)->HasCallerLocation)
       ArgVals.push_back(BuildCallerLocationValue(Loc));
 
-    std::string MangledName = resolvedCallTarget()->mangledName();
+    std::string MangledName = sem::resolvedCallTarget(*this)->mangledName();
     llvm::Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -335,8 +336,8 @@ Value *MethodCallExprAST::codegen() {
     }
 
     // NM-3: `x.wrapping_add(y)` is its one instruction, as the bare call is.
-    if (resolvedCallTarget()->Lowering != LoweredFunction::None)
-      return EmitLoweredFunction(resolvedCallTarget()->Lowering, CastVals[0],
+    if (sem::resolvedCallTarget(*this)->Lowering != LoweredFunction::None)
+      return EmitLoweredFunction(sem::resolvedCallTarget(*this)->Lowering, CastVals[0],
                                  CastVals[1]);
 
     if (CalleeF->getReturnType()->isVoidTy())
@@ -426,12 +427,12 @@ Value *MethodCallExprAST::codegen() {
     // method's Params[0] is `self`, which has no entry in Args.
     const auto *BaseVarForSlice = dynamic_cast<const VariableExprAST *>(Base.get());
     const size_t SliceParamOffset =
-        (BaseVarForSlice && BaseVarForSlice->isStructName()) ? 0 : 1;
+        (BaseVarForSlice && sem::isStructName(*BaseVarForSlice)) ? 0 : 1;
     std::vector<Value *> EvaluatedArgs;
     for (size_t I = 0; I < Args.size(); ++I) {
       const size_t P = I + SliceParamOffset;
-      const bool ToSlice = resolvedCallTarget() && P < resolvedCallTarget()->Params.size() &&
-                           isUnsizedArrayType(resolvedCallTarget()->Params[P].Type.get());
+      const bool ToSlice = sem::resolvedCallTarget(*this) && P < sem::resolvedCallTarget(*this)->Params.size() &&
+                           isUnsizedArrayType(sem::resolvedCallTarget(*this)->Params[P].Type.get());
       Value *V = ToSlice ? CodegenSliceArgument(Args[I].get()) : Args[I]->codegen();
       if (!V)
         return nullptr;
@@ -439,17 +440,17 @@ Value *MethodCallExprAST::codegen() {
       // `double` parameter) is converted here, as FuncCallExprAST::codegen()
       // does for a free function; without it the shape check below raised an
       // internal error (turf-fuzz: `Map<int, double>.put(1, 1_000)`).
-      if (!ToSlice && resolvedCallTarget() && P < resolvedCallTarget()->Params.size() &&
-          resolvedCallTarget()->Params[P].Type)
-        V = CastToType(V, resolvedCallTarget()->Params[P].Type, "argcast", Loc);
+      if (!ToSlice && sem::resolvedCallTarget(*this) && P < sem::resolvedCallTarget(*this)->Params.size() &&
+          sem::resolvedCallTarget(*this)->Params[P].Type)
+        V = CastToType(V, sem::resolvedCallTarget(*this)->Params[P].Type, "argcast", Loc);
       if (!V)
         return nullptr;
       EvaluatedArgs.push_back(V);
     }
 
     std::string MangledName;
-    if (resolvedCallTarget()) {
-      MangledName = resolvedCallTarget()->mangledName();
+    if (sem::resolvedCallTarget(*this)) {
+      MangledName = sem::resolvedCallTarget(*this)->mangledName();
     }
 
     Function *CalleeF = nullptr;
@@ -488,7 +489,7 @@ Value *MethodCallExprAST::codegen() {
 
     bool IsStaticMethod = false;
     if (auto *Var = dynamic_cast<const VariableExprAST*>(Base.get())) {
-      IsStaticMethod = Var->isStructName();
+      IsStaticMethod = sem::isStructName(*Var);
     }
 
     // Arity is guaranteed by the TypeChecker — if it's wrong here, it's a bug.
@@ -505,7 +506,7 @@ Value *MethodCallExprAST::codegen() {
     // codegen()'s sibling free-function path already handles this correctly,
     // see its own matching comment, CodegenFunc.cpp).
     int ExpectedArity = IsStaticMethod ? Args.size() : (Args.size() + 1);
-    if (resolvedCallTarget() && resolvedCallTarget()->HasCallerLocation)
+    if (sem::resolvedCallTarget(*this) && sem::resolvedCallTarget(*this)->HasCallerLocation)
       ExpectedArity += 1;
     assert(CalleeF->arg_size() == ExpectedArity &&
            "Struct method arity mismatch after TypeChecker — compiler bug");
@@ -593,7 +594,7 @@ Value *MethodCallExprAST::codegen() {
     // callee's REAL signature has but its Turf-level `Args` never wrote --
     // mirrors FuncCallExprAST::codegen()'s identical, already-correct fix
     // (CodegenFunc.cpp) for the free-function call path.
-    if (resolvedCallTarget() && resolvedCallTarget()->HasCallerLocation)
+    if (sem::resolvedCallTarget(*this) && sem::resolvedCallTarget(*this)->HasCallerLocation)
       ArgVals.push_back(BuildCallerLocationValue(Loc));
 
     // void functions must not be given a name (LLVM requirement) -- see the
@@ -636,19 +637,19 @@ Value *MachineDeclExprAST::codegen() {
 Value *ScopeAccessExprAST::codegen() {
   // module::CONST -- an `export immut` constant, e.g. `math::PI`. Checked
   // first since every other branch below assumes LeftName names an enum.
-  if (resolvedKind() == ScopeAccessKind::ModuleConstantRef) {
-    if (!resolvedConstant()) {
+  if (sem::resolvedKind(*this) == ScopeAccessKind::ModuleConstantRef) {
+    if (!sem::resolvedConstant(*this)) {
       LogErrorAt(Loc, ErrCode::InternalCompilerError, "This is a compiler bug: I could not resolve an exported constant.\n  Hint: Report it with the smallest code that shows it at https://github.com/turf-lang/turf-lang/issues.", SLM::ErrorCategory::GENERAL);
       return nullptr;
     }
-    return CodegenConstantValue(*resolvedConstant());
+    return CodegenConstantValue(*sem::resolvedConstant(*this));
   }
 
   // `ErrorType::Variant` (docs/architecture/errors_and_recover.md) -- always a
   // bare, non-callable reference (variants have no payload, see
   // BuildErrorTag()'s doc comment). Returns the (error type, variant)'s tag
   // string.
-  if (resolvedKind() == ScopeAccessKind::ErrorVariantRef) {
+  if (sem::resolvedKind(*this) == ScopeAccessKind::ErrorVariantRef) {
     return BuildErrorTag(LeftName, RightName);
   }
 

@@ -16,6 +16,7 @@
  */
 
 #include "analysis/Lint.h"
+#include "sema/Decisions.h"
 #include "analysis/AnalysisFacts.h"
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"
@@ -374,11 +375,11 @@ public:
   }
   void visitIf(IfExprAST &Node) override { LintIf(&Node); }
   void visitFuncCall(FuncCallExprAST &Node) override {
-    WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getLoc());
+    WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getLoc());
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
-    WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getNameLoc());
+    WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getNameLoc());
     ASTChildWalker::visitMethodCall(Node);
   }
 };
@@ -703,12 +704,12 @@ public:
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
     if (shouldLint(Node))
-      WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getLoc());
+      WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getLoc());
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
     if (shouldLint(Node))
-      WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getNameLoc());
+      WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getNameLoc());
     ASTChildWalker::visitMethodCall(Node);
   }
 };
@@ -731,7 +732,7 @@ void LintChangedNodesOnly(ExprAST *E,
 void LintFunctionBody(const FuncDefExprAST &FD) {
   if (!FD.getBody() || TestAnnotation::find(FD))
     return;
-  const TurfType *Ret = FD.getReturnType();
+  const TurfType *Ret = sem::returnType(FD);
   if (Ret && !Ret->isVoid())
     return;
   if (!WarnsAsEmpty(FD.getBody(), FD.getLoc()))
