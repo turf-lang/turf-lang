@@ -181,7 +181,7 @@ field before 3.0 can promote it (B-1).
 | Closures | F-1 phases 1–2 (capture-free, then `{code, env}` with captures), G-1, B-7 decided in phase 1 |
 | Inference | LG-3 struct type arguments from constructor arguments, LG-4 return-only type parameters, LG-6 `List::from` / `Set::from` |
 | Diagnostics | DX-6 notes that show the related code, DX-7 messages that recognize the intent, DX-8 every independent error in one run (on F-S2 and F-S3) (TDP-2-028) |
-| Internal | F-S3 `SemanticModel` |
+| Internal | F-S3 `SemanticModel`; F-S3b type syntax separate from semantic types |
 
 ### 2.4.x — Iteration, views, patterns, errors
 
@@ -634,6 +634,7 @@ document calls for.
 | **F-S1** | `ParserState`. | I | M | |
 | **F-S2** | Remove the `GlobalSymbolTable` singleton; delete `CompileBuffer.cpp`'s and `Sandbox.cpp`'s save/restore dances. **Shipped in 2.3.0 (issue #356).** | I | M–L | Needed by CC-1's global-state audit, F-7a, and a concurrent LSP. |
 | **F-S3** | A real `SemanticModel` separate from AST mutation; folds in D18 (two type-inference engines). Decision first: mutate-in-place vs immutable trees (Simplification §9). | I | L–XL | The generic-substitution split-brain (§1 of that document) is resolved as a side effect; phase 0★ (`isOrWrapsGenericParam` reuse) is a patch-level fix and can ship in 2.0.x if reproduced. |
+| **F-S3b** | Type syntax separate from semantic types: resolution builds new immutable types and records them in the `SemanticModel` or the registries instead of rewriting parsed types in place; then a `TypeRepr` type-syntax layer on the AST and interned semantic types. | I | M–L | AST + `SemanticModel` keep the HIR role (D-20); gives F-S4d the immutable type table struct layout needs. Issue #375. |
 | **F-S4** | Promote the CFG to a lowering IR ("TIR"); Codegen emits from it; folds in D19 (the double-parse pre-pass) and INV-CG-1. Staged as F-S4a … F-S4e below. | I | L–XL | Gives AN-3(a) a call graph and a home for NM-2's check elision, F-5's interprocedural nullability and F-1 phase 4's stack environments. |
 | **F-S5** | Dependency layering: frontend library independent of Codegen/LLVM. | I | M | `turf-fmt`/`turf-lsp` link only what they need. |
 
