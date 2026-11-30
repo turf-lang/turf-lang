@@ -1938,6 +1938,16 @@ static void testRecognizedIntent() {
        "E204", "before the parameter name `a`", "`a: int`", 1, 6},
       {"unclosed paren where it opened", "fn main(): int {\n    mut x: int = (1 + 2;\n    return x;\n}\n",
        "E104", "closes this `(`", "Add a `)`", 2, 18},
+      {"C cast", "fn main(): int {\n    immut d: double = 2.5;\n    return (int)d;\n}\n",
+       "E205", "with `to`", "`x to int`", 3, 12},
+      {"type called", "fn main(): int {\n    immut d: double = 2.5;\n    return int(d);\n}\n",
+       "E205", "calling the type `int`", "`x to int`", 3, 12},
+      {"arrow return type", "fn f() -> int {\n    return 0;\n}\nfn main(): int { return f(); }\n",
+       "E206", "after `:`, not `->`", "`): int`", 1, 8},
+      {"and", "fn main(): int {\n    immut a: int = 1;\n    if a > 0 and a < 2 {\n        return 0;\n    }\n    return 1;\n}\n",
+       "E207", "`&&` for `and`", "Write `&&`", 3, 14},
+      {"braces for an array", "fn main(): int {\n    immut xs: int[2] = {1, 2};\n    return xs[0];\n}\n",
+       "E208", "with `[` and `]`", "`[1, 2, 3]`", 2, 24},
   };
   for (const auto &C : Cases) {
     auto R = turf::analyze({{"intent.tr", C.Source}});
@@ -1956,6 +1966,22 @@ static void testRecognizedIntent() {
     if (!Found)
       std::cerr << "    case '" << C.Label << "' produced:\n" << render(R);
   }
+
+  // An unclosed `{` is reported at the block the indentation shows was left
+  // open, with the `}` that closed it instead as a related location. Here,
+  // not as a tests/ file: `turf fmt` reindents a file by its brackets, which
+  // erases exactly the indentation this reads, and CI formats tests/.
+  auto Brace = turf::analyze(
+      {{"brace.tr", "fn main(): int {\n    mut x: int = 1;\n    if x == 1 {\n        x = 2;\n"
+                    "    return x;\n}\n"}});
+  bool SawInner = false;
+  for (const auto &D : Brace.diagnostics())
+    if (D.Code == "E104" && D.Where.Line == 3 && D.Where.Col == 15)
+      for (const auto &R : D.Related)
+        SawInner = SawInner || (R.Where.Line == 6 && R.Where.Col == 1);
+  CHECK(SawInner);
+  if (!SawInner)
+    std::cerr << render(Brace);
 
   auto Func = turf::analyze({{"func.tr", "func add(a: int, b: int): int {\n    return a + b;\n}\n"
                                          "fn main(): int { return add(1, 2); }\n"}});

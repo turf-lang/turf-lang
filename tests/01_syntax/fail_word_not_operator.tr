@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E207
+// EXPECT-DIAG: Turf writes `!` for `not`.
+// EXPECT-FIX: replace 'not' with '!'
+
+fn main(): int {
+    immut ok: bool = true;
+    if not ok {
+        return 1;
+    }
+    return 0;
+}

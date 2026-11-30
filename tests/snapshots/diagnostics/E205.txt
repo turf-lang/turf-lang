@@ -1,0 +1,15 @@
+tests/01_syntax/fail_type_called_as_conversion.tr (1 error)
+
+● Turf converts a value with `to`, not by calling the type `int`.
+  error [E205] conversion written as a cast · tests/01_syntax/fail_type_called_as_conversion.tr:9:12
+
+  9 │     return int(d) - 2;
+    │            ━━━ write `to` and the type after the value instead
+
+  Hint: Write the value, then `to` and the type: `x to int`.
+  Fix: replace 'int(d)' with '(d to int)'
+  9 │     return (d to int) - 2;
+    │            ━━━━━━━━━━
+
+  More: turf explain E205
+

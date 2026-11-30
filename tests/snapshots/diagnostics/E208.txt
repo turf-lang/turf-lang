@@ -1,0 +1,15 @@
+tests/01_syntax/fail_brace_array_literal.tr (1 error)
+
+● Turf writes an array with `[` and `]`, not with braces.
+  error [E208] array written with braces · tests/01_syntax/fail_brace_array_literal.tr:7:24
+
+  7 │     immut xs: int[3] = {1, 2, 3};
+    │                        ━ write `[` here, and `]` at the end
+
+  Hint: Write the elements between `[` and `]`, as in `[1, 2, 3]`.
+  Fix: replace '{' with '[' and replace '}' with ']'
+  7 │     immut xs: int[3] = [1, 2, 3];
+    │                        ━       ━
+
+  More: turf explain E208
+

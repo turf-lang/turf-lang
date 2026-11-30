@@ -767,6 +767,8 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
   getNextToken(); // eat ')'
 
   // Expect ':'
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon,
                "I expected a `:` followed by a return type after the parameter list of "
@@ -1308,6 +1310,8 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   }
 
   // Expect TOK_COLON
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `" + FnHead + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
@@ -1615,6 +1619,8 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   }
 
   // Expect ':' then return type -- identical shape to ParseFuncDef()'s.
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `fn " + FuncName + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));

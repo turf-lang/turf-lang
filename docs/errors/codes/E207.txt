@@ -1,0 +1,9 @@
+Turf writes `&&`, `||` and `!`
+
+A condition uses a word for a logical operator: `and`, `or` or `not`, as Python writes them. Turf writes them as symbols:
+
+    if a > 0 && b > 0 { ... }     // and
+    if a == 0 || b == 0 { ... }   // or
+    if !done { ... }              // not
+
+`!` goes right before the value, with no space.

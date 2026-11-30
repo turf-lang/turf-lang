@@ -199,3 +199,7 @@ E201 tests/01_syntax/fail_declaration_without_mut.tr
 E202 tests/01_syntax/fail_foreign_let_declaration.tr
 E203 tests/03_typechecker/fail_assignment_in_condition.tr
 E204 tests/01_syntax/fail_type_before_variable_name.tr
+E205 tests/01_syntax/fail_type_called_as_conversion.tr
+E206 tests/01_syntax/fail_arrow_return_type.tr
+E207 tests/01_syntax/fail_word_not_operator.tr
+E208 tests/01_syntax/fail_brace_array_literal.tr

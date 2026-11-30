@@ -1,0 +1,19 @@
+TURF E205 -- CONVERSION WRITTEN AS A CAST:
+
+CAUSE:
+  A C-style cast `(int)x` or a type called like a function `int(x)`, `float(x)`,
+  `string(x)`. Turf converts with the `to` operator: `x to int`.
+
+CORRECT:
+    fn main(): int {
+        immut d: double = 2.5;
+        immut n: int = d to int;
+        io::printline("n=" + (n to string));
+        return n - 2;
+    }
+
+FIX:
+  `(T)x` and `T(x)` -> `x to T`, in parentheses inside a larger expression:
+  `"n=" + (string)n` -> `"n=" + (n to string)`.
+
+RELATED: E066 (type mismatch), E134 (a conversion `to` cannot make), E065 (no conversion to `string`).

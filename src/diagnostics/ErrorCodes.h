@@ -119,6 +119,10 @@ inline constexpr const char *MissingDeclarationKeyword = "E201";
 inline constexpr const char *ForeignDeclaration = "E202";
 inline constexpr const char *AssignmentInCondition = "E203";
 inline constexpr const char *TypeBeforeName = "E204";
+inline constexpr const char *CStyleCast = "E205";
+inline constexpr const char *ArrowReturnType = "E206";
+inline constexpr const char *WordOperator = "E207";
+inline constexpr const char *BraceArrayLiteral = "E208";
 inline constexpr const char *InvalidLoopForm = "E120";
 inline constexpr const char *InternalCompilerError = "E121";
 inline constexpr const char *NonAddressableExpression = "E122";
@@ -585,6 +589,10 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {ErrCode::ForeignDeclaration, "ForeignDeclarationError", "Declaration written in another language's way", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
     {ErrCode::AssignmentInCondition, "AssignmentInConditionError", "`=` where a condition compares", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
     {ErrCode::TypeBeforeName, "TypeBeforeNameError", "Type written before the name", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::CStyleCast, "CStyleCastError", "Conversion written as a cast", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::ArrowReturnType, "ArrowReturnTypeError", "`->` before a return type", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::WordOperator, "WordOperatorError", "Word written for a logical operator", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::BraceArrayLiteral, "BraceArrayLiteralError", "Array written with braces", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
 };
 
 inline constexpr size_t AllErrorCodesCount = sizeof(AllErrorCodes) / sizeof(AllErrorCodes[0]);

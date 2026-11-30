@@ -21,7 +21,10 @@ const std::set<std::string> &notCallees() {
       "if", "elseif", "while", "for", "compare", "matches", "return", "fn",
       "function", "func", "def", "fun", "to", "in", "step", "and", "or", "not",
       "unsafe", "defer",
-      "give", "guess", "recover", "do", "struct", "enum", "sizeof"};
+      "give", "guess", "recover", "do", "struct", "enum", "sizeof",
+      // A built-in type is never a function: `int(x)` is another language's
+      // conversion (E205), and rewriting it as `x to int` removes no call.
+      "int", "int32", "double", "float", "bool", "char", "string"};
   return S;
 }
 

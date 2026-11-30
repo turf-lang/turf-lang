@@ -1,0 +1,7 @@
+An array is written between `[` and `]`
+
+The array literal is written with braces, `{1, 2, 3}`, as C, C++ and Java initialize an array. Turf writes it with square brackets:
+
+    immut primes: int[3] = [2, 3, 5];
+
+Braces in Turf open a block (a function body, an `if` branch) or a struct literal after its name, `Point { x: 1, y: 2 }`; never an array.

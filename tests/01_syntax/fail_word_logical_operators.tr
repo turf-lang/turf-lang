@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E207
+// EXPECT-DIAG: Turf writes `&&` for `and`.
+// EXPECT-FIX: replace 'and' with '&&'
+// EXPECT-NO-DIAG: E107
+// DX-7: `and` was E107 "I expected a `{`" at the word.
+
+fn main(): int {
+    immut a: int = 1;
+    if a == 1 and a < 3 {
+        return 0;
+    }
+    return 1;
+}

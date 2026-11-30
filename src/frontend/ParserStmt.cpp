@@ -368,7 +368,8 @@ static bool ReportDeclarationMistake() {
 // so the block it closed is the one left open. With no such `}`, the outer
 // block is the one reported.
 static void ReportUnclosedBlock(const SourceLocation &OuterBrace) {
-  SourceLocation Open = OuterBrace, Stray;
+  SourceLocation Open = OuterBrace;
+  SourceLocation Stray{}; // Line 0: no stray `}` found
   auto IndentOf = [](const std::string &L) {
     size_t I = 0;
     while (I < L.size() && (L[I] == ' ' || L[I] == '\t'))
@@ -416,6 +417,29 @@ static void ReportUnclosedBlock(const SourceLocation &OuterBrace) {
   if (Stray.Line > 0)
     E.withRelated(Stray, "this `}` is indented like an outer block");
   E.raise();
+}
+
+// DX-7: `fn f() -> int`, CurTok at the `->` where the return type's `:`
+// goes. True when it reported.
+bool ReportArrowReturnType() { // ParserInternal.h
+  if (Parser().CurTok != TOK_ARROW)
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  SyntaxError E(At, ErrCode::ArrowReturnType,
+                "Turf writes a function's return type after `:`, not `->`.",
+                "Write `): int` instead of `) -> int`.");
+  E.withLabel("write `:` here");
+  if (const std::string *Line = FixItSourceLine(At);
+      Line && At.Col >= 1 && Line->compare(At.Col - 1, 2, "->") == 0) {
+    // `) -> int` becomes `): int`: the blanks before the arrow go with it.
+    size_t From = static_cast<size_t>(At.Col - 1);
+    while (From > 0 && ((*Line)[From - 1] == ' ' || (*Line)[From - 1] == '\t'))
+      --From;
+    E.withFixIt(At.Line, static_cast<int>(From) + 1, At.Col + 2, ":")
+        .withFixReason("A return type follows the parameter list after `:`.");
+  }
+  E.raise();
+  return true;
 }
 
 std::unique_ptr<ExprAST> ParseBlock() {

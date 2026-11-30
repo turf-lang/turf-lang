@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E206
+// EXPECT-DIAG: Turf writes a function's return type after `:`, not `->`.
+// EXPECT-FIX: replace '->' with ':'
+// EXPECT-NO-DIAG: E106
+
+fn twice(n: int) -> int {
+    return n * 2;
+}
+
+fn main(): int {
+    return twice(0);
+}

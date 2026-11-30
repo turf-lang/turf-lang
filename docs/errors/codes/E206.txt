@@ -1,0 +1,9 @@
+A return type follows `:`
+
+The function writes its return type after `->`, as Rust, Swift and Python's annotations do. Turf writes it after `:`, the same `:` a variable's type follows:
+
+    fn twice(n: int): int {      // not fn twice(n: int) -> int
+        return n * 2;
+    }
+
+A function that returns nothing says `: void`.

@@ -871,8 +871,194 @@ static bool lambdaArrowAt(size_t N) {
   return T == TOK_ARROW || (T == TOK_ASSIGN && peekToken(N + 1) == '>');
 }
 
+
+// ─── DX-7: expressions written another language's way ───────────────────────
+//
+// A C cast `(int)x` or `int(x)`, `and`/`or`/`not` for `&&`/`||`/`!`, and
+// `{1, 2}` for an array: each recognized where the parser would otherwise
+// report an unexpected token (the SL-3 corpus kinds `foreign_cast_c`,
+// `foreign_cast_call`, `foreign_logic_word`, `foreign_array_brace`,
+// docs/development/changes/DX-7.md). Each fix is checked like any other.
+
+namespace {
+
+struct CompilerFixText {
+  std::string Text;
+};
+
+bool StartsExpression(int Tok) {
+  return Tok == TOK_IDENTIFIER || Tok == TOK_NUMBER || Tok == TOK_INT_LITERAL ||
+         Tok == TOK_STRING_LITERAL || Tok == TOK_BOOL_LITERAL || Tok == TOK_CHAR_LITERAL ||
+         Tok == TOK_SELF || Tok == '(' || Tok == '[' || Tok == '!' || Tok == '-';
+}
+
+bool IsCastTypeToken(int Tok) {
+  return Tok == TOK_TYPE_INT || Tok == TOK_TYPE_INT32 || Tok == TOK_TYPE_DOUBLE ||
+         Tok == TOK_TYPE_BOOL || Tok == TOK_TYPE_CHAR || Tok == TOK_TYPE_STRING;
+}
+
+// The index of the bracket that closes the one at Open, on this line only.
+size_t MatchingOnLine(const std::string &Line, size_t Open) {
+  const char O = Line[Open], C = O == '(' ? ')' : O == '[' ? ']' : '}';
+  int Depth = 0;
+  bool InString = false;
+  for (size_t I = Open; I < Line.size(); ++I) {
+    const char Ch = Line[I];
+    if (Ch == '"' && (I == 0 || Line[I - 1] != '\\'))
+      InString = !InString;
+    if (InString)
+      continue;
+    if (Ch == O)
+      ++Depth;
+    else if (Ch == C && --Depth == 0)
+      return I;
+  }
+  return std::string::npos;
+}
+
+// The word at 1-based Col of Line.
+std::string WordAt(const std::string &Line, int Col) {
+  size_t B = static_cast<size_t>(Col - 1), E = B;
+  while (E < Line.size() && (std::isalnum(static_cast<unsigned char>(Line[E])) || Line[E] == '_'))
+    ++E;
+  return Line.substr(B, E - B);
+}
+
+// `Operand to Type`, replacing [From, To) of Line (0-based, To exclusive),
+// in parentheses unless the text is already the whole of a pair of them.
+CompilerFixText ToConversion(const std::string &Line, size_t From, size_t To,
+                             const std::string &Operand, const std::string &Type) {
+  const bool Wrapped = From > 0 && Line[From - 1] == '(' && To < Line.size() && Line[To] == ')';
+  return {Wrapped ? Operand + " to " + Type : "(" + Operand + " to " + Type + ")"};
+}
+
+} // namespace
+
+// `(int)x`, with CurTok at the `(`. True when it reported.
+static bool ReportCStyleCast() {
+  if (!IsCastTypeToken(peekToken(0)) || peekToken(1) != ')' || !StartsExpression(peekToken(2)))
+    return false;
+  const SourceLocation Open = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(Open);
+  const std::string Type = Line ? WordAt(*Line, Lex().Lookahead[0].Loc.Col) : "";
+  SyntaxError E(Open, ErrCode::CStyleCast,
+                "Turf converts a value with `to`, not with a cast in parentheses.",
+                "Write the value, then `to` and the type: `x to " + (Type.empty() ? "int" : Type) + "`.");
+  E.withLabel("write `to` and the type after the value instead");
+  const LexedToken &OperandTok = Lex().Lookahead[2];
+  if (Line && !Type.empty() && OperandTok.Loc.Line == Open.Line) {
+    const size_t From = static_cast<size_t>(Open.Col - 1);
+    size_t OpStart = static_cast<size_t>(OperandTok.Loc.Col - 1), OpEnd = std::string::npos;
+    if (OperandTok.Tok == '(') {
+      const size_t Close = MatchingOnLine(*Line, OpStart);
+      if (Close != std::string::npos)
+        OpEnd = Close + 1;
+    } else if (OperandTok.Tok != '[' && OperandTok.Tok != '!' && OperandTok.Tok != '-') {
+      // One token: what follows it must not continue it (`f(`, `a.b`, `a[`).
+      const int After = peekToken(3);
+      const LexedToken &Next = Lex().Lookahead[3];
+      if (After != '(' && After != '.' && After != '[' && After != TOK_SCOPE) {
+        OpEnd = Next.Loc.Line == Open.Line ? static_cast<size_t>(Next.Loc.Col - 1) : Line->size();
+        while (OpEnd > OpStart && ((*Line)[OpEnd - 1] == ' ' || (*Line)[OpEnd - 1] == '\t'))
+          --OpEnd;
+      }
+    }
+    if (OpEnd != std::string::npos && OpEnd > OpStart) {
+      const auto Text = ToConversion(*Line, From, OpEnd, Line->substr(OpStart, OpEnd - OpStart), Type);
+      E.withFixIt(Open.Line, Open.Col, static_cast<int>(OpEnd) + 1, Text.Text)
+          .withFixReason("`to` converts a value to the type after it.");
+    }
+  }
+  E.raise();
+  return true;
+}
+
+// `int(x)`, with CurTok at the type. True when it reported.
+static bool ReportCallStyleCast() {
+  if (peekToken(0) != '(')
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(At);
+  if (!Line)
+    return false;
+  const std::string Type = WordAt(*Line, At.Col);
+  SyntaxError E(At, ErrCode::CStyleCast,
+                "Turf converts a value with `to`, not by calling the type `" + Type + "`.",
+                "Write the value, then `to` and the type: `x to " + Type + "`.");
+  E.withLabel("write `to` and the type after the value instead");
+  const LexedToken &Paren = Lex().Lookahead[0];
+  if (Paren.Loc.Line == At.Line) {
+    const size_t OpenIdx = static_cast<size_t>(Paren.Loc.Col - 1);
+    const size_t Close = MatchingOnLine(*Line, OpenIdx);
+    if (Close != std::string::npos && Close > OpenIdx + 1) {
+      const size_t From = static_cast<size_t>(At.Col - 1);
+      const auto Text = ToConversion(*Line, From, Close + 1,
+                                     Line->substr(OpenIdx + 1, Close - OpenIdx - 1), Type);
+      E.withFixIt(At.Line, At.Col, static_cast<int>(Close) + 2, Text.Text)
+          .withFixReason("`to` converts a value to the type after it.");
+    }
+  }
+  E.raise();
+  return true;
+}
+
+// `{1, 2, 3}` where an expression starts, CurTok at the `{`. Turf has no
+// expression that begins with `{`. True when it reported.
+static bool ReportBraceArray() {
+  const SourceLocation At = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(At);
+  if (!Line)
+    return false;
+  const size_t Open = static_cast<size_t>(At.Col - 1);
+  const size_t Close = MatchingOnLine(*Line, Open);
+  if (Close == std::string::npos || Line->find(';', Open) < Close ||
+      Line->find_first_not_of(" \t", Open + 1) == Close)
+    return false;
+  // Only where a value goes: after `=`, `(`, `,`, `[` or `return`. A `{`
+  // after `defer` or a keyword is a misplaced block, not an array.
+  size_t Before = Open;
+  while (Before > 0 && ((*Line)[Before - 1] == ' ' || (*Line)[Before - 1] == '\t'))
+    --Before;
+  const bool ValuePlace =
+      Before > 0 && (std::string("=(,[").find((*Line)[Before - 1]) != std::string::npos ||
+                     (Before >= 6 && Line->compare(Before - 6, 6, "return") == 0));
+  if (!ValuePlace)
+    return false;
+  SyntaxError E(At, ErrCode::BraceArrayLiteral,
+                "Turf writes an array with `[` and `]`, not with braces.",
+                "Write the elements between `[` and `]`, as in `[1, 2, 3]`.");
+  E.withLabel("write `[` here, and `]` at the end");
+  E.withFixIt(At.Line, At.Col, At.Col + 1, "[")
+      .withFixIt(At.Line, static_cast<int>(Close) + 1, static_cast<int>(Close) + 2, "]")
+      .withFixReason("An array literal is written between `[` and `]`.");
+  E.raise();
+  return true;
+}
+
+// `and`/`or` after a complete expression, CurTok at the word. A word never
+// follows a complete expression in Turf, so this is the operator. True when
+// it reported.
+static bool ReportWordOperator() {
+  if (Parser().CurTok != TOK_IDENTIFIER)
+    return false;
+  const std::string Word = Lex().IdentifierStr;
+  const char *Symbol = Word == "and" ? "&&" : Word == "or" ? "||" : nullptr;
+  if (!Symbol || !StartsExpression(peekToken(0)))
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  SyntaxError E(At, ErrCode::WordOperator,
+                "Turf writes `" + std::string(Symbol) + "` for `" + Word + "`.",
+                "Write `" + std::string(Symbol) + "` instead of `" + Word + "`.");
+  E.withLabel("write `" + std::string(Symbol) + "` here");
+  E.withTokenFixIt(At, Word, Symbol).withFixReason("`" + std::string(Symbol) + "` is Turf's `" + Word + "`.");
+  E.raise();
+  return true;
+}
+
 // Parse Parentheses
 static std::unique_ptr<ExprAST> ParseParenExpr() {
+  if (ReportCStyleCast())
+    return nullptr;
   // `(x) => x + 1`, `(a, b) -> a + b`, `() -> {}`: a parenthesised list
   // followed by an arrow is another language's lambda. Looked for before the
   // parse, so the mistake is one error at the `(`, not a stray `=>`.
@@ -913,6 +1099,8 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
 static std::unique_ptr<ExprAST> ParsePrimaryBase() {
   switch (Parser().CurTok) {
   default:
+    if (Parser().CurTok == '{' && ReportBraceArray())
+      return nullptr;
     // `|x| x + 1` and `|| 0`: another language's closure bars.
     if (Parser().CurTok == '|' || Parser().CurTok == TOK_OR) {
       ReportForeignLambda(Lex().CurLoc, Parser().CurTok == '|' ? "|x| ..." : "|| ...");
@@ -1183,6 +1371,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
       return ParseFuncDef(false, {}, false, IdLoc);
     }
 
+    // DX-7: `not x` for `!x`, unless something named `not` is in scope. `not(`
+    // is a call's shape: a function named `not` may be declared further down,
+    // where the parser cannot see it yet, so it stays a name.
+    if (IdName == "not" && Parser().CurTok != '(' && StartsExpression(Parser().CurTok) &&
+        !(Symbols() && Symbols()->LookupSymbol(IdName))) {
+      SyntaxError E(IdLoc, ErrCode::WordOperator, "Turf writes `!` for `not`.",
+                    "Write `!` instead of `not`, with no space before the value: `!done`.");
+      E.withLabel("write `!` here");
+      E.withTokenFixIt(IdLoc, "not", "!", TurfError::EatBlanks::After)
+          .withFixReason("`!` is Turf's `not`.");
+      E.raise();
+      return nullptr;
+    }
+
     bool CouldBeKeywordTypo = false;
 
     // Only flag a typo if this name is NOT already a known variable.
@@ -1323,6 +1525,8 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // a shape LG-1/LG-2 do not read (`List<int>.f()`, `x < int`) -- say how
     // type arguments are written instead of leaving the user to guess from
     // "begin a declaration".
+    if (ReportCallStyleCast())
+      return nullptr;
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword,
                "I expected `mutable` or `immutable` to begin a declaration."
                "\n  Hint: To write a generic type argument in an expression, put a "
@@ -1446,6 +1650,8 @@ static SourceLocation spanFrom(const SourceLocation &Start) {
 static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
                                               std::unique_ptr<ExprAST> LHS) {
   while (true) {
+    if (ReportWordOperator())
+      return nullptr;
     // Look at the next operator
     int TokPrec = GetTokPrecedence();
 

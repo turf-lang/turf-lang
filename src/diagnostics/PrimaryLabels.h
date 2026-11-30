@@ -222,6 +222,10 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E202", "write `mut` or `immut` here instead"},
     {"E203", "this assigns; `==` compares"},
     {"E204", "the type goes after the name"},
+    {"E205", "write `to` and the type after the value instead"},
+    {"E206", "write `:` here"},
+    {"E207", "write the operator symbol here"},
+    {"E208", "write `[` here, and `]` at the end"},
 };
 
 // The label for `Code`, or nullptr for a code with no row.

@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E205
+// EXPECT-DIAG: Turf converts a value with `to`, not by calling the type `int`.
+// EXPECT-FIX: replace 'int(d)' with '(d to int)'
+// EXPECT-NO-DIAG: Check before applying
+// DX-7: `int(d)` is no call, so the fix removes none (Fix Score).
+
+fn main(): int {
+    immut d: double = 2.5;
+    return int(d) - 2;
+}

@@ -29,6 +29,8 @@ bool ReportTypeBeforeName(const char *What, bool ModifierWritten);
 // DX-7 (ParserCore.cpp): an unclosed `(` at OpenLoc, CurTok where the
 // parser gave up. Always raises.
 void ReportUnclosedParen(const SourceLocation &OpenLoc, const std::string &Msg);
+// DX-7 (ParserStmt.cpp): `) -> int` where `): int` goes. True when it reported.
+bool ReportArrowReturnType();
 // `func`, `def`, `fun`: another language's `fn` (ParserCore.cpp).
 bool IsForeignFunctionWord(const std::string &Word);
 
