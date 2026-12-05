@@ -163,11 +163,14 @@ void TypeChecker::restoreStatementState(const StatementState &S) {
 }
 
 void TypeChecker::visitBlock(BlockExprAST &Node) {
+  if (Node.lostStatement())
+    ++AbandonedStatements_; // DX-8: the parser left a statement out
   TurfTypePtr LastTy;
   for (const auto &Expr : Node.getExpressions()) {
     // DX-8: a statement the Resolver could not finish is not checked; its
     // error already explains it.
     if (Expr && sem::fact(*Expr, SemanticModel::Fact::ResolutionFailed)) {
+      ++AbandonedStatements_;
       LastTy = nullptr;
       continue;
     }
@@ -185,6 +188,7 @@ void TypeChecker::visitBlock(BlockExprAST &Node) {
       LastTy = getType(Expr.get());
     } catch (const RecoverUnwind &) {
       restoreStatementState(Saved);
+      ++AbandonedStatements_;
       LastTy = nullptr;
       // A variable whose type was to come from the failed initializer is
       // undecided, so its uses are not reported again.

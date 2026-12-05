@@ -53,8 +53,14 @@ public:
 
 class BlockExprAST : public ExprAST {
   std::vector<std::unique_ptr<ExprAST>> Expressions;
+  // DX-8: a statement of this block failed to parse and was left out, so how
+  // the block ends says nothing about what was written.
+  bool LostStatement = false;
 
 public:
+  bool lostStatement() const { return LostStatement; }
+  void setLostStatement() { LostStatement = true; }
+
   BlockExprAST(std::vector<std::unique_ptr<ExprAST>> Expressions)
       : Expressions(std::move(Expressions)) {}
 

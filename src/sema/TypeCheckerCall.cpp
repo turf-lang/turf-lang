@@ -3484,11 +3484,13 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
     // no value needed in that case, so simply running the block and falling
     // through is fine; only a non-void success type actually needs a value
     // to come from somewhere.
+    const size_t AbandonedBefore = AbandonedStatements_;
     if (Node.getBlock()) {
       ControlScope Scope(*this, /*Loop=*/false);
       const_cast<ExprAST *>(Node.getBlock())->accept(*this);
     }
-    if (!(SuccessTy && SuccessTy->isVoid()) && !AllPathsDiverge(Node.getBlock())) {
+    if (!(SuccessTy && SuccessTy->isVoid()) && AbandonedStatements_ == AbandonedBefore &&
+        !AllPathsDiverge(Node.getBlock())) {
       reportError(Node.getLoc(), ErrCode::InvalidRecover,
                   "A path through `recover " +
                       std::string(Node.getKind() == RecoverKind::AsRun

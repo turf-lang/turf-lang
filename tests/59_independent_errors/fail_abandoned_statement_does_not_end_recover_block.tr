@@ -1,0 +1,35 @@
+// EXPECT-DIAG: E093
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: (2 errors)
+// EXPECT-NO-DIAG: E132
+// DX-8: when a statement in a `recover ... run` block is abandoned (its
+// check or its parse failed), the block is not also reported for a path that
+// ends without a `return`: the first error explains it.
+error ParseError { Bad(at: int) }
+
+fn parse(n: int): !int {
+    if n < 0 {
+        return ParseError::Bad(n);
+    }
+    return n;
+}
+
+fn first(): int {
+    immut v: int = parse(1) recover as err run {
+        compare err {
+            matches ParseError::Bad(a):
+            return a;
+            done
+        }
+    };
+    return v;
+}
+
+fn second(): int {
+    immut w: int = parse(2) recover run {
+        return 1 +;
+    };
+    return w;
+}
+
+fn main(): int { return first() + second(); }

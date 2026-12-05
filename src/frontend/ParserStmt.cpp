@@ -166,6 +166,19 @@ void OfferBothModifiers(TurfError &E, int Line, int From, int To, const std::str
 
 } // namespace
 
+// DX-8: a declaration recognized for what it means (`x: int = 5;`,
+// `let y = 3;`, `int x = 5;`) declares its name like a written `mut` would,
+// so ParseBlock() leaves a parse-failed declaration and a later use of the
+// name is not reported as unknown.
+static void NoteRecoveredDeclaration(const std::string &Name, const SourceLocation &NameLoc,
+                                     const SourceLocation &StmtLoc) {
+  Parser().LetNameSet = true;
+  Parser().LetName = Name;
+  Parser().LetNameLoc = NameLoc;
+  Parser().LetLoc = StmtLoc;
+  Parser().LetImmutable = false;
+}
+
 // `TypeTok Name` where Turf writes `Name: Type`, with CurTok the type. Called
 // at a statement's start (`int x = 5;`, no `mut`/`immut` written), after
 // `mut`/`immut` (`mut int x = 5;`), and where a parameter or a field begins.
@@ -198,6 +211,8 @@ bool ReportTypeBeforeName(const char *What, bool ModifierWritten) { // ParserInt
     return false;
   const int NameEnd = NameTok.Loc.Col + static_cast<int>(Name.size());
   const std::string Written = Name + ": " + Type;
+  if (Kind == "variable")
+    NoteRecoveredDeclaration(Name, NameTok.Loc, TypeLoc);
 
   SyntaxError E(TypeLoc, ErrCode::TypeBeforeName,
                 "I found the type `" + Type + "` before the " + Kind + " name `" + Name +
@@ -277,6 +292,7 @@ static bool ReportDeclarationMistake() {
                       Word + "` if it never is.");
     E.withLabel("`mut` or `immut` goes before this");
     OfferBothModifiers(E, At.Line, At.Col, At.Col + static_cast<int>(Word.size()), Word);
+    NoteRecoveredDeclaration(Word, At, At);
     E.raise();
     return true;
   }
@@ -292,6 +308,7 @@ static bool ReportDeclarationMistake() {
     E.withLabel("write `mut` or `immut` here instead");
     if (Colon.Loc.Line == At.Line && Eq.Loc.Line == At.Line && Eq.Loc.Col == Colon.Loc.Col + 1)
       OfferBothModifiers(E, At.Line, At.Col, Eq.Loc.Col + 1, Word + " =");
+    NoteRecoveredDeclaration(Word, At, At);
     E.raise();
     return true;
   }
@@ -354,6 +371,11 @@ static bool ReportDeclarationMistake() {
   } else {
     OfferBothModifiers(E, At.Line, At.Col, At.Col + static_cast<int>(Word.size()), "");
   }
+  // The declared name: right after the word, or after `mut` / a type.
+  if (Next == TOK_IDENTIFIER)
+    NoteRecoveredDeclaration(Lex().Lookahead[0].IdentifierStr, Lex().Lookahead[0].Loc, At);
+  else if (peekToken(1) == TOK_IDENTIFIER)
+    NoteRecoveredDeclaration(Lex().Lookahead[1].IdentifierStr, Lex().Lookahead[1].Loc, At);
   E.raise();
   return true;
 }
@@ -459,6 +481,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
   SourceLocation OpenBraceLoc = Lex().CurLoc;
   getNextToken();
   std::vector<std::unique_ptr<ExprAST>> Exprs;
+  bool LostStatement = false; // DX-8: a statement failed to parse
   // The block's own `{` depth: SkipToNextStatement() stays at it.
   const int BlockDepth = Parser().CurlyDepth;
 
@@ -588,6 +611,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
     g_recoverActive = SavedRecoverActive;
     if (Ok)
       continue;
+    LostStatement = true;
     // A `mut`/`immut` that failed after its name still declares it.
     if (Parser().LetNameSet) {
       auto Placeholder = std::make_unique<VarDeclExprAST>(
@@ -609,6 +633,8 @@ std::unique_ptr<ExprAST> ParseBlock() {
   // From `{` to `}`: the empty-body warnings (E195-E197) read the source
   // between them for a comment.
   auto Block = std::make_unique<BlockExprAST>(std::move(Exprs));
+  if (LostStatement)
+    Block->setLostStatement();
   Block->setSpan(SourceLocation{OpenBraceLoc.Line, OpenBraceLoc.Col, OpenBraceLoc.Filename,
                                 Lex().PrevTokEndLine, Lex().PrevTokEndCol});
   return Block;

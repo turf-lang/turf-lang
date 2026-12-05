@@ -229,6 +229,10 @@ public:
   /// DX-8: set by checkAll(..., RecoverPerDeclaration=true). A statement in a
   /// body then recovers on its own (visitBlock()).
   bool RecoverStatements_ = false;
+  /// How many statements visitBlock() has abandoned (DX-8). A check of how a
+  /// block ends (E132's "a path ends without a `return`") is skipped when a
+  /// statement inside the block was abandoned: its error explains the block.
+  size_t AbandonedStatements_ = 0;
   /// The walk state a statement's recovery restores.
   struct StatementState {
     std::vector<TurfTypePtr> Returns;
