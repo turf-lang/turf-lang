@@ -13,6 +13,20 @@ you ran, what happened and what you expected. Include `turf version`. A
 compiler crash, an internal compiler error or a wrong diagnostic is always a
 bug, whatever the input.
 
+## Questions, ideas and proposals
+
+[Discussions](https://github.com/turf-lang/turf-lang/discussions) is the place
+for anything that is not a bug report:
+
+- **Q&A**: how to do something in Turf.
+- **Ideas**: a change to the language, the standard library or the tools,
+  before it has a written design.
+- **TDP**: one thread per [Turf Design Proposal](https://turflang.org/tdp/proposals/).
+  A language change is written as a TDP, checked against the
+  [Constitution](https://turflang.org/tdp/), and its `discussion:` field links
+  to its thread here.
+- **Show and tell**: something you built with Turf.
+
 ## Building
 
 See [Building from source](README.md#building-from-source) in the README. After

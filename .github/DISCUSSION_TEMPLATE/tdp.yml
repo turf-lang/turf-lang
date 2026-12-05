@@ -1,0 +1,49 @@
+title: "TDP-<major>-<number>: "
+labels: [tdp]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The discussion thread for one [Turf Design Proposal](https://turflang.org/tdp/proposals/). Put this thread's link in the proposal's `discussion:` field, so the page links back here. For an idea that has no written design yet, use **Ideas**.
+  - type: input
+    id: tdp
+    attributes:
+      label: Proposal
+      description: The TDP's page or pull request.
+      placeholder: https://turflang.org/tdp/2-026/
+    validations:
+      required: true
+  - type: dropdown
+    id: status
+    attributes:
+      label: Status
+      options:
+        - draft
+        - proposed
+        - accepted
+        - implemented
+        - rejected
+        - withdrawn
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: The proposal's summary, in a paragraph.
+    validations:
+      required: true
+  - type: textarea
+    id: constitution
+    attributes:
+      label: Constitution check
+      description: The principles the proposal affects and how it obeys them. "Not affected" for the rest is fine here; the proposal itself lists all eight.
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Unresolved questions
+      description: What should reviewers weigh in on?
+    validations:
+      required: false
