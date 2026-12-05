@@ -2022,6 +2022,10 @@ std::unique_ptr<ExprAST> ParseVisibilityPrefixed() {
     return nullptr;
   }
   default:
+    // DX-8: the use of a variable the writer tried to name `public` is
+    // explained by that declaration's error.
+    if (Parser().RecoverStatements && Parser().PubRejectedAsName && g_recoverActive)
+      throw RecoverUnwind{};
     MisplacedVisibilityError(Mark.Loc, Where::NotFollowedByDeclaration).raise();
     return nullptr;
   }
@@ -2059,6 +2063,7 @@ bool RejectReservedWordAsName() {
   }
   if (Parser().CurTok != TOK_PUB)
     return false;
+  Parser().PubRejectedAsName = true;
   MisplacedVisibilityError(Lex().CurLoc, MisplacedVisibilityError::Where::UsedAsName).raise();
   return true;
 }

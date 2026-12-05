@@ -67,6 +67,9 @@ struct ParserState {
   // DX-8: the modules whose `import` failed (E027 and the like). A later use
   // of one (`geometry::Point`) is explained by that error and not reported.
   std::set<std::string> MissingModules;
+  // DX-8: `pub`/`public` was rejected as a name (E087). A later `pub` that
+  // starts no declaration (`return public;`) is the same mistake again.
+  bool PubRejectedAsName = false;
   // DX-8: where each struct type identity was first declared in this
   // program. A second declaration (E034) does not replace its fields.
   std::map<std::string, SourceLocation> StructDeclaredAt;

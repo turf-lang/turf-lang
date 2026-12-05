@@ -5,7 +5,7 @@ reports every independent error, not the first one. Issue #372.
 
 | | |
 |---|---|
-| **Status** | in progress |
+| **Status** | landed |
 | **Dates** | 2026-12-05 |
 | **Line** | 2.4.0 |
 | **Depends on** | F-S2 (a compilation owns its state), F-S3 (`SemanticModel`: "not decided" is a state a reader can ask about) |
@@ -68,6 +68,15 @@ again, and meets the next one.
   turf-lsp's hover uses it. A model entry for undecided expressions, which
   would replace both this type and the null an expression gets when a check
   reports and continues, is left to F-S3b (#375).
+- **One mistake, one diagnostic, beyond variables too.** A use of a module
+  whose `import` failed abandons its statement silently (E027 explains it;
+  `ParserState::MissingModules`). A failed array declaration declares its
+  name like a variable. A second declaration of a struct (E034) keeps the
+  first one's fields (`ParserState::StructDeclaredAt`), so code using the
+  first is checked against them. A `pub`/`public` rejected as a name is not
+  reported again at its uses. A DX-7 recognized declaration (`x: int = 5;`,
+  `let y = 3;`, `int x = 5;`) declares its name like a failed `mut`. A
+  `recover ... run` block with an abandoned statement is not also E132.
 - **Codegen never runs after an error** (unchanged): every phase that recovers
   only reports.
 - **The exit status is unchanged** (F-CLI-1): 1 when there is an error.
@@ -96,12 +105,27 @@ again, and meets the next one.
    block's `}`, or to a statement keyword on a later line). A `mut`/`immut`
    that fails after its name leaves a parse-failed `VarDeclExprAST`, which the
    Resolver declares with `UndecidedType`, so its uses are not reported.
-4. **`--error-limit`.** Driver interface minor bump; `turf` passes it through;
-   the JSON stream (`--diagnostics=json`) is bounded the same way.
+   **Landed.**
+4. **`--error-limit`.** Driver interface minor bump (1.17, feature
+   `error-limit`); `turf` passes it through; the JSON stream
+   (`--diagnostics=json`) is bounded the same way. **Landed.**
 5. **Corpus and docs.** Tests with several independent errors per phase; every
    compat-corpus program whose set of codes grows is reviewed and recorded;
    reference (`docs/reference/cli_and_diagnostics.md`), release notes,
-   TDP-2-028.
+   TDP-2-028. **Landed**, TDP-2-028 is marked at the release.
+
+## Compat corpus review
+
+Of the 1552 programs in `tests/compat/2.0/`, one reports a larger set of
+codes than `roadmap/v2.4.0` before DX-8:
+
+| Program | Before | After | Review |
+|---|---|---|---|
+| `09_boss_fights/fail_recursive_struct.tr` | E134 | E134 ×2, E066 | Independent: each `ptr to Node` is its own E134, and `mut check: Node = h.next;` stores a `ptr` in a `Node`. |
+
+Every compiling program in `tests/`, `showcase/` and `examples/` (817)
+compiles to the same `-O0` IR as before DX-8, with the compiler's own path
+normalized.
 
 ## Verification
 
