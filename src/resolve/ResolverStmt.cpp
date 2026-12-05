@@ -17,6 +17,7 @@
 #include <algorithm> // std::find
 
 #include "frontend/AST.h"
+#include "frontend/Parser.h" // Parser().MissingModules
 #include "frontend/ASTChildWalker.h"
 #include "sema/Builtins.h"        // LookupBuiltin — for skipping bare intrinsics in visitFuncCall
 #include "diagnostics/Errors.h"          // ReferenceError, DuplicateDeclarationError
@@ -169,18 +170,31 @@ void Resolver::visitBlock(BlockExprAST &Node) {
   SymTable_.exitScope();
 }
 
+void Resolver::abandonIfModuleMissing(const std::string &Qualifier) const {
+  if (g_recoverActive && Parser().MissingModules.count(Qualifier))
+    throw RecoverUnwind{};
+}
+
 void Resolver::declareAfterFailedStatement(ExprAST *Stmt) {
-  auto *VD = dynamic_cast<VarDeclExprAST *>(Stmt);
-  if (!VD || VD->isExported() || sem::resolvedSymbol(*VD))
-    return;
-  const SourceLocation &NameAt = VD->getNameLoc().Line > 0 ? VD->getNameLoc() : VD->getLoc();
   // Undecided even when a type is written: the written type may be what
   // failed (`immut b: mod::Box = ...` where `mod` is not imported).
-  try {
-    sem::setResolvedSymbol(*VD, SymTable_.declareVariable(VD->getName(), TurfUndecided(),
-                                                          ResolverSourceLocation{NameAt.Line, NameAt.Col},
-                                                          VD->isImmutable()));
-  } catch (const std::runtime_error &) {
+  auto Declare = [&](auto &Node, const std::string &Name, const SourceLocation &At,
+                     bool Immutable) {
+    try {
+      sem::setResolvedSymbol(Node, SymTable_.declareVariable(Name, TurfUndecided(),
+                                                             ResolverSourceLocation{At.Line, At.Col},
+                                                             Immutable));
+    } catch (const std::runtime_error &) {
+    }
+  };
+  if (auto *VD = dynamic_cast<VarDeclExprAST *>(Stmt)) {
+    if (VD->isExported() || sem::resolvedSymbol(*VD))
+      return;
+    Declare(*VD, VD->getName(), VD->getNameLoc().Line > 0 ? VD->getNameLoc() : VD->getLoc(),
+            VD->isImmutable());
+  } else if (auto *AD = dynamic_cast<ArrayDeclExprAST *>(Stmt)) {
+    if (!sem::resolvedSymbol(*AD))
+      Declare(*AD, AD->getName(), AD->getLoc(), AD->isImmutable());
   }
 }
 

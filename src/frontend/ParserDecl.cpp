@@ -221,7 +221,12 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
   // here. See TypeIdentity (Types.h).
   std::string Identity = TypeIdentity::make(CurrentParseModule(), Name);
   auto SType = std::make_shared<TurfStructType>(Identity, Fields, TypeParams);
-  if (Symbols()) {
+  // A second declaration of the same identity is E034 (the Resolver's
+  // visitStructDecl()); it does not replace the first one's fields, which
+  // the rest of the program goes on being checked against (DX-8).
+  auto [First, IsNew] = Parser().StructDeclaredAt.emplace(Identity, Loc);
+  const bool SameDeclaration = First->second.Line == Loc.Line && First->second.Col == Loc.Col;
+  if (Symbols() && (IsNew || SameDeclaration)) {
     Symbols()->RegisterGlobalType(Identity, SType);
   }
 

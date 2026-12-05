@@ -763,6 +763,7 @@ void Resolver::validateNamedType(
         }
         return Id;
       }
+      abandonIfModuleMissing(Qualifier);
       if (Everywhere.empty()) {
         RankedSuggestions Suggestions;
         Suggestions.Local = SuggestionIndex::suggestVisible(Spelling, Candidates);
@@ -940,6 +941,7 @@ bool Resolver::validateModuleQualifier(const std::string &Qualifier,
     return true;
 
   if (!SymTable_.hasModule(Qualifier)) {
+    abandonIfModuleMissing(Qualifier);
     // Unlike the general `Left::Right` fallback (unknownQualifierSuggestion
     // Candidates(), Resolver.h), Qualifier here is syntactically ALWAYS a
     // module position (`Module::TypeName`) -- modules are never nested and

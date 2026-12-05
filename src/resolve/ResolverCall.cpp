@@ -518,6 +518,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // whole call expression's location (lands on the call's '(' for a
       // `nosuchmodule::foo()`-shaped call), not the unresolved qualifier
       // token itself.
+      abandonIfModuleMissing(LeftName);
       UnknownScopeQualifierError(ScopeCallee->getLeftLoc(), LeftName,
                                  QualifierSuggestions)
           .raise();
@@ -1126,5 +1127,6 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
       LeftName, unknownQualifierSuggestionCandidates());
   for (const auto &S : QualifierSugg)
     Suggestions.Local.push_back(S + "::" + RightName);
+  abandonIfModuleMissing(LeftName);
   UnknownScopeQualifierError(Node.getLoc(), LeftName, Suggestions).raise();
 }

@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E042
+// EXPECT-DIAG: (1 error)
+// EXPECT-NO-DIAG: E040
+// DX-8: an array declaration whose element type is unknown still declares
+// its name, so its uses are not reported as unknown names.
+fn main(): int {
+    mut pts: Point[3];
+    if pts[0].x == 0 {
+        return 1;
+    }
+    return 0;
+}

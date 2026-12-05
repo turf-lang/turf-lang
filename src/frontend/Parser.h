@@ -3,6 +3,7 @@
 
 #include "frontend/AST.h"
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,6 +64,12 @@ struct ParserState {
   // ParseLetStatement() once it has read the name: a declaration that fails
   // after its name still declares it (a parse-failed VarDeclExprAST), so a
   // later use is not reported as an unknown name.
+  // DX-8: the modules whose `import` failed (E027 and the like). A later use
+  // of one (`geometry::Point`) is explained by that error and not reported.
+  std::set<std::string> MissingModules;
+  // DX-8: where each struct type identity was first declared in this
+  // program. A second declaration (E034) does not replace its fields.
+  std::map<std::string, SourceLocation> StructDeclaredAt;
   bool LetNameSet = false;
   std::string LetName;
   SourceLocation LetLoc;

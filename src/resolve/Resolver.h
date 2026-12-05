@@ -441,6 +441,9 @@ private:
   /// After a statement's recovery: a variable it declares is still declared,
   /// with the undecided type, so a later use is not reported again.
   void declareAfterFailedStatement(ExprAST *Stmt);
+  /// DX-8: a use of a module whose `import` failed abandons the statement
+  /// without a new diagnostic; the import's error explains it.
+  void abandonIfModuleMissing(const std::string &Qualifier) const;
   // The instance method whose body is being visited, or null (a free function,
   // a static method, outside any function). Lets visitMethodCall() attribute a
   // `self.m()` call to its caller -- ResolverSymbolTable::noteSelfCall().

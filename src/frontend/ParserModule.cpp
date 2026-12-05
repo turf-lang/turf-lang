@@ -1737,5 +1737,10 @@ std::unique_ptr<ExprAST> ParseImport() {
     }
   }
 
-  return ParseModuleImportByName(ModuleName, Loc, NameLoc, Mode, std::move(RequestedSymbols));
+  // Recorded before the attempt: a failure raises and may not return here.
+  Parser().MissingModules.insert(ModuleName);
+  auto Import = ParseModuleImportByName(ModuleName, Loc, NameLoc, Mode, std::move(RequestedSymbols));
+  if (Import)
+    Parser().MissingModules.erase(ModuleName);
+  return Import;
 }
