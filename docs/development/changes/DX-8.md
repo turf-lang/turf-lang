@@ -63,7 +63,11 @@ again, and meets the next one.
   operator, call, field and comparison checks need no case of their own. It
   is a type, not a model entry: what is undecided is the variable's type, and
   every check already reads a variable's type from its symbol. One mistake,
-  one diagnostic.
+  one diagnostic. Tools show it as `unknown`: `turf::typeSpelling()`
+  (`include/turf/Analysis.h`) is how a type is written for a reader, and
+  turf-lsp's hover uses it. A model entry for undecided expressions, which
+  would replace both this type and the null an expression gets when a check
+  reports and continues, is left to F-S3b (#375).
 - **Codegen never runs after an error** (unchanged): every phase that recovers
   only reports.
 - **The exit status is unchanged** (F-CLI-1): 1 when there is an error.

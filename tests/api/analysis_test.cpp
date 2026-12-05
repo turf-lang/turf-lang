@@ -2874,6 +2874,27 @@ static void testFormatterGuarantees() {
   CHECK_EQ(formatChecked(L.Text).Text, L.Text);
 }
 
+// DX-8: a variable whose declaration failed has the undecided type; its uses
+// are not reported again, and a tool shows its type as "unknown".
+static void testUndecidedVariable() {
+  CurrentTest = "undecided variable";
+  auto R = turf::analyze({{"undecided.tr", "fn main(): int {\n"
+                                           "    immut a = missing;\n"
+                                           "    immut b: int = a + 1;\n"
+                                           "    return b;\n"
+                                           "}\n"}});
+  int Errors = 0;
+  for (const auto &D : R.diagnostics())
+    Errors += D.Level == turf::Severity::Error;
+  CHECK_EQ(Errors, 1);
+  // `a` in `a + 1`: line 3, col 20.
+  const TurfType *A = R.typeAt("undecided.tr", 3, 20);
+  CHECK(A && A->isUndecided());
+  CHECK_EQ(turf::typeSpelling(A), std::string("unknown"));
+  CHECK_EQ(turf::typeSpelling(nullptr), std::string("unknown"));
+  CHECK_EQ(turf::typeSpelling(R.typeAt("undecided.tr", 4, 12)), std::string("int"));
+}
+
 int main() {
   ScratchDir Dir;
   testFormatterGuarantees();
@@ -2922,6 +2943,7 @@ int main() {
   testPrimaryLabels();
   testCompileErrorTests();
   testBuiltinDocRouting();
+  testUndecidedVariable();
 
   if (Failures) {
     std::cerr << Failures << " check(s) failed\n";

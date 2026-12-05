@@ -707,6 +707,12 @@ const std::vector<Keyword> &keywords() {
   return All;
 }
 
+std::string typeSpelling(const TurfType *T) {
+  if (!T || T->isUndecided())
+    return "unknown";
+  return T->getName();
+}
+
 const std::vector<std::string> &preludeBareModules() {
   return PreludeBareModuleList();
 }

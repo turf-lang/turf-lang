@@ -55,8 +55,10 @@ A `SemanticModel`, owned by the compilation the way its `SymbolTable` (F-S2) and
   the template's entries are never overwritten for it.
 - **The entry is the state.** A node with no entry was not decided: the phase
   never reached it, or stopped at an error there. A reader asks the model and
-  handles "no entry"; it never infers one. DX-8 adds the error type as an entry
-  of its own.
+  handles "no entry"; it never infers one. DX-8 marks a statement whose
+  resolution stopped at an error (`ResolutionFailed`), and gives a variable
+  whose declaration failed the undecided type (`UndecidedType`); see
+  `docs/development/changes/DX-8.md`.
 - **One type-inference engine.** The TypeChecker's type for an expression is the
   type Codegen lowers. Codegen has no inference of its own.
 - **One copy of a generic struct's field types**: the registered

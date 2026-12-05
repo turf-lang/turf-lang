@@ -151,6 +151,12 @@ const std::vector<Keyword> &keywords();
 // imported by the entry file (`AnalysisResult::symbols().isModuleImportedBy`).
 const std::vector<std::string> &preludeBareModules();
 
+// How a tool writes a type for a reader (hover, signature help): its Turf
+// spelling, or "unknown" for no type and for a type an earlier error left
+// undecided (a variable whose declaration failed). Use it, not
+// TurfType::getName(), wherever a type is shown.
+std::string typeSpelling(const TurfType *T);
+
 // A 1-based position in a named file -- the compiler's own convention
 // everywhere (not the 0-based lines of the Language Server Protocol).
 // Col counts bytes.

@@ -17,6 +17,7 @@
  */
 
 #include "frontend/Lexer.h"
+#include "sema/Types.h" // UndecidedType::kSpelling (DX-8)
 #include "diagnostics/Colors.h"
 #include "diagnostics/ErrorCodes.h"
 #include "diagnostics/LintLevels.h"
@@ -845,7 +846,7 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
   // DX-8: a diagnostic that names the undecided type (UndecidedType, Types.h)
   // is about a value an earlier error already explains.
   {
-    constexpr const char *Undecided = "{undecided}";
+    constexpr const char *Undecided = UndecidedType::kSpelling;
     bool Cascade = Msg.find(Undecided) != std::string::npos ||
                    Hint.find(Undecided) != std::string::npos;
     for (const auto &R : Related)
