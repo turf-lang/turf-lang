@@ -1080,8 +1080,9 @@ Value *StructDeclExprAST::codegen() {
   // unconditionally, so they never need to re-enter this codegen path.
   // Direct struct-valued fields (unusual but possible for non-recursive types)
   // will find the opaque stub above and use it.
+  // The fields as resolved (F-S3b): the declaration's own are as written.
   std::vector<Type *> LLVMFieldTypes;
-  for (const auto &Field : Fields) {
+  for (const auto &Field : resolvedFieldsOf(*this)) {
     Type *LLVMType = getLLVMType(Field.Type.get());
     if (!LLVMType) {
       LogErrorAt(Loc, ErrCode::InternalCompilerError, "This is a compiler bug: I do not know the type of the field `" + Field.Name + "`.\n  Hint: Report it with the smallest code that shows it at https://github.com/turf-lang/turf-lang/issues.", SLM::ErrorCategory::GENERAL);

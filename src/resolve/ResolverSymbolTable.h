@@ -344,6 +344,9 @@ public:
   bool isKnownStruct(const std::string &Name) const {
     return TypeRegistry_.isKnownStruct(Name);
   }
+  bool isStructDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const {
+    return TypeRegistry_.isStructDeclaredAt(Name, Loc);
+  }
 
   std::vector<std::string> getAllStructNames() const {
     return TypeRegistry_.getAllStructNames();
@@ -375,6 +378,10 @@ public:
                     std::shared_ptr<TurfUserErrorType> ET,
                     const std::string &ModuleName = "") {
     return TypeRegistry_.registerErrorType(Name, Loc, std::move(ET), ModuleName);
+  }
+  bool replaceErrorType(const std::string &Name, ResolverSourceLocation Loc,
+                        std::shared_ptr<TurfUserErrorType> ET) {
+    return TypeRegistry_.replaceErrorType(Name, Loc, std::move(ET));
   }
   std::shared_ptr<TurfUserErrorType> lookupErrorType(const std::string& Name) const {
     return TypeRegistry_.lookupErrorType(Name);

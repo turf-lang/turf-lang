@@ -46,26 +46,30 @@ SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier
 } // namespace
 
 
-void Resolver::resolveWrittenTypeArgs(std::vector<TurfTypePtr> &Types,
+void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
+                                      const TurfTypePtr &Written, SourceLocation Loc) {
+  if (!Written)
+    return;
+  TurfTypePtr T = validateNamedType(sem::resolvedWritten(Node, Slot, Written), Loc,
+                                    CurrentFuncTypeParams_);
+  sem::setResolvedWritten(Node, Slot, substituteTypeParams(T, CurrentFuncTypeParams_));
+}
+
+void Resolver::resolveWrittenTypeArgs(const ExprAST &Node,
+                                      const std::vector<TurfTypePtr> &Written,
                                       SourceLocation Loc) {
-  for (auto &T : Types) {
-    validateNamedType(T, Loc, CurrentFuncTypeParams_);
-    T = substituteTypeParams(T, CurrentFuncTypeParams_);
-  }
+  for (size_t I = 0; I < Written.size(); ++I)
+    resolveWrittenTypeArgs(Node, sem::TypeSlot::listed(I), Written[I], Loc);
 }
 
 void Resolver::resolveWrittenTypeArgs(ExprAST *Expr) {
   if (auto *V = dynamic_cast<VariableExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(V->TypeArgs, V->getLoc());
+    resolveWrittenTypeArgs(*V, V->TypeArgs, V->getLoc());
   } else if (auto *S = dynamic_cast<ScopeAccessExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(S->TypeArgs, S->getLoc());
-    if (S->LeftType) {
-      std::vector<TurfTypePtr> Left{S->LeftType};
-      resolveWrittenTypeArgs(Left, S->getLeftLoc());
-      S->LeftType = Left.front();
-    }
+    resolveWrittenTypeArgs(*S, S->TypeArgs, S->getLoc());
+    resolveWrittenTypeArgs(*S, sem::TypeSlot::Left, S->LeftType, S->getLeftLoc());
   } else if (auto *M = dynamic_cast<MethodCallExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(M->TypeArgs, M->getNameLoc());
+    resolveWrittenTypeArgs(*M, M->TypeArgs, M->getNameLoc());
   }
 }
 

@@ -203,6 +203,9 @@ Value *ArrayDeclExprAST::codegen() {
   // Validation (void type, keywords, duplicates, bounds, etc.) is handled by the
   // Resolver and TypeChecker passes before Codegen.
 
+  // The element type as resolved (F-S3b): the node's own is as written.
+  const TurfTypePtr ElementType = sem::elementType(*this);
+
 
   Function *TheFunction = Builder->GetInsertBlock()->getParent();
 

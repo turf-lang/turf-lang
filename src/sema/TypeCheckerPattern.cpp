@@ -191,10 +191,11 @@ bool TypeChecker::checkPattern(
     // The pattern must name the struct it is matched against. Both are
     // identities after the Resolver (FDN-003), so a same-named struct from
     // another module is a different type, as it is everywhere else.
-    if (S->getTypeSpelling() && S->getTypeSpelling()->getName() != STy->getName()) {
+    const TurfTypePtr Named = sem::patternType(*S);
+    if (Named && Named->getName() != STy->getName()) {
       InvalidPatternError(
           SpanLabels::spanOf(S, S->getLoc()),
-          "This pattern destructures " + SpanLabels::aType(S->getTypeSpelling()) +
+          "This pattern destructures " + SpanLabels::aType(Named) +
               ", and what it matches is " + SpanLabels::aType(STy) + ".",
           "Name the value's own struct: `" + TypeIdentity::bareName(STy->getName()) +
               " { ... }`.")

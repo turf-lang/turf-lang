@@ -625,7 +625,8 @@ Value *AddressOfExprAST::codegen() {
 
 
 Value *SizeOfExprAST::codegen() {
-  llvm::Type *LLVMTy = getLLVMType(TypeArg.get());
+  // The type as resolved (F-S3b): the node's own is as written.
+  llvm::Type *LLVMTy = getLLVMType(sem::typeArg(*this).get());
   if (!LLVMTy)
     return nullptr;
   // TypeChecker::visitSizeOf() rejects `sizeof(void)`; getTypeAllocSize() on
@@ -653,6 +654,8 @@ Value *CallerLocationExprAST::codegen() {
 
 
 Value *CastExprAST::codegen() {
+  // The destination as resolved (F-S3b): the node's own is as written.
+  const TurfTypePtr DestType = sem::destType(*this);
   const TurfType *ExprTy = getExprType(Operand.get());
 
   // ─── MEM-002 ────────────────────────────────────────────────────────────

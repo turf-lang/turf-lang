@@ -121,11 +121,10 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const SourceLocation &getTypeLoc() const { return TypeLoc; }
   const std::string &getName() const { return Name; }
-  /// The type as written (`guess` when inferred). What it resolved to:
-  /// sem::declaredTypePtr() (sema/Decisions.h).
+  /// The type as written (`guess` when inferred), never rewritten after the
+  /// parser builds it (F-S3b). What it resolved to: sem::declaredTypePtr()
+  /// (sema/Decisions.h).
   const TurfTypePtr &getWrittenTypePtr() const { return WrittenType; }
-  /// The Monomorphizer's, while it builds a clone: the clone's own type.
-  void setWrittenType(TurfTypePtr T) { WrittenType = std::move(T); }
   const ExprAST *getInitializer() const { return InitVal.get(); }
   bool isImmutable() const { return IsImmutable; }
   bool parseFailed() const { return ParseFailed; }
@@ -298,11 +297,7 @@ public:
   /// (sema/Decisions.h).
   const std::vector<ParamDecl> &getWrittenParams() const { return WrittenParams; }
   const TurfTypePtr &getWrittenReturnTypePtr() const { return WrittenReturnType; }
-  /// The Monomorphizer's, while it builds a clone: the clone's own
-  /// parameters and return type.
-  std::vector<ParamDecl> &mutWrittenParams() { return WrittenParams; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
-  void setWrittenReturnType(TurfTypePtr T) { WrittenReturnType = std::move(T); }
   /// TYPE-002 (S12a): once drainFreeFunctionRequests() has substituted
   /// every TurfGenericParamType in this clone's Params/ReturnType/body
   /// with a concrete type, this is no longer generic -- clearing
@@ -502,10 +497,9 @@ public:
     }
     const std::string&              getName()       const { return Name; }
     const std::vector<std::string>& getVariants()    const { return Variants; }
+    /// As written. With the payload types resolved: resolvedVariantsOf()
+    /// (resolve/SymbolTable.h, F-S3b).
     const std::vector<ErrorVariantInfo>& getVariantInfos() const { return VariantInfos; }
-    /// Mutable so the Resolver can rewrite a payload field's type spelling to
-    /// its TypeIdentity in place (Pass 1b), exactly as a struct's fields are.
-    std::vector<ErrorVariantInfo>&  getVariantInfosMut() { return VariantInfos; }
     bool                             isBareForm()     const { return IsBareForm; }
     const SourceLocation&            getLoc()         const { return Loc; }
     /// Where the error type's name is written.
@@ -545,10 +539,8 @@ public:
   const SourceLocation &getLoc() const { return Loc; }
   const std::string &getName() const { return Name; }
   const TurfType *getElementType() const { return ElementType.get(); }
+  /// As written; as resolved: sem::elementType() (F-S3b).
   TurfTypePtr getElementTypePtr() const { return ElementType; }
-  /// The Monomorphizer's, while it builds a clone: the clone's own element
-  /// type (a generic body's `T[N] arr;` becomes `int[N] arr;`).
-  void setElementTypePtr(TurfTypePtr T) { ElementType = std::move(T); }
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
   SourceLocation TypeLoc;
@@ -597,10 +589,11 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const std::string &getName() const { return Name; }
   const std::vector<StructField> &getFields() const { return Fields; }
-  /// The fields as written. A generic struct's with their types resolved
-  /// (its `T` an open parameter) are its registered TurfStructType's:
-  /// resolvedFieldsOf() (SymbolTable.h, F-S3).
-  /// The Monomorphizer's, while it builds a clone: the clone's own fields.
+  /// The fields as written. With their types resolved (every spelling its
+  /// identity, a generic struct's `T` an open parameter) they are the
+  /// registered TurfStructType's: resolvedFieldsOf() (SymbolTable.h, F-S3b).
+  /// The Monomorphizer's, while it builds an instantiation's clone: the
+  /// clone's own fields, synthesized from the template's resolved ones.
   std::vector<StructField> &mutWrittenFields() { return Fields; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
 

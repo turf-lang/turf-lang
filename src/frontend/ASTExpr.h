@@ -409,10 +409,8 @@ public:
       : Loc(Loc), TypeArg(std::move(TypeArg)) {}
 
   const SourceLocation &getLoc() const { return Loc; }
+  /// As written; as resolved: sem::typeArg() (F-S3b).
   TurfTypePtr getTypeArg() const { return TypeArg; }
-  /// The Monomorphizer's, while it builds a clone: the clone's own type
-  /// argument (`sizeof(T)` becomes `sizeof(int)`).
-  void setTypeArg(TurfTypePtr T) { TypeArg = std::move(T); }
   /// Where the type between the parentheses is written.
   SourceLocation TypeLoc;
 
@@ -558,9 +556,9 @@ struct FieldPattern {
 class StructPatternExprAST : public ExprAST {
   SourceLocation Loc;
   /// The struct as SPELLED (`Point`, `geometry::Point`), a NamedType the
-  /// Resolver validates and rewrites to a TypeIdentity exactly like a type
-  /// annotation's. Shared, not deep-copied, by clone() -- like every other
-  /// AST type pointer -- so a cloned pattern keeps its resolution.
+  /// Resolver validates and resolves to a TypeIdentity exactly like a type
+  /// annotation's, recorded as sem::patternType() (F-S3b). A clone answers
+  /// its original's resolution until it has its own (sem::resolvedWritten()).
   TurfTypePtr TypeSpelling;
   std::vector<FieldPattern> Fields;
   bool HasRest;            ///< a trailing `..`: fields not listed are ignored
@@ -792,11 +790,10 @@ public:
               std::unique_ptr<ExprAST> Operand)
       : DestType(std::move(DestType)), Operand(std::move(Operand)), Loc(Loc) {}
 
+  /// As written; as resolved: sem::destType() (F-S3b).
   const TurfType *getDestType() const { return DestType.get(); }
+  /// As written; as resolved: sem::destType() (F-S3b).
   TurfTypePtr getDestTypePtr() const { return DestType; }
-  /// The Monomorphizer's, while it builds a clone: the clone's own
-  /// destination type (`x to T` becomes `x to int`).
-  void setDestType(TurfTypePtr T) { DestType = std::move(T); }
   const ExprAST *getOperand() const { return Operand.get(); }
 
   llvm::Value *codegen() override;

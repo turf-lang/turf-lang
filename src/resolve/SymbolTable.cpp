@@ -30,11 +30,19 @@ static SymbolTable *CurrentSymbols = nullptr;
 SymbolTable *Symbols() { return CurrentSymbols; }
 
 const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl) {
-  if (!Decl.getTypeParams().empty() && CurrentSymbols)
+  if (CurrentSymbols)
     if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
       if (const auto *ST = dynamic_cast<const TurfStructType *>(Ty.get()))
         return ST->getFields(); // the registry keeps it alive
   return Decl.getFields();
+}
+
+const std::vector<ErrorVariantInfo> &resolvedVariantsOf(const ErrorDeclExprAST &Decl) {
+  if (CurrentSymbols)
+    if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
+      if (const auto *ET = dynamic_cast<const TurfUserErrorType *>(Ty.get()))
+        return ET->getVariantInfos(); // the registry keeps it alive
+  return Decl.getVariantInfos();
 }
 
 SymbolTableScope::SymbolTableScope(SymbolTable *Table) : Saved(CurrentSymbols) {

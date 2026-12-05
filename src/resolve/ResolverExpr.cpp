@@ -88,12 +88,14 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
   }
   // FDN-003: `sizeof(Node)` names a type -- same silent resolution as a
   // cast's destination (visitCast).
-  resolveTypeSpellingsSilently(Node.getTypeArg(), currentModuleName(),
-                               CurrentFuncTypeParams_);
+  TurfTypePtr Resolved = resolveTypeSpellingsSilently(sem::typeArg(Node), currentModuleName(),
+                                                      CurrentFuncTypeParams_);
   // An unknown name is E042 here, as for a variable's type: unchecked, it
   // reached Codegen as an unsized type, an internal error (turf-fuzz).
-  validateNamedType(Node.getTypeArg(), Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
-                    CurrentFuncTypeParams_);
+  sem::setResolvedWritten(
+      Node, sem::TypeSlot::Own,
+      validateNamedType(Resolved, Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
+                        CurrentFuncTypeParams_));
 }
 
 void Resolver::visitVariable(VariableExprAST &Node) {
@@ -402,8 +404,9 @@ void Resolver::visitCast(CastExprAST &Node) {
   // FDN-003: `x to Node` -- the destination is a type spelling like any
   // annotation. Silent (never validated here before FDN-003; an unknown
   // destination is still the TypeChecker's cast-legality error).
-  resolveTypeSpellingsSilently(Node.getDestTypePtr(), currentModuleName(),
-                               CurrentFuncTypeParams_);
+  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
+                          resolveTypeSpellingsSilently(sem::destType(Node), currentModuleName(),
+                                                       CurrentFuncTypeParams_));
 }
 
 
@@ -485,12 +488,15 @@ void Resolver::resolveArmPattern(
   }
 
   if (auto *S = dynamic_cast<StructPatternExprAST *>(Pat)) {
-    // The struct is a type SPELLING: validating it also rewrites it to its
-    // TypeIdentity (FDN-003), and reports an unknown, ambiguous or private
-    // type the way a type annotation would. A generic struct is named bare
-    // (`Pair { a, b }`): its arguments come from the subject, not the pattern.
-    validateNamedType(S->getTypeSpelling(), S->getLoc(), CurrentFuncTypeParams_,
-                      /*AllowBareGeneric=*/true);
+    // The struct is a type SPELLING: validating it also resolves it to its
+    // TypeIdentity (FDN-003), recorded in the SemanticModel (F-S3b), and
+    // reports an unknown, ambiguous or private type the way a type
+    // annotation would. A generic struct is named bare (`Pair { a, b }`): its
+    // arguments come from the subject, not the pattern.
+    sem::setResolvedWritten(*S, sem::TypeSlot::Own,
+                            validateNamedType(sem::patternType(*S), S->getLoc(),
+                                              CurrentFuncTypeParams_,
+                                              /*AllowBareGeneric=*/true));
 
     std::vector<std::string> SeenFields;
     for (auto &F : S->getFieldsMut()) {

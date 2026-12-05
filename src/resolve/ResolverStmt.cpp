@@ -72,7 +72,9 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // A diagnostic about the type points at the type, not at `mut`.
   const SourceLocation &NameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
   const SourceLocation &TypeAt = Node.getTypeLoc().Line > 0 ? Node.getTypeLoc() : NameAt;
-  validateNamedType(sem::declaredTypePtr(Node), TypeAt, CurrentFuncTypeParams_);
+  // F-S3b: recorded (below), never written back into the declaration.
+  TurfTypePtr Resolved = validateNamedType(sem::declaredTypePtr(Node), TypeAt,
+                                           CurrentFuncTypeParams_);
 
   // Rewrite a bare `T` (or `T*`, `T[]`, `List<T>`, ...) in this local
   // variable's declared type into a real TurfGenericParamType, exactly like
@@ -92,9 +94,8 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // always handled this correctly (T erases to a plain 64-bit slot).
   // Non-generic contexts (CurrentFuncTypeParams_ empty) are a no-op, same
   // guard substituteTypeParams() already has internally.
-  if (auto Resolved = substituteTypeParams(sem::declaredTypePtr(Node), CurrentFuncTypeParams_);
-      Resolved != sem::declaredTypePtr(Node))
-    sem::setResolvedType(Node, std::move(Resolved));
+  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
+                          substituteTypeParams(Resolved, CurrentFuncTypeParams_));
 
   // 1. Resolve the initializer expression before registering the new name.
   //    This prevents `int x = x;` from passing the resolver.

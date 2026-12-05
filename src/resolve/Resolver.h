@@ -584,16 +584,25 @@ private:
    *                   incorrectly rejected as "Unknown type 'T'". Defaults to
    *                   empty for call sites with no type parameters of their
    *                   own (currently visitExternFuncDecl).
+   * @return What @p Ty resolves to: a new type with every spelling it could
+   *         resolve replaced by its identity, or @p Ty itself when it had
+   *         none (F-S3b). @p Ty is never modified; the caller records the
+   *         result (the SemanticModel for a type written at a node, the
+   *         registries for a declaration's).
    */
-  void validateNamedType(const TurfTypePtr &Ty, SourceLocation Loc,
-                         const std::vector<std::string> &TypeParams = {},
-                         bool AllowBareGeneric = false) const;
+  [[nodiscard]] TurfTypePtr validateNamedType(const TurfTypePtr &Ty, SourceLocation Loc,
+                                              const std::vector<std::string> &TypeParams = {},
+                                              bool AllowBareGeneric = false) const;
 
   /// LG-1/LG-2: the types written as type arguments in an expression
-  /// (`List<int>::default()`, `identity::<T>(x)`), checked and rewritten as a
+  /// (`List<int>::default()`, `identity::<T>(x)`), checked and resolved as a
   /// declared type is (validateNamedType(), then this function's own type
-  /// parameters made real). Idempotent: a call's callee is seen twice.
-  void resolveWrittenTypeArgs(std::vector<TurfTypePtr> &Types, SourceLocation Loc);
+  /// parameters made real), and recorded in the node's TypeSlot (F-S3b).
+  /// Idempotent: a call's callee is seen twice.
+  void resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot, const TurfTypePtr &Written,
+                              SourceLocation Loc);
+  void resolveWrittenTypeArgs(const ExprAST &Node, const std::vector<TurfTypePtr> &Written,
+                              SourceLocation Loc);
   void resolveWrittenTypeArgs(ExprAST *Expr);
 
   /**
@@ -748,9 +757,12 @@ private:
   /// declaration of the same name as E034. See visitEnumDecl().
   void registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc);
 
-  /// 1b: resolve declaration-level type spellings in place, silently -- an
+  /// 1b: resolve declaration-level type spellings, silently -- an
   /// unresolvable spelling is left alone for Pass 2 to report with a real
   /// diagnostic (Pass 1 aborts the whole resolveAll() on its first error).
+  /// The resolved types are registered (a struct's fields, an error's
+  /// payloads) or recorded in the SemanticModel (a function's or an extern's
+  /// signature); the declarations keep their types as written (F-S3b).
   void resolveDeclarationSpellings(const std::vector<std::unique_ptr<ExprAST>> &Nodes);
   void resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &Module);
 
@@ -800,12 +812,25 @@ private:
   /// that lambda capture it too. Null when @p Name is none of these.
   std::shared_ptr<VariableSymbol> captureIn(FuncDefExprAST &Lambda, const std::string &Name);
 
-  /// Walks every shape @p Ty can take (pointer, reference, array, generic
-  /// arguments, error union, function type) and resolves each still-
-  /// unresolved NamedType/GenericType base in place via
-  /// tryResolveTypeSpelling(). Names in @p TypeParams are never touched.
-  void resolveTypeSpellingsSilently(const TurfTypePtr &Ty, const std::string &Context,
-                                    const std::vector<std::string> &TypeParams) const;
+  /// F-S3b: @p Fields, @p Decl's fields with their types resolved, become the
+  /// struct's registered TurfStructType (Symbols()) -- the one copy of them
+  /// every later pass reads (resolvedFieldsOf()). Nothing when @p Decl is a
+  /// second declaration of its name (E034).
+  void registerResolvedFields(const StructDeclExprAST &Decl,
+                              std::vector<StructField> Fields) const;
+  /// F-S3b: the same for an error type's payload fields, in both registries
+  /// that hold the TurfUserErrorType (this Resolver's and Symbols()).
+  void registerResolvedPayloads(const ErrorDeclExprAST &Decl,
+                                std::vector<ErrorVariantInfo> Variants);
+
+  /// @p Ty with each still-unresolved NamedType/GenericType base, in every
+  /// shape it can take (pointer, reference, array, generic arguments, error
+  /// union, function type), resolved via tryResolveTypeSpelling(): a new
+  /// type, or @p Ty itself when nothing resolved (F-S3b; @p Ty is never
+  /// modified). Names in @p TypeParams are never touched.
+  [[nodiscard]] TurfTypePtr resolveTypeSpellingsSilently(
+      const TurfTypePtr &Ty, const std::string &Context,
+      const std::vector<std::string> &TypeParams) const;
 
   /// `Left` of a `[Q::]Left::Right` expression, as a TypeIdentity, if it
   /// names a type -- rewriting the node's LeftName to that identity in

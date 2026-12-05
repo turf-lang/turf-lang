@@ -417,12 +417,89 @@ inline void setResolvedVar(const BindingPatternExprAST &N, std::shared_ptr<Varia
   WriteModel().setSymbol(N.getNodeID(), SymbolSlot::Name, std::move(Sym));
 }
 
-// ── VarDeclExprAST ──────────────────────────────────────────────────────────
-inline TurfTypePtr declaredTypePtr(const VarDeclExprAST &N) {
-  auto Resolved = ReadModel().declaredType(N.getNodeID());
-  return Resolved ? Resolved : N.getWrittenTypePtr();
+// ── Types written at a node (F-S3b, issue #375) ─────────────────────────────
+// The parser's type objects stay as written; what the Resolver resolved one
+// to is recorded here, in the slot of the node it is written at. A reader that
+// wants the meaning asks these; one that wants the spelling (a formatter,
+// ASTDiff, a "written here" span) reads the node.
+namespace TypeSlot {
+constexpr size_t Own = 0;  ///< the node's one written type (`x: T`, `to T`, `sizeof(T)`, ...)
+constexpr size_t Left = 1; ///< ScopeAccessExprAST: the `List<int>` of `List<int>::default()`
+/// The I-th of a list: a call's `::<A, B>` type arguments, an extern's parameters.
+constexpr size_t listed(size_t I) { return 2 + I; }
+} // namespace TypeSlot
+
+/// What @p Written, the type written in @p Slot of @p N, resolved to; @p
+/// Written itself when nothing was recorded.
+///
+/// A clone (CloneExprAST()) with nothing of its own recorded answers what its
+/// original resolved to: the clone copies the original's types as written, and
+/// what they mean in the original's module is what they mean in the clone. A
+/// monomorphized clone is resolved in its template's module with bare
+/// spellings taken as the call site's (Resolver::resolveMonomorphizedClone()),
+/// so a spelling the template wrote must reach it already resolved -- what
+/// sharing the template's rewritten type objects used to give it before
+/// F-S3b. The Monomorphizer records a clone's own substituted types under
+/// the clone's id, which comes first.
+inline TurfTypePtr resolvedWritten(const ExprAST &N, size_t Slot, const TurfTypePtr &Written) {
+  if (auto Resolved = ReadModel().resolvedWritten(N.getNodeID(), Slot))
+    return Resolved;
+  if (N.getClonedFrom())
+    if (auto Original = ReadModel().resolvedWritten(N.getClonedFrom(), Slot))
+      return Original;
+  return Written;
 }
-/// Records what the written type resolved to.
+inline void setResolvedWritten(const ExprAST &N, size_t Slot, TurfTypePtr Ty) {
+  WriteModel().setResolvedWritten(N.getNodeID(), Slot, std::move(Ty));
+}
+/// A list of written types (`::<A, B>`), each resolved.
+inline std::vector<TurfTypePtr> resolvedWrittenList(const ExprAST &N,
+                                                    const std::vector<TurfTypePtr> &Written) {
+  std::vector<TurfTypePtr> Out;
+  Out.reserve(Written.size());
+  for (size_t I = 0; I < Written.size(); ++I)
+    Out.push_back(resolvedWritten(N, TypeSlot::listed(I), Written[I]));
+  return Out;
+}
+inline TurfTypePtr destType(const CastExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Own, N.getDestTypePtr());
+}
+inline TurfTypePtr typeArg(const SizeOfExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Own, N.getTypeArg());
+}
+inline TurfTypePtr elementType(const ArrayDeclExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Own, N.getElementTypePtr());
+}
+inline TurfTypePtr patternType(const StructPatternExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Own, N.getTypeSpelling());
+}
+inline TurfTypePtr leftType(const ScopeAccessExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Left, N.LeftType);
+}
+inline TurfTypePtr externReturnType(const ExternFuncDeclExprAST &N) {
+  return resolvedWritten(N, TypeSlot::Own, N.getReturnType());
+}
+inline TurfTypePtr externParamType(const ExternFuncDeclExprAST &N, size_t I) {
+  return resolvedWritten(N, TypeSlot::listed(I), N.getParams()[I].second);
+}
+/// The parameters, each with its type as resolved.
+inline std::vector<std::pair<std::string, TurfTypePtr>> externParams(const ExternFuncDeclExprAST &N) {
+  std::vector<std::pair<std::string, TurfTypePtr>> Out;
+  for (size_t I = 0; I < N.getParams().size(); ++I)
+    Out.emplace_back(N.getParams()[I].first, externParamType(N, I));
+  return Out;
+}
+
+// ── VarDeclExprAST ──────────────────────────────────────────────────────────
+/// The declared type: what the TypeChecker decided for it (a `guess` as its
+/// initializer's type, a struct name as the registered struct), else what the
+/// Resolver resolved the written type to, else the written type.
+inline TurfTypePtr declaredTypePtr(const VarDeclExprAST &N) {
+  if (auto Decided = ReadModel().declaredType(N.getNodeID()))
+    return Decided;
+  return resolvedWritten(N, TypeSlot::Own, N.getWrittenTypePtr());
+}
+/// Records what the TypeChecker decided the declared type is.
 inline void setResolvedType(const VarDeclExprAST &N, TurfTypePtr T) {
   WriteModel().setDeclaredType(N.getNodeID(), std::move(T));
 }
@@ -434,9 +511,7 @@ inline const std::shared_ptr<VariableSymbol> &resolvedSymbol(const VarDeclExprAS
 inline void setResolvedSymbol(const VarDeclExprAST &N, std::shared_ptr<VariableSymbol> Sym) {
   WriteModel().setSymbol(N.getNodeID(), SymbolSlot::Name, std::move(Sym));
 }
-/// The declared type: what the written one resolved to when the Resolver
-/// or the TypeChecker recorded that in the SemanticModel (F-S3), else the
-/// written one.
+/// declaredTypePtr(), as a raw pointer.
 inline const TurfType *declaredType(const VarDeclExprAST &N) { return declaredTypePtr(N).get(); }
 inline const VariableSymbol *getResolvedSymbol(const VarDeclExprAST &N) { return resolvedSymbol(N).get(); }
 

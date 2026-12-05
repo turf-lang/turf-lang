@@ -12,6 +12,7 @@
 
 #include "resolve/Resolver.h"
 #include "sema/Decisions.h"
+#include "sema/TypeWalk.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
@@ -145,7 +146,8 @@ static void checkAnnotations(const FuncDefExprAST &Node) {
 }
 
 static void checkAnnotations(const ExternFuncDeclExprAST &Node) {
-  checkAnnotations(Node, Node.getParams(), Node.getReturnType(), /*IsExtern=*/true);
+  checkAnnotations(Node, sem::externParams(Node), sem::externReturnType(Node),
+                   /*IsExtern=*/true);
 }
 
 // TDP-2-006: a compile_error test's body is expected to be rejected. Its own
@@ -397,9 +399,10 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // function's own TypeParams into a real TurfGenericParamType("T") --
   // ParseType() always parses a bare identifier as NamedType regardless of
   // whether it is a generic parameter (see substituteTypeParams()'s doc
-  // comment above). This mutates the shared AST node in place, BEFORE
-  // TypeChecker or Codegen ever look at Params/ReturnType, so both later
-  // passes see a real TurfGenericParamType uniformly -- Codegen in
+  // comment above). Recorded in the SemanticModel with the rest of the
+  // resolved signature (below), BEFORE TypeChecker or Codegen ever look at
+  // Params/ReturnType, so both later passes see a real TurfGenericParamType
+  // uniformly -- Codegen in
   // particular erases TurfGenericParamType to void* (getLLVMType()), but
   // was previously building a bogus empty opaque LLVM struct named "T" for
   // the un-substituted NamedType("T"), corrupting any function actually
@@ -408,13 +411,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // fptosi during instruction selection).
   const auto TypeParams = Node.getTypeOnlyParams();
   CurrentSizeParams_ = Node.SizeParams;
-  if (!TypeParams.empty()) {
-    auto Params = sem::params(Node);
-    for (auto &Param : Params)
-      Param.Type = substituteTypeParams(Param.Type, TypeParams);
-    sem::setResolvedSignature(Node, std::move(Params),
-                              substituteTypeParams(sem::returnTypePtr(Node), TypeParams));
-  }
+  auto Params = sem::params(Node);
+  TurfTypePtr Ret = sem::returnTypePtr(Node);
+  for (auto &Param : Params)
+    Param.Type = substituteTypeParams(Param.Type, TypeParams);
+  Ret = substituteTypeParams(Ret, TypeParams);
 
   // Validate every parameter type and the return type name a real primitive
   // or a struct/enum registered in Pass 1 -- see validateNamedType()'s doc
@@ -432,12 +433,17 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // since validateNamedType() is shared with visitStructDecl, where it is
   // not.)
   // A diagnostic about a type in the signature points at that type.
+  //
+  // F-S3b: what is validated is the signature as resolved so far (Pass 1b,
+  // or the Monomorphizer's for a clone), and the result is recorded; the
+  // declaration keeps its types as written.
   const SourceLocation &FnNameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
-  for (const auto &Param : sem::params(Node))
-    validateNamedType(Param.Type, Param.TypeLoc.Line > 0 ? Param.TypeLoc : FnNameAt, TypeParams,
-                      /*AllowBareGeneric=*/Param.Name == "self");
-  validateNamedType(sem::returnTypePtr(Node),
-                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt, TypeParams);
+  for (auto &Param : Params)
+    Param.Type = validateNamedType(Param.Type,
+                                   Param.TypeLoc.Line > 0 ? Param.TypeLoc : FnNameAt, TypeParams,
+                                   /*AllowBareGeneric=*/Param.Name == "self");
+  Ret = validateNamedType(Ret, Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt, TypeParams);
+  sem::setResolvedSignature(Node, std::move(Params), std::move(Ret));
 
   ++FunctionNestingDepth_;
 
@@ -611,16 +617,21 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
 
   // LEC-004 (FREEZE.md §6.18): a payload field's type is validated like a
   // struct field's -- an unknown name gets the same suggestions and the
-  // spelling is rewritten to its TypeIdentity -- and is then held to the two
+  // spelling is resolved to its TypeIdentity -- and is then held to the two
   // rules only an error payload has. An error value doesn't contain another
   // error, so a field can't be an error type or a `!T`; `void` holds nothing.
   // Checked here rather than in the Parser because only the Resolver can tell
   // an error type's NAME from any other type's.
-  for (auto &Variant : Node.getVariantInfosMut()) {
+  // F-S3b: the payloads validated are the registered ones, and what
+  // validateNamedType() resolves is registered (registerResolvedPayloads(),
+  // below); the declaration keeps its types as written.
+  std::vector<ErrorVariantInfo> Variants = resolvedVariantsOf(Node);
+  for (auto &Variant : Variants) {
     const std::string Where =
         TypeIdentity::bareName(Node.getName()) + "::" + Variant.Name;
     for (auto &Field : Variant.Fields) {
-      validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc, {});
+      Field.Type = validateNamedType(Field.Type,
+                                     Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc, {});
       if (Node.isPublic())
         checkNoPrivateInPublic(Field.Loc, "payload field", Where + "." + Field.Name,
                                {Field.Type.get()});
@@ -647,6 +658,7 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
             .raise();
     }
   }
+  registerResolvedPayloads(Node, std::move(Variants));
 }
 
 
@@ -684,41 +696,47 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
  *                   identifier, even when that identifier is a generic type
  *                   parameter rather than a struct name).
  */
-void Resolver::validateNamedType(
+TurfTypePtr Resolver::validateNamedType(
     const TurfTypePtr &Ty, SourceLocation Loc,
     const std::vector<std::string> &TypeParams, bool AllowBareGeneric) const {
   if (!Ty)
-    return;
+    return Ty;
 
   // The set of names that are always valid without being a declared struct.
   static const std::unordered_set<std::string> KnownPrimitives = {
       "int", "double", "bool", "string", "void", "null", "ptr", "void*"};
 
-  // FDN-003: whatever this function checks, it also RESOLVES -- the checked
-  // spelling is rewritten in place to its TypeIdentity (NamedType::
-  // resolveTo()), so the TypeChecker and Codegen only ever see identities.
-  // The positions this function does not itself descend into (a second
-  // pointer level, an error union's success type) are resolved silently by
-  // the walk at the end, so no spelling survives Pass 2 unresolved just
-  // because its position was never validated.
-  struct ResolveRest {
-    const Resolver &R;
-    const TurfTypePtr &Ty;
-    const std::vector<std::string> &TypeParams;
-    ~ResolveRest() {
-      R.resolveTypeSpellingsSilently(Ty, R.currentModuleName(), TypeParams);
-    }
-  } Rest{*this, Ty, TypeParams};
+  // FDN-003: whatever this function checks, it also RESOLVES -- the result
+  // is the checked type with each spelling replaced by its TypeIdentity, a
+  // new type (F-S3b: Ty itself, the type as written, is never modified), so
+  // the TypeChecker and Codegen only ever see identities. The positions this
+  // function does not itself descend into (a second pointer level, an error
+  // union's success type) are resolved silently by resolveRest() at the end,
+  // so no spelling survives Pass 2 unresolved just because its position was
+  // never validated.
+  auto resolveRest = [&](const TurfTypePtr &Checked) {
+    return resolveTypeSpellingsSilently(Checked, currentModuleName(), TypeParams);
+  };
 
-  TurfType *BaseType = Ty.get();
-
-  // Unwrap one level of pointer (e.g. Node* -> check "Node").
-  if (auto *PT = dynamic_cast<TurfPointerType *>(BaseType))
-    BaseType = PT->getPointee().get();
-
-  // Unwrap any number of array dimensions (e.g. User[5][2] -> check "User").
-  while (auto *AT = dynamic_cast<ArrayType *>(BaseType))
-    BaseType = AT->getElementTypePtr().get();
+  // Unwrap one level of pointer (e.g. Node* -> check "Node"), then any
+  // number of array dimensions (e.g. User[5][2] -> check "User"). The
+  // wrappers are rebuilt around the checked base on the way out (rewrap()).
+  TurfTypePtr Base = Ty;
+  const bool Pointer = dynamic_cast<const TurfPointerType *>(Base.get()) != nullptr;
+  if (Pointer)
+    Base = static_cast<const TurfPointerType *>(Base.get())->getPointee();
+  std::vector<TurfTypePtr> Arrays; // outermost first
+  while (const auto *AT = dynamic_cast<const ArrayType *>(Base.get())) {
+    Arrays.push_back(Base);
+    Base = AT->getElementTypePtr();
+  }
+  auto rewrap = [&](TurfTypePtr Checked) {
+    for (auto It = Arrays.rbegin(); It != Arrays.rend(); ++It)
+      Checked = TypeWalk::withElement(*It, std::move(Checked));
+    return resolveRest(Pointer ? TypeWalk::withPointee(Ty, std::move(Checked))
+                               : std::move(Checked));
+  };
+  TurfType *BaseType = Base.get();
 
   // Recurse into a function type's own parameter/return types (e.g.
   // `fn(NoSuchStruct): int`) -- same reasoning as the GenericType case just
@@ -726,10 +744,16 @@ void Resolver::validateNamedType(
   // annotation would compile with zero diagnostics and only surface later as
   // a confusing, misattributed Codegen-side opaque-struct issue.
   if (const auto *FT = dynamic_cast<const FuncType *>(BaseType)) {
-    for (const auto &Param : FT->getParamTypes())
-      validateNamedType(Param, Loc, TypeParams);
-    validateNamedType(FT->getReturnType(), Loc, TypeParams);
-    return;
+    std::vector<TurfTypePtr> Params;
+    bool Changed = false;
+    for (const auto &Param : FT->getParamTypes()) {
+      Params.push_back(validateNamedType(Param, Loc, TypeParams));
+      Changed |= Params.back() != Param;
+    }
+    TurfTypePtr Ret = validateNamedType(FT->getReturnType(), Loc, TypeParams);
+    Changed |= Ret != FT->getReturnType();
+    return rewrap(Changed ? std::make_shared<FuncType>(std::move(Ret), std::move(Params))
+                          : Base);
   }
 
   // Spelling -> identity, with the diagnostic for each way that can fail.
@@ -806,10 +830,12 @@ void Resolver::validateNamedType(
   // surfaced later as a confusing, misattributed error far from the real
   // cause (e.g. "No overload of 'List.push' matches argument types (int)",
   // blaming the call's argument instead of the undeclared type argument).
-  if (auto *GT = dynamic_cast<GenericType *>(BaseType)) {
+  if (const auto *Written = dynamic_cast<const GenericType *>(BaseType)) {
     // The generic's OWN base name (e.g. "List" in List<int>) is validated
     // too -- confirmed live, before it was: `mut x: NonExistentGeneric<int>
     // = 5;` produced an unrelated type-mismatch error, never "unknown type".
+    TurfTypePtr Checked = Base; // the type with its base resolved
+    const GenericType *GT = Written;
     const std::string BaseName = GT->getBaseName();
     bool BaseIsOwnTypeParam =
         GT->getModule().empty() &&
@@ -823,8 +849,11 @@ void Resolver::validateNamedType(
         Candidates.push_back(TypeIdentity::bareName(Id));
       for (const auto &Id : SymTable_.getAllEnumNames())
         Candidates.push_back(TypeIdentity::bareName(Id));
-      if (auto Id = ResolveOrReport(GT->getModule(), BaseName, Candidates))
-        GT->resolveBaseTo(*Id);
+      if (auto Id = ResolveOrReport(GT->getModule(), BaseName, Candidates)) {
+        auto Resolved = GT->withResolvedBase(*Id);
+        GT = Resolved.get();
+        Checked = std::move(Resolved);
+      }
     }
     // The arguments must match the declaration's parameters one for one: a
     // struct with none, or an enum, has no template for the monomorphizer to
@@ -851,12 +880,16 @@ void Resolver::validateNamedType(
         }
         TypeError(Loc, ErrCode::WrongTypeArgumentCount, Message, Hint)
             .raise();
-        return;
+        return rewrap(Checked);
       }
     }
-    for (const auto &Arg : GT->getTypeArgs())
-      validateNamedType(Arg, Loc, TypeParams);
-    return;
+    std::vector<TurfTypePtr> Args;
+    bool ArgsChanged = false;
+    for (const auto &Arg : GT->getTypeArgs()) {
+      Args.push_back(validateNamedType(Arg, Loc, TypeParams));
+      ArgsChanged |= Args.back() != Arg;
+    }
+    return rewrap(ArgsChanged ? GT->withTypeArgs(std::move(Args)) : Checked);
   }
 
   // Only validate NamedType references — primitives have their own classes
@@ -873,14 +906,14 @@ void Resolver::validateNamedType(
   // `Module::[*]`). A plain `import Module;` alone grants qualified access
   // (`Module::Type`) but not bare access, exactly mirroring bare
   // function-call visibility.
-  if (auto *NT = dynamic_cast<NamedType *>(BaseType)) {
+  if (const auto *NT = dynamic_cast<const NamedType *>(BaseType)) {
     const std::string TypeName = NT->getName();
     bool IsOwnTypeParam =
         NT->getModule().empty() &&
         std::find(TypeParams.begin(), TypeParams.end(), TypeName) !=
         TypeParams.end();
     if (IsOwnTypeParam || KnownPrimitives.count(TypeName))
-      return;
+      return rewrap(Base);
     // See GenericStructIdentities_'s doc comment (Resolver.h). `self` is the
     // one legitimate bare spelling (AllowBareGeneric): ParseFuncDef() builds
     // it from the receiver name alone, and the monomorphizer rewrites it to
@@ -896,7 +929,7 @@ void Resolver::validateNamedType(
     };
     if (NT->isResolvedIdentity()) {
       RejectBareGeneric(TypeName);
-      return;
+      return rewrap(Base);
     }
     // Candidates must cover every name this function actually accepts, not
     // just struct names -- a primitive typo (e.g. "itn" for "int") could
@@ -913,10 +946,11 @@ void Resolver::validateNamedType(
     Candidates.insert(Candidates.end(), KnownPrimitives.begin(), KnownPrimitives.end());
     Candidates.insert(Candidates.end(), TypeParams.begin(), TypeParams.end());
     if (auto Id = ResolveOrReport(NT->getModule(), TypeName, Candidates)) {
-      NT->resolveTo(*Id);
       RejectBareGeneric(*Id);
+      return rewrap(NT->resolvedAs(*Id));
     }
   }
+  return rewrap(Base);
 }
 
 
@@ -1017,7 +1051,7 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
             .raise();
   // LEC-002 stage 5: a `pub` field may not have a type this module keeps
   // private (checkNoPrivateInPublic() explains the scope).
-  for (const auto &F : Node.getFields())
+  for (const auto &F : resolvedFieldsOf(Node))
     if (F.Vis.IsPublic)
       checkNoPrivateInPublic(F.NameLoc, "field",
                              TypeIdentity::bareName(Node.getName()) + "." + F.Name,
@@ -1067,22 +1101,21 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
   // fields as written (F-S3). Registering them here also keeps a parameter
   // apart from a real struct of the same name: `struct T { x: int }` beside
   // `List<T>` is never mistaken for the list's element type.
-  std::vector<StructField> Fields = Node.getFields();
+  //
+  // F-S3b: the fields validated are the ones registered so far (Pass 1b's
+  // resolution of a top-level struct, the parser's registration of a local
+  // one, the Monomorphizer's of an instantiation), and every spelling
+  // validateNamedType() resolves goes into the registered copy, never into
+  // the declaration's own types.
+  std::vector<StructField> Fields = resolvedFieldsOf(Node);
   const auto &TypeParams = Node.getTypeParams();
-  if (!TypeParams.empty()) {
-    for (auto &Field : Fields)
-      Field.Type = substituteTypeParams(Field.Type, TypeParams);
-    if (Symbols())
-      Symbols()->RegisterType(
-          Node.getName(),
-          std::make_shared<TurfStructType>(Node.getName(), Fields, TypeParams));
+  for (auto &Field : Fields) {
+    Field.Type = substituteTypeParams(Field.Type, TypeParams);
+    Field.Type = validateNamedType(Field.Type,
+                                   Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
+                                   TypeParams);
   }
-
-  // In Pass 2 (here) we validate every field's type via validateNamedType(),
-  // which resolves each spelling in place in the registered types.
-  for (const auto &Field : Fields)
-    validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
-                      TypeParams);
+  registerResolvedFields(Node, std::move(Fields));
 }
 
 
@@ -1090,9 +1123,10 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // FDN-003: `mut a: Node[4];`'s element type is a spelling too, checked
   // and resolved like a plain variable's declared type (visitVarDecl), so an
   // unknown element type is E042 here rather than a codegen failure later.
-  validateNamedType(Node.getElementTypePtr(),
-                    Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
-                    CurrentFuncTypeParams_);
+  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
+                          validateNamedType(sem::elementType(Node),
+                                            Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
+                                            CurrentFuncTypeParams_));
 
   // Resolve the initializer list expressions.
   for (const auto &Init : Node.getInitList())
@@ -1104,7 +1138,7 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable()));
+    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getName(), makeArrayType(sem::elementType(Node), Node.getSize()), Loc, Node.isImmutable()));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getName());
     if (Prev) {
@@ -1210,17 +1244,24 @@ void Resolver::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
   const SourceLocation &ExternNameAt =
       Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
   for (size_t I = 0; I < Node.getParams().size(); ++I)
-    validateNamedType(Node.getParams()[I].second,
-                      I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I] : ExternNameAt);
-  validateNamedType(Node.getReturnType(),
-                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : ExternNameAt);
+    sem::setResolvedWritten(
+        Node, sem::TypeSlot::listed(I),
+        validateNamedType(sem::externParamType(Node, I),
+                          I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I] : ExternNameAt));
+  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
+                          validateNamedType(sem::externReturnType(Node),
+                                            Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc
+                                                                     : ExternNameAt));
 
   // LEC-002 stage 5: a `pub extern fn` is a public signature like any other.
   if (Node.isPublic()) {
+    std::vector<TurfTypePtr> Resolved;
     std::vector<const TurfType *> Mentioned;
-    for (const auto &[ParamName, ParamType] : Node.getParams())
-      Mentioned.push_back(ParamType.get());
-    Mentioned.push_back(Node.getReturnType().get());
+    for (size_t I = 0; I < Node.getParams().size(); ++I)
+      Resolved.push_back(sem::externParamType(Node, I));
+    Resolved.push_back(sem::externReturnType(Node));
+    for (const auto &T : Resolved)
+      Mentioned.push_back(T.get());
     checkNoPrivateInPublic(Node.getNameLoc(), "extern function", Node.getName(), Mentioned);
   }
 

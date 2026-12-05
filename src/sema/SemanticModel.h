@@ -250,6 +250,23 @@ public:
   const std::vector<ParamDecl> *params(uint64_t NodeId) const;
   void setParams(uint64_t NodeId, std::vector<ParamDecl> Params);
 
+  // What the Resolver resolved a type written at a node to (F-S3b, issue
+  // #375): the parsed type stays as the source spells it, and this is what it
+  // means -- every spelling replaced by its TypeIdentity, a generic body's
+  // own `T` as its open parameter. A node can have several written types, so
+  // each has a slot (sem::TypeSlot). Null: nothing was resolved there (the
+  // Resolver never reached it, or stopped at an error).
+  TurfTypePtr resolvedWritten(uint64_t NodeId, size_t Slot) const {
+    auto It = Written_.find(NodeId);
+    return It != Written_.end() && Slot < It->second.size() ? It->second[Slot] : nullptr;
+  }
+  void setResolvedWritten(uint64_t NodeId, size_t Slot, TurfTypePtr Ty) {
+    auto &Slots = Written_[NodeId];
+    if (Slots.size() <= Slot)
+      Slots.resize(Slot + 1);
+    Slots[Slot] = std::move(Ty);
+  }
+
 private:
   static uint64_t key(uint64_t NodeId, OverloadSite S) {
     return NodeId * 8 + static_cast<uint64_t>(S);
@@ -285,6 +302,7 @@ private:
   std::unordered_map<uint64_t, std::vector<LambdaCapture>> Captures_;
   std::unordered_map<uint64_t, TurfTypePtr> DeclaredTypes_;
   std::unordered_map<uint64_t, std::vector<ParamDecl>> Params_;
+  std::unordered_map<uint64_t, std::vector<TurfTypePtr>> Written_;
 };
 
 // The current compilation's model, or null outside any.

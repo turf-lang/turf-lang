@@ -217,25 +217,35 @@ void substituteTypesInBody(const ExprAST *Node,
   if (!Node)
     return;
 
-  if (auto *VD = const_cast<VarDeclExprAST *>(dynamic_cast<const VarDeclExprAST *>(Node))) {
-    VD->setWrittenType(substituteConcreteTypes(sem::declaredTypePtr(*VD), Subst));
+  // F-S3b: each type below is what the template's node resolved to (the
+  // clone answers it until it has its own, sem::resolvedWritten()), and the
+  // substituted one is recorded as the clone's own. The clone's written
+  // types stay as written.
+  if (auto *VD = dynamic_cast<const VarDeclExprAST *>(Node)) {
+    sem::setResolvedWritten(*VD, sem::TypeSlot::Own,
+                            substituteConcreteTypes(sem::declaredTypePtr(*VD), Subst));
     substituteTypesInBody(VD->getInitializer(), Subst);
     return;
   }
-  if (auto *Cast = const_cast<CastExprAST *>(dynamic_cast<const CastExprAST *>(Node))) {
-    Cast->setDestType(substituteConcreteTypes(Cast->getDestTypePtr(), Subst));
+  if (auto *Cast = dynamic_cast<const CastExprAST *>(Node)) {
+    sem::setResolvedWritten(*Cast, sem::TypeSlot::Own,
+                            substituteConcreteTypes(sem::destType(*Cast), Subst));
     substituteTypesInBody(Cast->getOperand(), Subst);
     return;
   }
-  if (auto *SO = const_cast<SizeOfExprAST *>(dynamic_cast<const SizeOfExprAST *>(Node))) {
-    SO->setTypeArg(substituteConcreteTypes(SO->getTypeArg(), Subst));
+  if (auto *SO = dynamic_cast<const SizeOfExprAST *>(Node)) {
+    sem::setResolvedWritten(*SO, sem::TypeSlot::Own,
+                            substituteConcreteTypes(sem::typeArg(*SO), Subst));
     return;
   }
   // A size parameter (`N` in `fn<T, N: size>`): its reads become the
   // instantiation's constant, and `mut r: T[N];` gets that length.
   if (auto *V = const_cast<VariableExprAST *>(dynamic_cast<const VariableExprAST *>(Node))) {
-    for (auto &T : V->TypeArgs) // LG-2: `identity::<T>`
-      T = substituteConcreteTypes(T, Subst);
+    for (size_t I = 0; I < V->TypeArgs.size(); ++I) // LG-2: `identity::<T>`
+      sem::setResolvedWritten(
+          *V, sem::TypeSlot::listed(I),
+          substituteConcreteTypes(
+              sem::resolvedWritten(*V, sem::TypeSlot::listed(I), V->TypeArgs[I]), Subst));
     // A read of a size parameter (`N` in `fn<T, N: size>`): what the
     // Resolver decided about the template's node this one was copied from.
     const auto &Orig = ReadModel().symbol(V->getClonedFrom(), SymbolSlot::Name);
@@ -254,7 +264,8 @@ void substituteTypesInBody(const ExprAST *Node,
         if (const auto *SV = dynamic_cast<const TurfSizeValueType *>(It->second.get()))
           AD->setSize(SV->getValue());
     }
-    AD->setElementTypePtr(substituteConcreteTypes(AD->getElementTypePtr(), Subst));
+    sem::setResolvedWritten(*AD, sem::TypeSlot::Own,
+                            substituteConcreteTypes(sem::elementType(*AD), Subst));
     for (const auto &Init : AD->getInitList())
       substituteTypesInBody(Init.get(), Subst);
     substituteTypesInBody(AD->getInitExpr().get(), Subst);
@@ -335,16 +346,23 @@ void substituteTypesInBody(const ExprAST *Node,
   }
   // LG-1/LG-2: the type arguments written in `List<T>::default()` and
   // `module::f::<T>`.
-  if (auto *SA = const_cast<ScopeAccessExprAST *>(dynamic_cast<const ScopeAccessExprAST *>(Node))) {
+  // Recorded as the clone's, like the types above (F-S3b).
+  auto substituteList = [&](const ExprAST &N, const std::vector<TurfTypePtr> &Written) {
+    for (size_t I = 0; I < Written.size(); ++I)
+      sem::setResolvedWritten(
+          N, sem::TypeSlot::listed(I),
+          substituteConcreteTypes(sem::resolvedWritten(N, sem::TypeSlot::listed(I), Written[I]),
+                                  Subst));
+  };
+  if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Node)) {
     if (SA->LeftType)
-      SA->LeftType = substituteConcreteTypes(SA->LeftType, Subst);
-    for (auto &T : SA->TypeArgs)
-      T = substituteConcreteTypes(T, Subst);
+      sem::setResolvedWritten(*SA, sem::TypeSlot::Left,
+                              substituteConcreteTypes(sem::leftType(*SA), Subst));
+    substituteList(*SA, SA->TypeArgs);
     return;
   }
   if (auto *MC = dynamic_cast<const MethodCallExprAST *>(Node)) {
-    for (auto &T : const_cast<MethodCallExprAST *>(MC)->TypeArgs)
-      T = substituteConcreteTypes(T, Subst);
+    substituteList(*MC, MC->TypeArgs);
     substituteTypesInBody(MC->getBase(), Subst);
     for (const auto &Arg : MC->getArgs())
       if (Arg) substituteTypesInBody(Arg.get(), Subst);
@@ -990,17 +1008,21 @@ bool drainFreeFunctionRequests(
     for (size_t i = 0; i < TypeParams.size() && i < Entry.Request.TypeArgs.size(); ++i)
       Subst[TypeParams[i]] = Entry.Request.TypeArgs[i];
 
-    // Clone, then substitute concrete types throughout: signature first
-    // (Params/ReturnType -- direct field access, no walker needed), then
-    // the body (the walker above). clone() copies the template's types as
-    // written, with NamedType("T") for a type parameter (the Resolver's
-    // TurfGenericParamType("T") is recorded in the SemanticModel, under the
-    // template's nodes); substituteConcreteTypes() replaces either form.
+    // Clone, then substitute concrete types throughout: signature first,
+    // then the body (the walker above). clone() copies the template's types
+    // as written; what they resolved to, with TurfGenericParamType("T") for
+    // a type parameter, is recorded in the SemanticModel under the
+    // template's nodes, and the clone's own substituted signature is
+    // recorded under the clone's (F-S3b).
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-    for (auto &Param : Clone->mutWrittenParams())
-      Param.Type = substituteConcreteTypes(Param.Type, Subst);
-    Clone->setWrittenReturnType(substituteConcreteTypes(sem::returnTypePtr(*Clone), Subst));
+    {
+      auto Params = sem::params(*Template);
+      for (auto &Param : Params)
+        Param.Type = substituteConcreteTypes(Param.Type, Subst);
+      sem::setResolvedSignature(*Clone, std::move(Params),
+                                substituteConcreteTypes(sem::returnTypePtr(*Template), Subst));
+    }
     substituteTypesInBody(Clone->getBody(), Subst);
     // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::captures()).
     // The clone is a new node: it gets the template's, without the
@@ -1097,7 +1119,9 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
 
   auto ClonedUP = CloneExprAST(Template);
   auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-  auto &Params = Clone->mutWrittenParams();
+  // The template's resolved signature, substituted, is recorded as the
+  // clone's (F-S3b; see drainFreeFunctionRequests()).
+  auto Params = sem::params(*Template);
 
   // Substitute every param EXCEPT self (index 0) -- self's OWN type is
   // handled separately, below, and differently (never through Subst: a
@@ -1105,7 +1129,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
   // Subst to find in the first place).
   for (size_t i = 1; i < Params.size(); ++i)
     Params[i].Type = substituteConcreteTypes(Params[i].Type, Subst);
-  Clone->setWrittenReturnType(substituteConcreteTypes(sem::returnTypePtr(*Clone), Subst));
+  TurfTypePtr Ret = substituteConcreteTypes(sem::returnTypePtr(*Template), Subst);
   substituteTypesInBody(Clone->getBody(), Subst);
 
   if (StructOwnParamCount > 0 && !Params.empty() && Params[0].Name == "self") {
@@ -1124,13 +1148,13 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
     size_t N = std::min(StructOwnParamCount, Request.TypeArgs.size());
     std::vector<TurfTypePtr> StructOwnArgs(Request.TypeArgs.begin(),
                                            Request.TypeArgs.begin() + N);
-    auto SelfInner = std::make_shared<GenericType>(StructName, std::move(StructOwnArgs));
     // DeclKey's struct part is the receiver's TypeIdentity (the Resolver
-    // renamed the method in Pass 1b, FDN-003) -- mark it so, since this
+    // renamed the method in Pass 1b, FDN-003) -- built resolved, since this
     // clone is about to be re-resolved in the template's module.
-    SelfInner->resolveBaseTo(StructName);
+    auto SelfInner = GenericType(StructName, std::move(StructOwnArgs)).withResolvedBase(StructName);
     Params[0].Type = std::make_shared<TurfPointerType>(std::move(SelfInner));
   }
+  sem::setResolvedSignature(*Clone, std::move(Params), std::move(Ret));
   return ClonedUP;
 }
 
@@ -1472,13 +1496,15 @@ bool drainStructRequests(
     for (size_t i = 0; i < TypeParams.size() && i < Entry.Request.TypeArgs.size(); ++i)
       Subst[TypeParams[i]] = Entry.Request.TypeArgs[i];
 
-    // Clone, then substitute every field's type concretely. clone() copies
-    // the template's fields as written, NamedType("T") for a type parameter
-    // (the resolved ones are the template's registered TurfStructType's,
-    // F-S3), and substituteConcreteTypes() replaces it -- no separate body
-    // walker: a struct has no body, only a flat field list.
+    // Clone, then give it the template's resolved fields (its registered
+    // TurfStructType's, F-S3: every spelling an identity, each type
+    // parameter an open TurfGenericParamType) with every type substituted
+    // concretely -- no separate body walker: a struct has no body, only a
+    // flat field list. The clone is syntax the Monomorphizer builds (D-30),
+    // so these are its own fields; the template's stay as written (F-S3b).
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<StructDeclExprAST *>(ClonedUP.get());
+    Clone->mutWrittenFields() = resolvedFieldsOf(*Template);
     for (auto &Field : Clone->mutWrittenFields())
       Field.Type = substituteConcreteTypes(Field.Type, Subst);
     // `void` as a type argument is fine while the struct only points at it

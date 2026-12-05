@@ -234,7 +234,7 @@ bool containsUninstantiatedGenericParam(const TurfType *Ty) {
 /// isFullyConcreteType() (not isOrWrapsGenericParam()) is the correct
 /// concreteness check here, same reasoning as visitVarDecl's own DeclGT
 /// gate just below: a generic STRUCT's own declaration (Resolver::
-/// visitStructDecl() already rewrote its field types to
+/// visitStructDecl() already registered its field types with
 /// TurfGenericParamType, per this file's own comment above) must NOT record
 /// a bogus non-concrete request for its own still-open type parameter (the
 /// S14a "inner<T>" bug this predicate exists to prevent -- see
@@ -790,7 +790,8 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
   // instantiation request, so its layout would never be built (TYPE-002 S15/D2;
   // see recordGenericFieldInstantiations()).
   bool Gated = false;
-  for (const auto &Variant : Node.getVariantInfos()) {
+  // The payloads as resolved (F-S3b): the declaration's own are as written.
+  for (const auto &Variant : resolvedVariantsOf(Node)) {
     for (const auto &Field : Variant.Fields) {
       checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
                                  Node.getLoc(),
@@ -860,8 +861,8 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
 void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   for (const auto &Init : Node.getInitList())
     Init->accept(*this);
-  const TurfTypePtr DeclArrTy =
-      makeArrayType(Node.getElementTypePtr(), Node.getSize());
+  const TurfTypePtr ElemTy = sem::elementType(Node); // as resolved (F-S3b)
+  const TurfTypePtr DeclArrTy = makeArrayType(ElemTy, Node.getSize());
   if (Node.getInitExpr())
     visitWithExpectedType(Node.getInitExpr().get(), DeclArrTy);
 
@@ -886,7 +887,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
     if (SrcTy && !typesCompatible(SrcTy.get(), DeclArrTy.get())) {
       const auto *SrcArr = dynamic_cast<const ArrayType *>(SrcTy.get());
       const bool SameElem =
-          SrcArr && SrcArr->getElementType()->isEquivalent(Node.getElementType());
+          SrcArr && SrcArr->getElementType()->isEquivalent(ElemTy.get());
       reportError(SpanLabels::spanOf(Node.getInitExpr().get(), Node.getLoc()),
                   SameElem ? ErrCode::ArraySizeMismatch : ErrCode::ArrayTypeMismatch,
                   "I cannot initialize `" + Node.getName() + "`, " +
@@ -895,7 +896,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
                   {},
                   SrcArr && SrcArr->getSize() < 0
                       ? "Declare `" + Node.getName() + "` as `" +
-                            Node.getElementTypePtr()->getName() +
+                            ElemTy->getName() +
                             "[]` to view the slice, or copy the elements in a "
                             "loop: a slice's length is known only when the "
                             "program runs."
@@ -915,7 +916,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
                   "Give it one, e.g. `immut " + Node.getName() +
                   ": " + DeclArrTy->getName() + " = other[1..];`, or give an "
                   "array of your own a size: `mut " +
-                  Node.getName() + ": " + Node.getElementTypePtr()->getName() +
+                  Node.getName() + ": " + ElemTy->getName() +
                   "[5];`.",
                   "");
       setType(&Node, nullptr);
@@ -951,7 +952,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   // carries a `&U` inside it, `H[2]` with `H { own: &U }` (owner decision
   // 2026-10-12, found by turf-fuzz: `a[1].own` was null).
   if (Node.getSize() >= 0 && Node.getInitList().empty() && !Node.getInitExpr()) {
-    const TurfType *Elem = Node.getElementType();
+    const TurfType *Elem = ElemTy.get();
     while (const auto *Inner = dynamic_cast<const ::ArrayType *>(Elem))
       Elem = Inner->getElementType();
     std::string Holder; // "H.own" when the reference is a field of Elem
@@ -1011,7 +1012,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
     // own, inconsistently), so this uses the array declaration's own
     // location rather than each individual initializer's -- matching what
     // visitArrayLiteral does just below for its own analogous mismatch.
-    TurfTypePtr DeclaredElemTy = Node.getElementTypePtr();
+    TurfTypePtr DeclaredElemTy = ElemTy;
     // #365: when every value has one type, the declaration may be the
     // mistake as well as the values; the hint names both.
     TurfTypePtr CommonTy;
@@ -1145,7 +1146,7 @@ void TypeChecker::visitSizeOf(SizeOfExprAST &Node) {
   // Reject it here so the program never reaches Codegen. `void*` is fine: a
   // pointer is sized. Every other type the parser accepts after `sizeof(`
   // lowers to a sized LLVM type.
-  if (Node.getTypeArg() && Node.getTypeArg()->isVoid()) {
+  if (const TurfTypePtr T = sem::typeArg(Node); T && T->isVoid()) {
     reportError(Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(), ErrCode::UnsupportedOperation,
                 "`sizeof(void)` has no answer: `void` has no size.",
                 {},
@@ -1179,9 +1180,10 @@ void TypeChecker::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
     (void)Context;
   };
 
-  checkType(Node.getReturnType(), "return type");
-  for (const auto &[PName, PType] : Node.getParams())
-    checkType(PType, "parameter `" + PName + "`");
+  // The signature as resolved (F-S3b): the declaration's own is as written.
+  checkType(sem::externReturnType(Node), "return type");
+  for (size_t I = 0; I < Node.getParams().size(); ++I)
+    checkType(sem::externParamType(Node, I), "parameter `" + Node.getParams()[I].first + "`");
 
   // E140 (issue #260): C has no slice type, so an `extern fn` can't take or
   // return a `T[]` at all -- not even as a parameter's own type.
@@ -1189,15 +1191,15 @@ void TypeChecker::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
       "Declare the C parameter as a pointer, `{E}*`, plus a separate length, "
       "and pass `arr to {E}*` inside `unsafe { }`: C has no unsized-array type.";
   for (size_t I = 0; I < Node.getParams().size(); ++I)
-    if (const auto &[PName, PType] = Node.getParams()[I];
-        checkUnsizedArrayPlacement(PType.get(), /*AllowAtTop=*/false,
+    if (const auto &PName = Node.getParams()[I].first;
+        checkUnsizedArrayPlacement(sem::externParamType(Node, I).get(), /*AllowAtTop=*/false,
                                    I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I]
                                                                  : Node.getNameLoc(),
                                    "The parameter `" + PName + "` of `extern fn " +
                                        Node.getName() + "`",
                                    ExternHint))
       break;
-  checkUnsizedArrayPlacement(Node.getReturnType().get(), /*AllowAtTop=*/false,
+  checkUnsizedArrayPlacement(sem::externReturnType(Node).get(), /*AllowAtTop=*/false,
                              Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
                              "The return type of `extern fn " + Node.getName() + "`",
                              ExternHint);

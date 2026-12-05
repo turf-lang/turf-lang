@@ -142,6 +142,24 @@ bool containsOpenParam(const TurfType *Ty, ParamScope Scope,
 /// depending on which snapshot of the AST a consumer reads.
 TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst);
 
+/// F-S3b (issue #375): `Ty` with every `NamedType` and `GenericType` in it
+/// replaced by `Leaf`'s answer for it, through every wrapper `substitute()`
+/// walks. A `GenericType` reaches `Leaf` with its own type arguments already
+/// mapped. Nothing is modified: a wrapper whose contents `Leaf` left alone is
+/// returned as the same `shared_ptr`, and one whose contents changed is
+/// rebuilt -- so a parsed type stays exactly as written, and a caller tells
+/// "nothing to resolve" by pointer identity, as with `substitute()`.
+TurfTypePtr mapNamed(const TurfTypePtr &Ty,
+                     const std::function<TurfTypePtr(const TurfTypePtr &)> &Leaf);
+
+/// The same kind of pointer as `PT` (`T*`, `&T` or `&?T`) to `NewPointee`;
+/// `PT` itself when the pointee is unchanged.
+TurfTypePtr withPointee(const TurfTypePtr &PT, TurfTypePtr NewPointee);
+
+/// The same array as `AT` (its size, or its size parameter) of
+/// `NewElement`; `AT` itself when the element is unchanged.
+TurfTypePtr withElement(const TurfTypePtr &AT, TurfTypePtr NewElement);
+
 /// One-directional structural pattern match: walk `Pattern` (a declared,
 /// possibly still-generic type) and `Concrete` (an actual type, e.g. a call
 /// site's argument) in lockstep. Whenever `Pattern` reaches a bare

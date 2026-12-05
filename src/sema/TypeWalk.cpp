@@ -176,6 +176,70 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
   return Ty;
 }
 
+TurfTypePtr withPointee(const TurfTypePtr &PT, TurfTypePtr NewPointee) {
+  const auto *P = dynamic_cast<const TurfPointerType *>(PT.get());
+  if (!P || NewPointee == P->getPointee())
+    return PT;
+  // The two reference kinds first: each IS-A TurfPointerType (see
+  // substitute()), and rebuilding one as a plain pointer turns `&T` into `T*`.
+  if (dynamic_cast<const TurfReferenceType *>(P))
+    return std::make_shared<TurfReferenceType>(std::move(NewPointee));
+  if (dynamic_cast<const TurfNullableReferenceType *>(P))
+    return std::make_shared<TurfNullableReferenceType>(std::move(NewPointee));
+  return std::make_shared<TurfPointerType>(std::move(NewPointee));
+}
+
+TurfTypePtr withElement(const TurfTypePtr &AT, TurfTypePtr NewElement) {
+  const auto *A = dynamic_cast<const ArrayType *>(AT.get());
+  if (!A || NewElement == A->getElementTypePtr())
+    return AT;
+  if (A->hasSymbolicSize())
+    return std::make_shared<ArrayType>(std::move(NewElement), A->getSizeParam());
+  return makeArrayType(std::move(NewElement), A->getSize());
+}
+
+TurfTypePtr mapNamed(const TurfTypePtr &Ty,
+                     const std::function<TurfTypePtr(const TurfTypePtr &)> &Leaf) {
+  if (!Ty)
+    return Ty;
+  if (dynamic_cast<const NamedType *>(Ty.get()))
+    return Leaf(Ty);
+  if (const auto *GT = dynamic_cast<const GenericType *>(Ty.get())) {
+    std::vector<TurfTypePtr> NewArgs;
+    bool Changed = false;
+    for (const auto &Arg : GT->getTypeArgs()) {
+      TurfTypePtr NewArg = mapNamed(Arg, Leaf);
+      Changed |= (NewArg != Arg);
+      NewArgs.push_back(std::move(NewArg));
+    }
+    return Leaf(Changed ? GT->withTypeArgs(std::move(NewArgs)) : Ty);
+  }
+  if (const auto *PT = dynamic_cast<const TurfPointerType *>(Ty.get()))
+    return withPointee(Ty, mapNamed(PT->getPointee(), Leaf));
+  if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get()))
+    return withElement(Ty, mapNamed(AT->getElementTypePtr(), Leaf));
+  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ty.get())) {
+    TurfTypePtr NewSuccess = mapNamed(EU->getSuccessTypePtr(), Leaf);
+    return NewSuccess == EU->getSuccessTypePtr()
+               ? Ty
+               : std::make_shared<TurfErrorUnionType>(std::move(NewSuccess));
+  }
+  if (const auto *FT = dynamic_cast<const FuncType *>(Ty.get())) {
+    std::vector<TurfTypePtr> NewParams;
+    bool Changed = false;
+    for (const auto &P : FT->getParamTypes()) {
+      TurfTypePtr NewP = mapNamed(P, Leaf);
+      Changed |= (NewP != P);
+      NewParams.push_back(std::move(NewP));
+    }
+    TurfTypePtr NewRet = mapNamed(FT->getReturnType(), Leaf);
+    Changed |= (NewRet != FT->getReturnType());
+    return Changed ? std::make_shared<FuncType>(std::move(NewRet), std::move(NewParams))
+                   : Ty;
+  }
+  return Ty;
+}
+
 void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
           SubstMap &Subst) {
   if (!Pattern || !Concrete)

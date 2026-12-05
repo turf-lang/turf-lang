@@ -347,7 +347,8 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
     std::vector<TurfTypePtr> Types;
     for (const auto &Read : Node.CaptureReads)
       Types.push_back(getType(Read.get()));
-    Monomorphize::recordLambdaCaptureTypes(Lambda, Node.TypeArgs, std::move(Types));
+    Monomorphize::recordLambdaCaptureTypes(Lambda, sem::resolvedWrittenList(Node, Node.TypeArgs),
+                                           std::move(Types));
     return;
   }
   for (size_t I = 0; I < Node.CaptureReads.size(); ++I)
@@ -1572,12 +1573,12 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // ParseType() always parses a bare identifier as NamedType, never
   // resolving it to the real registered TurfEnumType (that resolution
   // normally happens via Symbols() elsewhere in the pipeline) --
-  // and Resolver::visitCast() doesn't touch DestType at all, so
-  // Node.getDestTypePtr() for `... to Color` is still NamedType("Color")
-  // by the time this runs, not TurfEnumType. Without resolving it here
-  // first, the dynamic_cast below could never match, silently defeating
-  // this whole check.
-  TurfTypePtr DestTy = Node.getDestTypePtr();
+  // and the Resolver only resolves the spelling to its identity
+  // (sem::destType(), F-S3b), so the destination of `... to Color` is still
+  // a NamedType by the time this runs, not TurfEnumType. Without looking it
+  // up here first, the dynamic_cast below could never match, silently
+  // defeating this whole check.
+  TurfTypePtr DestTy = sem::destType(Node);
   noteIntToDouble(Node.getOperand(), DestTy.get()); // AN-6 (E181)
   // E140 (issue #260): nothing converts TO a slice -- a `T[N]` becomes one
   // only by being passed to a `T[]` parameter.
@@ -1662,7 +1663,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   // variable named self; see visitMethodCall()).
   const auto *OperandVar = dynamic_cast<const VariableExprAST *>(Node.getOperand());
   const bool SelfCopy = CopyOut && OperandVar && OperandVar->getName() == "self";
-  if (!checkUnsafeGate(Node.getDestTypePtr().get(), WholeAt, &Node) && !SelfCopy)
+  if (!checkUnsafeGate(sem::destType(Node).get(), WholeAt, &Node) && !SelfCopy)
     checkUnsafeGate(OperandTy.get(), WholeAt, &Node);
   // AN-1 (E192): an integer made into a pointer or a reference.
   if (OperandTy && (OperandTy->isInt() || OperandTy->isInt32()) && DestTy &&
@@ -1774,7 +1775,7 @@ void TypeChecker::visitCast(CastExprAST &Node) {
   }
 
   // Explicit cast always succeeds at the TypeChecker level; result is DestType.
-  setType(&Node, Node.getDestTypePtr());
+  setType(&Node, sem::destType(Node));
 }
 
 
