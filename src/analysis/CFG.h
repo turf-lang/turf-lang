@@ -230,6 +230,7 @@ private:
       *LoopContinueTarget; // Target for 'continue' (innermost loop header)
   TurfBasicBlock *LoopBreakTarget;  // Target for 'break' (innermost loop exit)
   SourceLocation LastTerminatorLoc; // Location of last terminator encountered
+  std::string LastTerminatorWord = "return"; // `return`, `break` or `continue`: which one it was
   // One entry per `{ }` being built, innermost last: the statements of the
   // `defer`s written directly in it, in order. Run (LIFO) at each exit of
   // that scope -- see emitDeferredRuns().

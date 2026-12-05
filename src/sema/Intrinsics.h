@@ -14,7 +14,7 @@
  *          place a bare intrinsic's NAME is compared. The Resolver calls it
  *          only for a bare call that no declared function matched, and
  *          records the answer on the call node (`FuncCallExprAST::
- *          ResolvedIntrinsic`); every later pass reads that tag and never
+ *          resolvedIntrinsic()`); every later pass reads that tag and never
  *          compares a name, so a program that declares its own `heap` or
  *          `typeof` gets its own function, not the built-in. Its job is to
  *          be the one place grep'd (or read) before adding a new

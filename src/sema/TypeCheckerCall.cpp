@@ -11,6 +11,7 @@
  */
 
 #include "sema/NullablePlace.h"
+#include "sema/Decisions.h"
 #include "sema/TypeChecker.h"
 #include "sema/SpanLabels.h"
 
@@ -236,8 +237,16 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
     ExpectedFnSite_ = nullptr;
     ExpectedFnType_ = nullptr;
   }
-  if (Expected && dynamic_cast<const FuncCallExprAST *>(E)) {
-    ExpectedCallSite_ = E;
+  // A call under `try` or `recover` gives that expression's type, the
+  // call's success type (LG-4: `mut n: int = try parse(s);`).
+  const ExprAST *Call = E;
+  if (const auto *T = dynamic_cast<const TryExprAST *>(Call))
+    Call = T->getOperand();
+  else if (const auto *R = dynamic_cast<const RecoverExprAST *>(Call))
+    Call = R->getWrapped();
+  if (Expected && Call && (dynamic_cast<const FuncCallExprAST *>(Call) ||
+                           dynamic_cast<const MethodCallExprAST *>(Call))) {
+    ExpectedCallSite_ = Call;
     ExpectedCallType_ = Expected;
   } else {
     ExpectedCallSite_ = nullptr;
@@ -251,7 +260,7 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
 }
 
 void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
-  const ResolverFunctionSymbol &Ref = *Node.ResolvedFunctionRef;
+  const ResolverFunctionSymbol &Ref = *sem::resolvedFunctionRef(Node);
   const std::string &Name = Node.getName();
   std::string Generic = "fn<";
   for (size_t I = 0; I < Ref.TypeParams.size(); ++I)
@@ -269,6 +278,10 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
   // LG-2: `immut g = identity::<int>;` -- the written type arguments are the
   // source the bare name lacks. With an expected type too, the two must agree.
   std::shared_ptr<FuncType> FromWritten;
+  // The written type arguments, which also bind a type parameter the
+  // signature never mentions (a lambda's in a generic function, Parser.h
+  // TypeParamsInScope): unifying with Want below could not.
+  TypeWalk::SubstMap Written;
   if (!Node.TypeArgs.empty()) {
     if (Node.TypeArgs.size() != Ref.TypeParams.size() || !Ref.SizeParams.empty()) {
       const size_t Want = Ref.TypeParams.size();
@@ -290,14 +303,13 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
-    TypeWalk::SubstMap Subst;
     for (size_t I = 0; I < Ref.TypeParams.size(); ++I)
-      Subst.emplace(Ref.TypeParams[I], Node.TypeArgs[I]);
+      Written.emplace(Ref.TypeParams[I], Node.TypeArgs[I]);
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
-      Params.push_back(substituteReturnType(P.Type, Subst));
+      Params.push_back(substituteReturnType(P.Type, Written));
     FromWritten = std::make_shared<FuncType>(
-        Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Subst) : nullptr,
+        Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Written) : nullptr,
         std::move(Params));
     if (Want && !FromWritten->isEquivalent(Want)) {
       reportError(Node.getLoc(), ErrCode::TypeMismatch,
@@ -326,7 +338,7 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
     return;
   }
 
-  TypeWalk::SubstMap Subst;
+  TypeWalk::SubstMap Subst = Written;
   bool Fits = Want->getParamTypes().size() == Ref.Params.size();
   if (Fits) {
     for (size_t I = 0; I < Ref.Params.size(); ++I)
@@ -387,9 +399,9 @@ void noteConstructedType(const ExprAST *E, const TurfTypePtr &Expected) {
   if (!FC)
     return;
   auto *SC = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee());
-  if (SC && (SC->ResolvedKind == ScopeAccessKind::DefaultConstruct ||
-             SC->ResolvedKind == ScopeAccessKind::ConstructorCall))
-    FC->ConstructedType = Expected;
+  if (SC && (sem::resolvedKind(*SC) == ScopeAccessKind::DefaultConstruct ||
+             sem::resolvedKind(*SC) == ScopeAccessKind::ConstructorCall))
+    sem::setConstructedType(*FC, Expected, sem::constructedTypeInferred(*FC));
 }
 
 // noteConstructedType() for every argument, against its parameter's type
@@ -420,12 +432,8 @@ std::string spelledType(const TurfType *T) {
 } // namespace
 
 
-namespace {
-// E147 (F-S4a: raised by the TypeChecker, so `--check` sees it): the walk
-// emitDefaultValueRec() (CodegenCore.cpp) makes to build `S::default()`,
-// without building anything. Every `&` field gets a fresh default value, so
-// a struct that reaches itself through `&` fields has none. Returns the
-// struct whose default was asked for and the one reached again, or nulls.
+// The struct @p T names: a TurfStructType itself, or the registered struct a
+// NamedType or GenericType stands for (TypeCheckerInternal.h).
 const TurfStructType *defaultStructOf(const TurfType *T) {
   if (auto *ST = dynamic_cast<const TurfStructType *>(T))
     return ST;
@@ -439,6 +447,13 @@ const TurfStructType *defaultStructOf(const TurfType *T) {
         Monomorphize::instantiatedDeclName(GT->getBaseName(), GT->getTypeArgs()));
   return dynamic_cast<const TurfStructType *>(Registered.get());
 }
+
+namespace {
+// E147 (F-S4a: raised by the TypeChecker, so `--check` sees it): the walk
+// emitDefaultValueRec() (CodegenCore.cpp) makes to build `S::default()`,
+// without building anything. Every `&` field gets a fresh default value, so
+// a struct that reaches itself through `&` fields has none. Returns the
+// struct whose default was asked for and the one reached again, or nulls.
 
 std::pair<const TurfStructType *, const TurfStructType *>
 defaultReferenceCycle(const TurfType *T, std::vector<const TurfStructType *> &InProgress) {
@@ -498,18 +513,18 @@ void TypeChecker::noteIntToDouble(const ExprAST *E, const TurfType *To) {
 
 void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
   const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(FC.getCallee());
-  const auto *GT = dynamic_cast<const GenericType *>(FC.ConstructedType.get());
+  const auto *GT = dynamic_cast<const GenericType *>(sem::constructedType(FC).get());
   if (!SC || SC->LeftType || !GT || GT->getTypeArgs().empty())
     return;
   // LG-3: arguments that bind every type parameter take nothing from the
   // context, whatever the context says.
-  if (SC->ResolvedKind == ScopeAccessKind::ConstructorCall) {
-    const auto *Target = FC.getResolvedCallTarget();
+  if (sem::resolvedKind(*SC) == ScopeAccessKind::ConstructorCall) {
+    const auto *Target = sem::getResolvedCallTarget(FC);
     if (!Target)
       return;
     bool Unbound = false;
     for (const auto &TP : Target->TypeParams)
-      Unbound |= !FC.GenericSubstitution.count(TP);
+      Unbound |= !sem::genericSubstitution(FC).count(TP);
     if (!Unbound)
       return;
   }
@@ -528,7 +543,7 @@ void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
     return;
   const std::string Name = Line->substr(Start, Sep - Start);
   const std::string Parens =
-      SC->ResolvedKind == ScopeAccessKind::DefaultConstruct ? "()" : "(...)";
+      sem::resolvedKind(*SC) == ScopeAccessKind::DefaultConstruct ? "()" : "(...)";
   TypeArgsFromContextWarning W(At, Name + Tail + Parens, Args, Name + Args + Tail + Parens);
   W.withFixIt(At.Line, static_cast<int>(Sep) + 1, static_cast<int>(Sep) + 1, Args)
       .withFixDescription("write '" + Name + Args + "'")
@@ -537,13 +552,21 @@ void TypeChecker::warnTypeArgsFromContext(const FuncCallExprAST &FC) {
 
 void TypeChecker::noteConstructed(const ExprAST *E, const TurfTypePtr &Expected) {
   noteIntToDouble(E, Expected.get());
+  // LG-3: a type taken from the arguments gives way to the place's, which
+  // is checked against the arguments below.
+  if (auto *Inferred = dynamic_cast<FuncCallExprAST *>(const_cast<ExprAST *>(E));
+      Inferred && sem::constructedTypeInferred(*Inferred) &&
+      inferredConstructionFits(Inferred, Expected.get()) && isFullyConcreteType(Expected.get())) {
+    sem::setConstructedType(*Inferred, sem::constructedType(*Inferred), /*Inferred=*/false);
+    setType(Inferred, Expected);
+  }
   noteConstructedType(E, Expected);
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(E);
-  if (!FC || !FC->ConstructedType)
+  if (!FC || !sem::constructedType(*FC))
     return;
   warnTypeArgsFromContext(*FC);
-  const auto *Target = FC->getResolvedCallTarget();
-  const auto *GT = dynamic_cast<const GenericType *>(FC->ConstructedType.get());
+  const auto *Target = sem::getResolvedCallTarget(*FC);
+  const auto *GT = dynamic_cast<const GenericType *>(sem::constructedType(*FC).get());
   if (!Target || !GT || Target->TypeParams.size() != GT->getTypeArgs().size())
     return;
   std::unordered_map<std::string, TurfTypePtr> Subst;
@@ -587,7 +610,7 @@ void TypeChecker::noteConstructed(const ExprAST *E, const TurfTypePtr &Expected)
   // (turf-fuzz #28).
   bool Unbound = false;
   for (const auto &TP : Target->TypeParams)
-    Unbound |= !FC->GenericSubstitution.count(TP);
+    Unbound |= !sem::genericSubstitution(*FC).count(TP);
   if ((!Widened && !Unbound) || !MonoCollector_ || !isFullyConcreteType(GT))
     return;
   std::vector<std::string> Order;
@@ -714,6 +737,13 @@ std::string copyOutArgHint(const std::vector<CandPtr> &Cands,
                ArgTypes[I]->getName() + "`, which refers to the `" + Param->getName() +
                "` the parameter takes, and `x to " + Param->getName() +
                "` passes an independent copy.";
+      const auto *EU = dynamic_cast<const TurfErrorUnionType *>(ArgTypes[I].get());
+      if (EU && Param && !Param->isErrorUnion() && EU->getSuccessType() &&
+          typesCompatible(EU->getSuccessType(), Param))
+        return "Argument " + std::to_string(I + 1) + " can fail, and " +
+               SpanLabels::aType(ArgTypes[I].get()) + " is not " + SpanLabels::aType(Param) +
+               ": unwrap it first with `try` (`try ...`, in a function that returns `!`) "
+               "or `recover` (`... recover produce <value>`).";
     }
   }
   return "";
@@ -751,17 +781,134 @@ static TypeWalk::SubstMap writtenSubst(const ResolverFunctionSymbol &Fn,
   return Subst;
 }
 
+// The result type of a call, matched against @p Expected: `!T` against an
+// `int` place binds `T = int`, since that is the success type a `try` or a
+// `recover` around the call stores (TDP-2-010, decision 5).
+static void unifyExpectedResult(const TurfTypePtr &Ret, const TurfTypePtr &Expected,
+                                TypeWalk::SubstMap &Subst) {
+  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ret.get());
+      EU && Expected && !Expected->isErrorUnion())
+    TypeWalk::unify(EU->getSuccessTypePtr(), Expected, Subst);
+  else
+    TypeWalk::unify(Ret, Expected, Subst);
+}
+
+std::vector<std::string> TypeChecker::scopeStructParams(const ResolverFunctionSymbol &Fn,
+                                                        const ScopeAccessExprAST *Scope) const {
+  if (!Scope || !Symbols())
+    return {};
+  const auto T = Symbols()->LookupType(Scope->getLeftName());
+  const auto *ST = dynamic_cast<const TurfStructType *>(T.get());
+  if (!ST)
+    return {};
+  // Written type arguments (`Box<int>::make()`) are checked after the call
+  // (E148 unless it builds), and a constructor's come from the type being
+  // built: none is bound here.
+  if (Scope->LeftType || sem::resolvedKind(*Scope) == ScopeAccessKind::ConstructorCall)
+    return ST->getTypeParams();
+  // A static method binds a struct parameter its return type mentions
+  // (`static fn<T> Box.empty(): Box<T>`); one it never uses stays unbound.
+  std::vector<std::string> FromReturn;
+  TypeWalk::collectParamOrder(Fn.ReturnType, FromReturn);
+  std::vector<std::string> Skip;
+  for (const auto &P : ST->getTypeParams())
+    if (std::find(FromReturn.begin(), FromReturn.end(), P) == FromReturn.end())
+      Skip.push_back(P);
+  return Skip;
+}
+
+bool TypeChecker::bindFromExpectedResult(const ResolverFunctionSymbol &Fn,
+                                         const std::vector<std::string> &StructParams,
+                                         const TurfTypePtr &Expected,
+                                         const std::string &CalleeName,
+                                         SourceLocation Loc, TypeWalk::SubstMap &Subst,
+                                         const std::string &CallText, bool CanWrite) {
+  auto isOpen = [&](const std::string &P) {
+    return !Subst.count(P) &&
+           std::find(StructParams.begin(), StructParams.end(), P) == StructParams.end();
+  };
+  bool Unbound = false;
+  for (const auto &P : Fn.TypeParams)
+    Unbound |= isOpen(P);
+  if (!Unbound)
+    return true;
+  if (Expected)
+    unifyExpectedResult(Fn.ReturnType, Expected, Subst);
+  for (const auto &SP : Fn.SizeParams) {
+    if (!isOpen(SP))
+      continue;
+    reportError(Loc, ErrCode::NothingToInfer,
+                "I cannot tell the size `" + SP + "` of the array `" + CalleeName +
+                    "` returns: no argument has it" +
+                    (Expected ? ", and `" + Expected->getName() +
+                                    "` is not an array of a fixed size."
+                              : ", and nothing says what type the result is."),
+                {},
+                "Store the result where its type is written, e.g. `mut a: int[8] = " +
+                    CalleeName + "(...);`.",
+                "");
+    return false;
+  }
+  for (const auto &TP : Fn.TypeParams) {
+    if (!isOpen(TP))
+      continue;
+    const std::string Ret = Fn.ReturnType ? Fn.ReturnType->getName() : TP;
+    reportError(Loc, ErrCode::NothingToInfer,
+                "I cannot tell which type `" + TP + "` of `" + CalleeName +
+                    "` stands for: no argument has it" +
+                    (Expected ? ", and `" + spelledType(Expected.get()) +
+                                    "`, the type the result goes into, does not say."
+                              : ", and nothing says what type the result is."),
+                {},
+                (CanWrite ? "Write it, `" + CallText + "::<int>(...)`, or store "
+                            "the result where its type is written, e.g. `mut x: "
+                          : std::string("Store the result where its type is "
+                                        "written, e.g. `mut x: ")) +
+                    std::regex_replace(spelledType(substituteReturnType(Fn.ReturnType, Subst).get()),
+                                       std::regex("\\b" + TP + "\\b"), "int") +
+                    " = " + CallText + "(...);`.",
+                "");
+    return false;
+  }
+  return true;
+}
+
 void TypeChecker::visitFuncCall(FuncCallExprAST &Node) {
+  // Read before the visit: the arguments' own visits set and restore these.
+  const bool HasExpected = ExpectedCallSite_ == &Node && ExpectedCallType_ &&
+                           !ExpectedCallType_->isGuess();
   visitFuncCallImpl(Node);
   applyWrittenConstructedType(Node);
+  if (!HasExpected)
+    inferConstructedType(Node);
+  // E200 (F-1 phase 2, FREEZE F-FN-3): C calls a function pointer with no
+  // place for an environment, so a lambda written at a call to an `extern
+  // fn` must capture nothing. A value from a variable is checked when the
+  // call runs (FnValueToCPointer()).
+  const ResolverFunctionSymbol *Target = sem::getResolvedCallTarget(Node);
+  if (!Target || !Target->IsExtern)
+    return;
+  const auto Params = Target->paramTypes();
+  for (size_t I = 0; I < Node.getArgs().size() && I < Params.size(); ++I) {
+    const auto *Lambda = dynamic_cast<const VariableExprAST *>(Node.getArgs()[I].get());
+    if (!Lambda || Lambda->CaptureReads.empty() || !Params[I] || !Params[I]->isFunc())
+      continue;
+#ifndef TYPECHECKER_NO_ERRORS
+    std::string Captured;
+    for (size_t C = 0; C < Lambda->CaptureReads.size(); ++C)
+      Captured += (C ? "`, `" : "") + Lambda->CaptureReads[C]->getName();
+    CapturingLambdaToCError(SpanLabels::spanOf(Lambda, Node.getLoc()), Target->BaseName, Captured)
+        .raise();
+#endif
+  }
 }
 
 void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
   const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
   if (!SC || !SC->LeftType || !getType(&Node))
     return;
-  if (SC->ResolvedKind != ScopeAccessKind::DefaultConstruct &&
-      SC->ResolvedKind != ScopeAccessKind::ConstructorCall) {
+  if (sem::resolvedKind(*SC) != ScopeAccessKind::DefaultConstruct &&
+      sem::resolvedKind(*SC) != ScopeAccessKind::ConstructorCall) {
     reportError(SC->getLeftLoc(), ErrCode::WrongTypeArgumentCount,
                 "Type arguments before `::" + SC->getRightName() +
                     "` only build a generic struct, and `" +
@@ -778,6 +925,44 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
   }
   noteConstructed(&Node, SC->LeftType);
   setType(&Node, SC->LeftType);
+}
+
+// LG-3 (TDP-2-010): `Box::new(42)` with no written type arguments and no
+// type it goes into takes them from its arguments, as a generic function
+// call does: the call is then exactly `Box<int>::new(42)`. A type parameter
+// no argument binds leaves the bare template, and a `guess` declaration of
+// it is still E129 (reportNothingToInferGeneric()).
+void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
+  const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
+  if (!SC || SC->LeftType || sem::resolvedKind(*SC) != ScopeAccessKind::ConstructorCall ||
+      sem::constructedType(Node) || !getType(&Node))
+    return;
+  const ResolverFunctionSymbol *Target = sem::getResolvedCallTarget(Node);
+  if (!Target || Target->TypeParams.empty())
+    return;
+  std::vector<TurfTypePtr> Args;
+  for (const auto &TP : Target->TypeParams) {
+    auto It = sem::genericSubstitution(Node).find(TP);
+    if (It == sem::genericSubstitution(Node).end() || !It->second || It->second->isNull() ||
+        !isFullyConcreteType(It->second.get()))
+      return;
+    Args.push_back(It->second);
+  }
+  auto Built = std::make_shared<GenericType>(SC->getLeftName(), std::move(Args));
+  Built->resolveBaseTo(SC->getLeftName());
+  noteConstructed(&Node, Built);
+  sem::setConstructedType(Node, sem::constructedType(Node), /*Inferred=*/true);
+  setType(&Node, Built);
+}
+
+bool TypeChecker::inferredConstructionFits(const ExprAST *Val, const TurfType *Dest) {
+  const auto *FC = dynamic_cast<const FuncCallExprAST *>(Val);
+  const auto *Want = dynamic_cast<const GenericType *>(Dest);
+  const auto *Have = FC && sem::constructedTypeInferred(*FC)
+                         ? dynamic_cast<const GenericType *>(sem::constructedType(*FC).get())
+                         : nullptr;
+  return Have && Want && Have->getBaseName() == Want->getBaseName() &&
+         Have->getTypeArgs().size() == Want->getTypeArgs().size();
 }
 
 void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
@@ -799,20 +984,20 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // expected type of its argument, so a generic function can be passed.
   std::vector<TurfTypePtr> ExpectedParams;
   const std::vector<TurfTypePtr> *Written = writtenTypeArgs(Node.getCallee());
-  if (Node.ResolvedCandidates.size() == 1 &&
-      Node.ResolvedCandidates[0]->TypeParams.empty() &&
-      Node.ResolvedCandidates[0]->Params.size() == Node.getArgs().size()) {
-    for (const auto &P : Node.ResolvedCandidates[0]->Params)
+  if (sem::callCandidates(Node).size() == 1 &&
+      sem::callCandidates(Node)[0]->TypeParams.empty() &&
+      sem::callCandidates(Node)[0]->Params.size() == Node.getArgs().size()) {
+    for (const auto &P : sem::callCandidates(Node)[0]->Params)
       ExpectedParams.push_back(P.Type);
-  } else if (Written && Node.ResolvedCandidates.size() == 1 &&
-             writableTypeParams(*Node.ResolvedCandidates[0]).size() == Written->size() &&
-             Node.ResolvedCandidates[0]->Params.size() == Node.getArgs().size()) {
+  } else if (Written && sem::callCandidates(Node).size() == 1 &&
+             writableTypeParams(*sem::callCandidates(Node)[0]).size() == Written->size() &&
+             sem::callCandidates(Node)[0]->Params.size() == Node.getArgs().size()) {
     // LG-2: `apply::<int>(double_it, 3)` -- the written type arguments make
     // the parameter types known, so a generic function can be an argument.
-    const auto Subst = writtenSubst(*Node.ResolvedCandidates[0], *Written);
-    for (const auto &P : Node.ResolvedCandidates[0]->Params)
+    const auto Subst = writtenSubst(*sem::callCandidates(Node)[0], *Written);
+    for (const auto &P : sem::callCandidates(Node)[0]->Params)
       ExpectedParams.push_back(substituteReturnType(P.Type, Subst));
-  } else if (Node.ResolvedCandidates.empty() && Node.getCallee()) {
+  } else if (sem::callCandidates(Node).empty() && Node.getCallee()) {
     TurfTypePtr CalleeTy = getType(Node.getCallee());
     if (CalleeTy && CalleeTy->isFunc())
       ExpectedParams = static_cast<const FuncType *>(CalleeTy.get())->getParamTypes();
@@ -843,7 +1028,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   }
 
   // `StructName::default()` -- compiler-synthesized, no ResolverFunctionSymbol
-  // at all (Resolver::visitFuncCall never populates ResolvedCandidates for
+  // at all (Resolver::visitFuncCall never populates callCandidates() for
   // this kind), so it must be short-circuited here before the ordinary
   // builtin/candidate paths below, which would otherwise treat it as an
   // unresolved call and leave its type null. `StructName::new(...)` needs
@@ -851,7 +1036,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // stripped candidate with ReturnType overridden to the struct's own type,
   // so it flows through the ordinary "User-defined / Resolver-registered
   // call path" below completely unmodified.
-  if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct) {
+  if (ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::DefaultConstruct) {
     // LeftName is already the struct's TypeIdentity (Resolver::
     // resolveScopeLeftType(), FDN-003) -- marked resolved so that, flowing
     // into a generic call as an inferred `T`, it is never re-read as a
@@ -860,7 +1045,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     std::vector<const TurfStructType *> InProgress;
     if (TurfTypePtr T = getType(&Node))
       if (auto [Outer, Cycle] = defaultReferenceCycle(T.get(), InProgress); Outer)
-        reportError(Node.getLoc(), ErrCode::DefaultThroughReferenceCycle,
+        reportError(ScopeCallee->getLeftLoc(), ErrCode::DefaultThroughReferenceCycle,
                     "`" + TypeIdentity::bareName(Outer->getName()) +
                         "` has no default: defaulting it gives every `&` field a "
                         "new default, and `" + TypeIdentity::bareName(Cycle->getName()) +
@@ -878,7 +1063,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // takes just the message. Resolver::visitFuncCall() already settled the
   // COUNT; what is checked here is each argument's TYPE. Short-circuited for
   // the identical reason DefaultConstruct is just above: Resolver never
-  // populates ResolvedCandidates for this kind (ResolverCall.cpp's
+  // populates callCandidates() for this kind (ResolverCall.cpp's
   // isErrorTypeName() branch), so the ordinary candidate-matching path below
   // would treat it as unresolved. Result type is the SAME TurfUserErrorType a
   // bare `ErrorType::Variant` reference already gets (visitScopeAccess()'s
@@ -886,7 +1071,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // value carries, not what kind of value it is (Codegen's
   // ErrorVariantConstruct branch, CodegenFunc.cpp).
   if (ScopeCallee &&
-      ScopeCallee->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct) {
+      sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
     const std::string Full =
         TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName;
     const ErrorVariantInfo *Info = nullptr;
@@ -961,13 +1146,13 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // Gated on the Resolver's tag, not on the callee's spelling: the tag is set
   // only when no declared function of that name exists, so a program's own
   // `heap()` or `typeof()` is checked below like any other function.
-  if (Node.ResolvedIntrinsic != BareIntrinsic::None) {
-    const BuiltinInfo *BI = LookupBuiltin(IntrinsicName(Node.ResolvedIntrinsic));
+  if (sem::resolvedIntrinsic(Node) != BareIntrinsic::None) {
+    const BuiltinInfo *BI = LookupBuiltin(IntrinsicName(sem::resolvedIntrinsic(Node)));
     if (BI) {
       // Arity check using the canonical arity from Builtins.h.
       if (BI->Arity >= 0 && ArgCount != BI->Arity) {
         SLM::DiagnosticHints Hints;
-        Hints.Construct = IntrinsicName(Node.ResolvedIntrinsic);
+        Hints.Construct = IntrinsicName(sem::resolvedIntrinsic(Node));
         reportError(Node.getLoc(), ErrCode::WrongArity,
                     "`" + CalleeName + "` takes " +
                         std::to_string(BI->Arity) + " argument" +
@@ -982,11 +1167,11 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       }
 
       // ── typeof(x) → string ───────────────────────────────────────────────
-      if (Node.isIntrinsic(BareIntrinsic::TypeOf)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::TypeOf)) {
         if (!ArgTypes.empty() && ArgTypes[0] && !ArgTypes[0]->isGuess() &&
             !TypeWalk::containsOpenParam(ArgTypes[0].get(),
                                          TypeWalk::ParamScope::ThroughGenericArgs))
-          Node.TypeOfOperand = ArgTypes[0];
+          sem::setTypeOfOperand(Node, ArgTypes[0]);
         setType(&Node, TurfString());
         return;
       }
@@ -994,7 +1179,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // ── hash_of(x) → int ──────────────────────────────────────────────
       // Any value has one (EmitStructuralHash(), CodegenCore.cpp); `void`
       // has nothing to hash.
-      if (Node.isIntrinsic(BareIntrinsic::HashOf)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::HashOf)) {
         if (!ArgTypes.empty() && ArgTypes[0] && ArgTypes[0]->isVoid()) {
           reportError(Node.getLoc(), ErrCode::VoidValue,
                       "`hash_of(...)` has nothing to hash: its argument is `void`.",
@@ -1017,10 +1202,10 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // validation beyond the arity check above and the byte count's type:
       // it is passed as-is to the runtime's 64-bit size parameter, so anything
       // but `int` was invalid IR (`gc_alloc(0.0)`, found by turf-fuzz).
-      if (Node.isIntrinsic(BareIntrinsic::GcAlloc) ||
-          Node.isIntrinsic(BareIntrinsic::GcAllocZeroed) ||
-          Node.isIntrinsic(BareIntrinsic::GcRealloc)) {
-        size_t SizeArg = Node.isIntrinsic(BareIntrinsic::GcRealloc) ? 1 : 0;
+      if (sem::isIntrinsic(Node, BareIntrinsic::GcAlloc) ||
+          sem::isIntrinsic(Node, BareIntrinsic::GcAllocZeroed) ||
+          sem::isIntrinsic(Node, BareIntrinsic::GcRealloc)) {
+        size_t SizeArg = sem::isIntrinsic(Node, BareIntrinsic::GcRealloc) ? 1 : 0;
         if (SizeArg < ArgTypes.size() && ArgTypes[SizeArg] &&
             !ArgTypes[SizeArg]->isInt()) {
           reportError(Node.getLoc(), ErrCode::ArgumentType,
@@ -1040,15 +1225,15 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // gc_is_managed(p) is the exact-block-start query lib/std/mem/mem.tr's
       // checked free() uses to diagnose a cross-heap mem::free() call. Same
       // minimal-validation convention as gc_alloc's own branch above.
-      if (Node.isIntrinsic(BareIntrinsic::GcCollect)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::GcCollect)) {
         setType(&Node, TurfVoid());
         return;
       }
-      if (Node.isIntrinsic(BareIntrinsic::GcIsManaged)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::GcIsManaged)) {
         setType(&Node, TurfBool());
         return;
       }
-      if (Node.isIntrinsic(BareIntrinsic::GcCheckedFree)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::GcCheckedFree)) {
         setType(&Node, TurfVoid());
         return;
       }
@@ -1056,7 +1241,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // ── gc_pin(p) / gc_unpin(p) → void ──────────────────────────────────
       // OVH-010. Same minimal-validation convention as gc_checked_free's
       // own branch just above.
-      if (Node.isIntrinsic(BareIntrinsic::GcPin) || Node.isIntrinsic(BareIntrinsic::GcUnpin)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::GcPin) || sem::isIntrinsic(Node, BareIntrinsic::GcUnpin)) {
         setType(&Node, TurfVoid());
         return;
       }
@@ -1070,7 +1255,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // type is data-dependent: &T, where T is the OPERAND's own inferred
       // type, not a fixed signature -- so it's computed here from ArgTypes[0]
       // rather than a single setType(&Node, TurfXxx()) call.
-      if (Node.isIntrinsic(BareIntrinsic::Heap)) {
+      if (sem::isIntrinsic(Node, BareIntrinsic::Heap)) {
         TurfTypePtr ArgTy = ArgTypes.empty() ? nullptr : ArgTypes[0];
         if (!ArgTy) {
           setType(&Node, nullptr);
@@ -1111,11 +1296,11 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   }
 
   // ── User-defined / Resolver-registered call path ──────────────────────────
-  if (!Node.ResolvedCandidates.empty()) {
+  if (!sem::callCandidates(Node).empty()) {
     // Step a: filter to candidates whose arity matches.
     // Vararg functions accept any ArgCount >= their declared param count.
     std::vector<std::shared_ptr<ResolverFunctionSymbol>> ArityMatches;
-    for (const auto &Cand : Node.ResolvedCandidates) {
+    for (const auto &Cand : sem::callCandidates(Node)) {
       if (Cand && (Cand->arity() == ArgCount ||
                    (Cand->isVarArg() && ArgCount >= Cand->arity())))
         ArityMatches.push_back(Cand);
@@ -1132,7 +1317,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         const size_t Want = writableTypeParams(*ArityMatches.front()).size();
         std::vector<RelatedLocation> Related;
         for (const auto &Cand : ArityMatches)
-          Related.push_back({candidateLocation(*Cand), "declared: " + Cand->signature()});
+          Related.push_back({candidateLocation(*Cand), "declared: " + Cand->signature(), false});
         reportError(Node.getLoc(), ErrCode::WrongTypeArgumentCount,
                     "`" + CalleeName + "` " +
                         (Want == 0 ? std::string("is not generic, so it takes no type arguments")
@@ -1154,16 +1339,16 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       // Build a human-readable list of known overloads for the error message.
       std::string Overloads;
       std::vector<RelatedLocation> Related;
-      for (const auto &Cand : Node.ResolvedCandidates) {
+      for (const auto &Cand : sem::callCandidates(Node)) {
         if (Cand) {
           if (!Overloads.empty()) Overloads += ", ";
           Overloads += Cand->signature();
           Related.push_back({candidateLocation(*Cand),
-                             "overload: " + Cand->signature()});
+                             "overload: " + Cand->signature(), false});
         }
       }
       std::vector<std::vector<std::string>> Params;
-      for (const auto &Cand : Node.ResolvedCandidates)
+      for (const auto &Cand : sem::callCandidates(Node))
         if (Cand)
           addOverloadParams(*Cand, Params);
       SLM::DiagnosticHints Hints;
@@ -1236,7 +1421,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         if (!Cand)
           continue;
         Related.push_back({candidateLocation(*Cand),
-                           "candidate: " + Cand->signature()});
+                           "candidate: " + Cand->signature(), false});
         if (Cand->SourceModule.empty() ||
             (!CandidateModule.empty() && Cand->SourceModule != CandidateModule))
           OneModule = false;
@@ -1259,8 +1444,8 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         Hints.Label = SpanLabels::thisIs(ArgTypes[OnlyBadArg].get());
         const auto &Cand = ArityMatches.front();
         if (Cand && Cand->Decl &&
-            OnlyBadArg < static_cast<int>(Cand->Decl->getParams().size())) {
-          const ParamDecl &P = Cand->Decl->getParams()[OnlyBadArg];
+            OnlyBadArg < static_cast<int>(sem::params(*Cand->Decl).size())) {
+          const ParamDecl &P = sem::params(*Cand->Decl)[OnlyBadArg];
           if (P.TypeLoc.EndCol > P.TypeLoc.Col && P.TypeLoc.EndLine == P.TypeLoc.Line)
             Related.push_back({P.TypeLoc, "`" + P.Name + "` is " +
                                               SpanLabels::aType(P.Type.get()) +
@@ -1314,12 +1499,12 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       }
     }
 
-    Node.ResolvedCallTarget = Best;
+    sem::setResolvedCallTarget(Node, Best);
 
     // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
     checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc());
     noteConstructedArgs(Node.getArgs(), Best->Params, 0);
-    noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget, 0,
+    noteSliceArguments(Node.getArgs(), nullptr, sem::resolvedCallTarget(Node), 0,
                        Node.getLoc()); // E141
 
     // If Best's return type mentions one of its own generic type parameters
@@ -1346,30 +1531,21 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
-    // A size parameter no argument binds comes from the type the result is
-    // stored into (`mut a: int[8] = fill(0);`).
-    if (!Best->SizeParams.empty()) {
-      bool Unbound = false;
-      for (const auto &SP : Best->SizeParams)
-        Unbound |= !Subst.count(SP);
-      if (Unbound && ExpectedResult)
-        TypeWalk::unify(Best->ReturnType, ExpectedResult, Subst);
-      for (const auto &SP : Best->SizeParams) {
-        if (Subst.count(SP))
-          continue;
-        reportError(Node.getLoc(), ErrCode::NothingToInfer,
-                    "I cannot tell the size `" + SP + "` of the array `" + CalleeName +
-                        "` returns: no argument has it" +
-                        (ExpectedResult ? ", and `" + ExpectedResult->getName() +
-                                              "` is not an array of a fixed size."
-                                        : ", and nothing says what type the result is."),
-                    {},
-                    "Store the result where its type is written, e.g. `mut a: int[8] = " +
-                        CalleeName + "(...);`.",
-                    "");
-        setType(&Node, nullptr);
-        return;
-      }
+    // LG-4 (TDP-2-010): a type or size parameter that neither a written type
+    // argument nor an argument binds comes from the type the result goes
+    // into (`mut a: int[8] = fill(0);`, `mut x: int = make();`). It only
+    // fills what is left: what the arguments bound stands.
+    // A constructor's struct parameters (`Box::new`) come from the type
+    // being built (noteConstructed()); a static method's (`Box::empty()`)
+    // are its own, bound here like any other.
+    if (!bindFromExpectedResult(
+            *Best, scopeStructParams(*Best, ScopeCallee), ExpectedResult, CalleeName,
+            Node.getLoc(), Subst,
+            ScopeCallee ? TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName
+                        : CalleeName,
+            /*CanWrite=*/true)) {
+      setType(&Node, nullptr);
+      return;
     }
     checkSliceTypeArguments(Subst, CalleeName, Node.getLoc()); // E140
 
@@ -1378,7 +1554,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     // doc comment (ASTAccess.h). Only when non-empty: an empty map means
     // this call isn't generic at all, and is not an instantiation request.
     if (!Subst.empty()) {
-      Node.GenericSubstitution = Subst;
+      sem::setGenericSubstitution(Node, Subst);
       // Report-only: feed the (opt-in, --dump-instantiations) collector.
       // A no-op whenever MonoCollector_ is null -- every ordinary compile.
       if (MonoCollector_) {
@@ -1431,7 +1607,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
 
   // ── Indirect call through a function-typed variable/parameter ───────────
   // `f(3)` where `f: fn(int): int` -- Resolver deliberately leaves
-  // ResolvedCandidates/ResolvedCallTarget empty for this shape (see
+  // callCandidates()/ResolvedCallTarget empty for this shape (see
   // Resolver::visitFuncCall's function-value branch) and instead attaches an
   // ordinary ResolvedSymbol to the VariableExprAST callee, exactly like any
   // other variable read -- so step 1 above (visiting the callee) already
@@ -1441,11 +1617,11 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // A callee that is neither a name nor `Left::Right` -- `pick()("x")`,
   // `ops[0](1)` -- is the same call through a value: step 1 typed it, and a
   // function type is checked here exactly as a variable's is.
-  // Node.IndirectCalleeType tells Codegen to call through the callee's value.
+  // Node.indirectCalleeType() tells Codegen to call through the callee's value.
   {
     const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getCallee());
     const bool ExprCallee = !VE && !ScopeCallee;
-    if ((VE && VE->getResolvedSymbol()) || ExprCallee) {
+    if ((VE && sem::getResolvedSymbol(*VE)) || ExprCallee) {
       TurfTypePtr CalleeTy = getType(Node.getCallee());
       if (CalleeTy && CalleeTy->isFunc()) {
         const std::string Shown =
@@ -1460,9 +1636,9 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
                           std::to_string(ParamTypes.size()) + " argument" +
                           (ParamTypes.size() == 1 ? "" : "s") + ", and this call passes " +
                           std::to_string(ArgCount) + ".",
-                      {}, "Call " + ShownIn + " with exactly " +
+                      {}, "Pass exactly " +
                           std::to_string(ParamTypes.size()) + " argument" +
-                          (ParamTypes.size() == 1 ? "" : "s") + ".",
+                          (ParamTypes.size() == 1 ? "" : "s") + " to " + ShownIn + ".",
                       "");
           setType(&Node, nullptr);
           return;
@@ -1481,7 +1657,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           }
         }
         if (ExprCallee)
-          Node.IndirectCalleeType = CalleeTy;
+          sem::setIndirectCalleeType(Node, CalleeTy);
         setType(&Node, FT->getReturnType());
         return;
       }
@@ -1797,15 +1973,15 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
     }
   }
 
-  Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
-  Node.ResolvedViaUFCS = true;
+  sem::setResolvedCallTarget(Node, std::make_shared<ResolverFunctionSymbol>(*Best));
+  sem::setResolvedViaUFCS(Node, true);
   // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
   // ParamOffset=1 skips the receiver slot (Params[0]), which has no
   // corresponding entry in Node.getArgs() -- the explicit args start at
   // Params[1], per this function's own receiver-binding comments above.
   checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc(), 1);
   noteConstructedArgs(Node.getArgs(), Best->Params, 1);
-  noteSliceArguments(Node.getArgs(), Node.getBase(), Node.ResolvedCallTarget,
+  noteSliceArguments(Node.getArgs(), Node.getBase(), sem::resolvedCallTarget(Node),
                      1, Node.getLoc()); // E141
   setType(&Node, substituteReturnType(Best->ReturnType, Subst));
   return true;
@@ -1816,7 +1992,7 @@ bool TypeChecker::tryUFCSOnReceiver(MethodCallExprAST &Node,
                                     const TurfTypePtr &BaseTy,
                                     const std::vector<TurfTypePtr> &ArgTypes,
                                     std::vector<const ResolverFunctionSymbol *> *OutNamedCandidates) {
-  Node.UFCSLoadsReceiver = false;
+  sem::setUFCSLoadsReceiver(Node, false);
   // A generic struct's instance is matched as written, `Box<string>`: BaseTy
   // is the struct it was unwrapped to, which has lost its type arguments.
   if (ReceiverTy && dynamic_cast<const GenericType *>(ReceiverTy.get()))
@@ -1832,7 +2008,7 @@ bool TypeChecker::tryUFCSOnReceiver(MethodCallExprAST &Node,
   // struct's are the same names, so this attempt need not report them.
   if (!tryUFCSFallback(Node, BaseTy, ArgTypes))
     return false;
-  Node.UFCSLoadsReceiver = Node.ResolvedViaUFCS;
+  sem::setUFCSLoadsReceiver(Node, sem::resolvedViaUFCS(Node));
   return true;
 }
 
@@ -1849,10 +2025,17 @@ bool TypeChecker::rejectNullableNonVariableUse(const ExprAST *Base,
   // AN-4: a field path (`h.next.val`) is narrowed by `h.next != null` the
   // same way; NullabilityPass proves the marked base or reports E081.
   if (NullablePlace::isPlace(Base)) {
-    const_cast<ExprAST *>(Base)->NeedsNonNull = true;
+    markNeedsNonNull(Base->getNodeID());
     return false;
   }
 #ifndef TYPECHECKER_NO_ERRORS
+  // The receiver (`find()` in `find().val`) is what may be null.
+  if (const auto *C = dynamic_cast<const FuncCallExprAST *>(Base))
+    Loc = C->getLoc();
+  else if (const auto *M = dynamic_cast<const MethodCallExprAST *>(Base))
+    Loc = M->getLoc();
+  else if (Base->getSpan().Line > 0)
+    Loc = Base->getSpan();
   PossibleNullDereferenceError(
       Loc, PossibleNullDereferenceError::NotAVariable{}, BaseTy->getName(), Member,
       IsMethod ? PossibleNullDereferenceError::Member::Method
@@ -1870,7 +2053,7 @@ void TypeChecker::visitMethodCall(MethodCallExprAST &Node) {
   // generic function (tryUFCSFallback()). A method of a generic struct takes
   // its type arguments from the receiver, so on a bound method they have
   // nothing to bind.
-  if (!Node.TypeArgs.empty() && Node.getResolvedCallTarget() && !Node.ResolvedViaUFCS) {
+  if (!Node.TypeArgs.empty() && sem::getResolvedCallTarget(Node) && !sem::resolvedViaUFCS(Node)) {
     reportError(Node.getNameLoc(), ErrCode::WrongTypeArgumentCount,
                 "`" + Node.getMethod() + "` is a method, and a method call "
                 "takes no type arguments.",
@@ -1886,8 +2069,8 @@ void TypeChecker::visitMethodCall(MethodCallExprAST &Node) {
   // After resolution, because only then is it known whether the receiver is
   // dereferenced: a bound method reads it as `self`; a UFCS callee declared
   // `fn f(p: &?Node)` just receives it (rejectNullableNonVariableUse()).
-  if (Node.getResolvedCallTarget() &&
-      (!Node.ResolvedViaUFCS || Node.UFCSLoadsReceiver) && Node.getBase()) {
+  if (sem::getResolvedCallTarget(Node) &&
+      (!sem::resolvedViaUFCS(Node) || sem::ufcsLoadsReceiver(Node)) && Node.getBase()) {
     rejectNullableNonVariableUse(Node.getBase(), getType(Node.getBase()).get(),
                                  Node.getLoc(), Node.getMethod(),
                                  /*IsMethod=*/true);
@@ -1903,7 +2086,7 @@ void TypeChecker::visitMethodCall(MethodCallExprAST &Node) {
 void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(Base);
   const auto *SC = FC ? dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()) : nullptr;
-  if (!SC || SC->ResolvedKind != ScopeAccessKind::DefaultConstruct || FC->ConstructedType ||
+  if (!SC || sem::resolvedKind(*SC) != ScopeAccessKind::DefaultConstruct || sem::constructedType(*FC) ||
       !Symbols())
     return;
   auto T = Symbols()->LookupType(SC->getLeftName());
@@ -1914,7 +2097,7 @@ void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
   std::string Example;
   for (size_t I = 0; I < STy->getTypeParams().size(); ++I)
     Example += I ? ", int" : "int";
-  reportError(FC->getLoc(), ErrCode::MissingTypeArguments,
+  reportError(SC->getLeftLoc(), ErrCode::MissingTypeArguments,
               "`" + Bare + "` is generic, so `" + Bare +
                   "::default()` needs type arguments, and nothing here says which.",
               {},
@@ -1924,6 +2107,12 @@ void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
 }
 
 void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
+  // LG-4: the type this call's result goes into, read before the arguments
+  // are visited.
+  const TurfTypePtr ExpectedResult =
+      ExpectedCallSite_ == &Node && ExpectedCallType_ && !ExpectedCallType_->isGuess()
+          ? ExpectedCallType_
+          : nullptr;
   // 1. Visit the base expression (e.g. `io` in io.printline(...)).
   if (Node.getBase()) {
     const_cast<ExprAST *>(Node.getBase())->accept(*this);
@@ -1946,7 +2135,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
   std::string ModuleName;
   if (const auto *BaseVar =
           dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-    ModuleName = BaseVar->ResolvedModuleName;
+    ModuleName = sem::resolvedModuleName(*BaseVar);
   }
 
   if (!ModuleName.empty()) {
@@ -1979,9 +2168,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       std::vector<RelatedLocation> Related;
       for (const auto *Cand : Candidates) {
         if (!Overloads.empty()) Overloads += ", ";
-        Overloads += ModuleName + "." + Cand->signature();
+        Overloads += ModuleName + "::" + Cand->signature();
         Related.push_back({candidateLocation(*Cand),
-                           "overload: " + ModuleName + "." + Cand->signature()});
+                           "overload: " + ModuleName + "::" + Cand->signature(), false});
       }
       std::vector<std::vector<std::string>> Params;
       for (const auto *Cand : Candidates)
@@ -2028,7 +2217,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       }
       for (const auto *Cand : ArityMatches)
         Related.push_back({candidateLocation(*Cand),
-                           "candidate: " + ModuleName + "." + Cand->signature()});
+                           "candidate: " + ModuleName + "::" + Cand->signature(), false});
       reportError(Node.getLoc(), ErrCode::ModuleArityOrType,
                   "No overload of `" + ModuleName + "::" + MethodName +
                       "` takes the argument types (" + ArgTypeStr + ").",
@@ -2058,11 +2247,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     // without any overload resolution.  We use a shared_ptr with a no-op
     // deleter because the symbol is owned by the ResolverSymbolTable; we
     // just need an owning handle that Codegen can call ->mangledName() on.
-    Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
+    sem::setResolvedCallTarget(Node, std::make_shared<ResolverFunctionSymbol>(*Best));
     // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
     checkCallArgsRepresentable(Node.getArgs(), Best->Params, Node.getLoc());
     noteConstructedArgs(Node.getArgs(), Best->Params, 0);
-    noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget, 0,
+    noteSliceArguments(Node.getArgs(), nullptr, sem::resolvedCallTarget(Node), 0,
                        Node.getLoc()); // E141
     setType(&Node, Best->ReturnType);
     return;
@@ -2076,7 +2265,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     TurfTypePtr BaseTy = getType(Node.getBase());
     bool IsStaticMethod = false;
     if (auto *Var = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-      if (Var->IsStructName && Symbols()) {
+      if (sem::isStructName(*Var) && Symbols()) {
         IsStaticMethod = true;
         BaseTy = Symbols()->LookupType(Var->getName());
       }
@@ -2163,7 +2352,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     // resolution just above. Without this, calling a method on a generic
     // struct instance (`b.get()` where `b: Box<int>`) fell all the way
     // through to "Non-module, non-struct method call — be permissive" at
-    // the bottom of this function, leaving Node.ResolvedCallTarget null.
+    // the bottom of this function, leaving Node.resolvedCallTarget() null.
     // Codegen's MethodCallExprAST::codegen() then silently returned nullptr
     // with NO diagnostic (MangledName stays empty, CalleeF stays null, and
     // the struct-method-call branch just `return nullptr;`), which meant
@@ -2238,12 +2427,13 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // A transition changes the receiver, like an assignment.
           if (const auto *BaseVar =
                   dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-            if (BaseVar->ResolvedSymbol && BaseVar->ResolvedSymbol->IsImmutable) {
-              ImmutableAssignmentError(Node.getLoc(), BaseVar->getName())
-                  .withRelated(toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc),
+            rejectCaptureWrite(BaseVar, &Node, Node.getLoc());
+            if (sem::resolvedSymbol(*BaseVar) && sem::resolvedSymbol(*BaseVar)->IsImmutable) {
+              ImmutableAssignmentError(SpanLabels::spanOf(BaseVar, Node.getLoc()), BaseVar->getName())
+                  .withRelated(toSourceLocation(sem::resolvedSymbol(*BaseVar)->DeclLoc),
                                "declared immutable here")
                   .withMutableDeclarationFix(
-                      toSourceLocation(BaseVar->ResolvedSymbol->DeclLoc))
+                      toSourceLocation(sem::resolvedSymbol(*BaseVar)->DeclLoc))
                   .raise();
               setType(&Node, TurfVoid());
               return;
@@ -2273,13 +2463,13 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             } else {
               const std::string TargetState = TargetAccess->getVariant();
               if (!MT->hasEdge(Frame->StateName, TargetState)) {
-                InvalidTransitionError(Node.getLoc(), MT->getName(),
+                InvalidTransitionError(SpanLabels::spanOf(TargetAccess, Node.getLoc()), MT->getName(),
                                        Frame->StateName, TargetState)
                     .raise();
                 setType(&Node, TurfVoid());
                 return;
               }
-              Node.TransitionCompileTimeProven = true;
+              sem::setTransitionCompileTimeProven(Node, true);
               if (ControlDepth_ == Frame->Depth)
                 Frame->StateName = TargetState;
               else
@@ -2287,7 +2477,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             }
           }
 
-          Node.IsMachineTransition = true;
+          sem::setMachineTransition(Node, true);
           setType(&Node, TurfVoid());
           return;
         }
@@ -2309,7 +2499,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         // anything else. Without this, EVERY method call on an instance of a
         // struct declared in an imported module (not just generic ones --
         // this is unrelated to the GenericType fix above) silently failed to
-        // resolve: Node.ResolvedCallTarget stayed null, and Codegen's
+        // resolve: Node.resolvedCallTarget() stayed null, and Codegen's
         // MethodCallExprAST::codegen() then silently returned nullptr with
         // no diagnostic. Confirmed via `--emit-llvm`: a whole sequence of
         // `l.push(...)`/`l.pop()`/assert() calls on a `List<int>` imported
@@ -2405,7 +2595,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           }
           for (const auto *Cand : ArityMatches)
             Related.push_back({candidateLocation(*Cand),
-                               "candidate: " + Cand->signature()});
+                               "candidate: " + Cand->signature(), false});
           reportError(Node.getLoc(), ErrCode::ArgumentType,
                       "No overload of `" + StructName + "." + MethodName +
                           "` takes the argument types (" + ArgTypeStr + ").",
@@ -2416,7 +2606,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
 
         if (!TypeMatches.empty()) {
           const ResolverFunctionSymbol *Best = TypeMatches[0];
-          Node.ResolvedCallTarget = std::make_shared<ResolverFunctionSymbol>(*Best);
+          sem::setResolvedCallTarget(Node, std::make_shared<ResolverFunctionSymbol>(*Best));
           // SEM-002 -- see visitVarDecl()'s identical comment
           // (TypeCheckerDecl.cpp). Same ParamOffset (skip 'self' for an
           // instance method) as the type-compatibility filter just above.
@@ -2424,7 +2614,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                                      IsStaticMethod ? 0 : 1);
           noteConstructedArgs(Node.getArgs(), Best->Params, IsStaticMethod ? 0 : 1,
                               &Subst);
-          noteSliceArguments(Node.getArgs(), nullptr, Node.ResolvedCallTarget,
+          noteSliceArguments(Node.getArgs(), nullptr, sem::resolvedCallTarget(Node),
                              IsStaticMethod ? 0 : 1, Node.getLoc()); // E141
 
           // Calling a method that mutates self through an immutable
@@ -2459,15 +2649,16 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                 /*PlaceIsStoreTarget=*/false);
             if (auto *BaseVarForImmut =
                     dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-              if (BaseVarForImmut->ResolvedSymbol &&
-                  BaseVarForImmut->ResolvedSymbol->IsImmutable) {
+              rejectCaptureWrite(BaseVarForImmut, &Node, Node.getLoc());
+              if (sem::resolvedSymbol(*BaseVarForImmut) &&
+                  sem::resolvedSymbol(*BaseVarForImmut)->IsImmutable) {
 #ifndef TYPECHECKER_NO_ERRORS
-                ImmutableAssignmentError(Node.getLoc(), BaseVarForImmut->getName())
+                ImmutableAssignmentError(SpanLabels::spanOf(BaseVarForImmut, Node.getLoc()), BaseVarForImmut->getName())
                     .withRelated(
-                        toSourceLocation(BaseVarForImmut->ResolvedSymbol->DeclLoc),
+                        toSourceLocation(sem::resolvedSymbol(*BaseVarForImmut)->DeclLoc),
                         "declared immutable here")
                     .withMutableDeclarationFix(toSourceLocation(
-                        BaseVarForImmut->ResolvedSymbol->DeclLoc))
+                        sem::resolvedSymbol(*BaseVarForImmut)->DeclLoc))
                     .raise();
 #else
                 throw std::runtime_error("ImmutableAssignmentError: " +
@@ -2483,11 +2674,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             // checkSliceWrites() with the E141 checks.
             if (auto *BaseVarForImmut =
                     dynamic_cast<const VariableExprAST *>(Node.getBase()))
-              if (BaseVarForImmut->ResolvedSymbol &&
-                  BaseVarForImmut->ResolvedSymbol->IsImmutable)
+              if (sem::resolvedSymbol(*BaseVarForImmut) &&
+                  sem::resolvedSymbol(*BaseVarForImmut)->IsImmutable)
                 PendingSelfSliceWrites_.push_back(
-                    {Node.getLoc(), BaseVarForImmut->ResolvedSymbol.get(),
-                     BaseVarForImmut->getName(), Node.ResolvedCallTarget, 0});
+                    {Node.getLoc(), sem::resolvedSymbol(*BaseVarForImmut).get(),
+                     BaseVarForImmut->getName(), sem::resolvedCallTarget(Node), 0});
           }
 
           // If the ORIGINAL (pre-struct-resolution) base type was a
@@ -2557,6 +2748,25 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
               setType(&Node, nullptr);
               return;
             }
+            // LG-4: a type parameter of the method's own that only its
+            // return type mentions (`fn<U> Plain.make(): U`) comes from the
+            // type the result goes into. The struct's come from the receiver.
+            TypeWalk::SubstMap Known = Subst;
+            Known.insert(MethodOwnSubst.begin(), MethodOwnSubst.end());
+            // A method takes no written type arguments (E148), so the
+            // hint shows only the annotated declaration.
+            const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
+            if (!bindFromExpectedResult(*Best, STy->getTypeParams(), ExpectedResult,
+                                        MethodName, Node.getLoc(), Known,
+                                        (BaseVar ? BaseVar->getName() : std::string("x")) +
+                                            "." + MethodName,
+                                        /*CanWrite=*/false)) {
+              setType(&Node, nullptr);
+              return;
+            }
+            for (auto &KV : Known)
+              if (!Subst.count(KV.first))
+                MethodOwnSubst.insert(KV);
           }
           checkSliceTypeArguments(MethodOwnSubst, MethodName, Node.getLoc()); // E140
 
@@ -2568,7 +2778,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
             // TYPE-002 (S11b): persist onto the node -- see
             // MethodCallExprAST::GenericSubstitution's doc comment
             // (ASTAccess.h).
-            Node.GenericSubstitution = CombinedSubst;
+            sem::setGenericSubstitution(Node, CombinedSubst);
             // Report-only: feed the (opt-in) collector, a no-op when null.
             if (MonoCollector_) {
               // UnwrappedGenericBaseTy, not a fresh getType(Node.getBase())
@@ -2720,8 +2930,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // methods a struct has are written outside it, but its fields are
           // what a method body may use, and the model cannot see them if the
           // struct is declared outside its code window.
-          StructMethodNotFoundError(Node.getNameLoc(), StructName, MethodName,
-                                    Suggestions)
+          StructMethodNotFoundError(
+              Node.getNameLoc(), StructName, MethodName, Suggestions,
+              RST_.isTypeVisibleUnqualified(CurrentModule_, StructName))
               .withReceiverDecl(describeStruct(BaseTy.get()))
               .raise();
         } else if (!IsStaticMethod && [&] {
@@ -2774,12 +2985,12 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           for (const auto *Cand : Candidates) {
             KnownSigs.push_back(Cand->signature());
             Related.push_back({candidateLocation(*Cand),
-                               "candidate: " + Cand->signature()});
+                               "candidate: " + Cand->signature(), false});
           }
           auto Err = WrongArityError(Node.getLoc(), StructName + "." + MethodName,
                                      ArgCount, KnownSigs);
           for (const auto &R : Related)
-            Err.withRelated(R.Loc, R.Description);
+            Err.withRelated(R);
           std::vector<std::vector<std::string>> Params;
           for (const auto *Cand : Candidates)
             addOverloadParams(*Cand, Params);
@@ -2833,9 +3044,15 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                               std::to_string(ArgCount) + "."
                         : "An array has no method `" + MethodName + "`.",
                     {},
-                    "Use one of the 2 methods of `" + BaseTy->getName() +
-                        "`, `length()` and `copy()`, and slice first for some "
-                        "of its elements: `arr[1..3].copy()`.",
+                    IsBuiltinName
+                        ? "Call `" + MethodName + "()` with no arguments" +
+                              (MethodName == "copy"
+                                   ? std::string(". To copy some of the elements, slice "
+                                                 "first: `arr[1..3].copy()`.")
+                                   : std::string("."))
+                        : "Use one of the 2 methods of `" + BaseTy->getName() +
+                              "`, `length()` and `copy()`, and slice first for some "
+                              "of its elements: `arr[1..3].copy()`.",
                     "");
       } else if (NamedCandidates.empty()) {
         reportError(Node.getLoc(), ErrCode::MethodOnNonStruct,
@@ -2856,7 +3073,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         std::vector<RelatedLocation> Related;
         for (const auto *Cand : NamedCandidates)
           Related.push_back({candidateLocation(*Cand),
-                             "candidate: " + Cand->signature()});
+                             "candidate: " + Cand->signature(), false});
         reportError(Node.getLoc(), ErrCode::ArgumentType,
                     "No visible `" + MethodName + "` takes " +
                         SpanLabels::aType(ReceiverTy) + " as its receiver: a call "
@@ -3196,7 +3413,7 @@ static bool AllPathsDiverge(const ExprAST *E) {
   // matches IOError::NotFound(path): ... return 1; done otherwise: return 2; }
   // }`), and without this every such block needed a dead `return` after it.
   if (auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
-    if (!Cmp->getOtherBody() && !Cmp->Exhaustive)
+    if (!Cmp->getOtherBody() && !sem::fact(*Cmp, SemanticModel::Fact::Exhaustive))
       return false; // no arm need run -- falls through
     for (const auto &Arm : Cmp->getArms())
       if (!AllPathsDiverge(Arm.Body.get()))
@@ -3213,7 +3430,7 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
   TurfTypePtr WrappedTy = getType(Node.getWrapped());
 
   if (!WrappedTy || !WrappedTy->isErrorUnion()) {
-    reportError(Node.getLoc(), ErrCode::InvalidRecover,
+    reportError(SpanLabels::spanOf(Node.getWrapped(), Node.getLoc()), ErrCode::InvalidRecover,
                "`recover` follows a call that can fail, one that returns `!T`, "
                "and this expression cannot fail.",
                {},
@@ -3226,8 +3443,8 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
   TurfTypePtr SuccessTy = EU->getSuccessTypePtr();
   // Codegen can't derive T from the runtime FallibleValue (every `!T` lowers
   // to the same struct regardless of T) -- stash it directly on the node,
-  // same cross-pass pattern as ResolvedKind/ResolvedCandidates elsewhere.
-  Node.ResolvedSuccessType = SuccessTy;
+  // same cross-pass pattern as ResolvedKind/callCandidates() elsewhere.
+  sem::setTypeFor(Node, SemanticModel::TypeRole::Success, SuccessTy);
 
   if (Node.getKind() == RecoverKind::Produce) {
     if (Node.getProduceExpr())
@@ -3268,11 +3485,13 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
     // no value needed in that case, so simply running the block and falling
     // through is fine; only a non-void success type actually needs a value
     // to come from somewhere.
+    const size_t AbandonedBefore = AbandonedStatements_;
     if (Node.getBlock()) {
       ControlScope Scope(*this, /*Loop=*/false);
       const_cast<ExprAST *>(Node.getBlock())->accept(*this);
     }
-    if (!(SuccessTy && SuccessTy->isVoid()) && !AllPathsDiverge(Node.getBlock())) {
+    if (!(SuccessTy && SuccessTy->isVoid()) && AbandonedStatements_ == AbandonedBefore &&
+        !AllPathsDiverge(Node.getBlock())) {
       reportError(Node.getLoc(), ErrCode::InvalidRecover,
                   "A path through `recover " +
                       std::string(Node.getKind() == RecoverKind::AsRun
@@ -3351,7 +3570,7 @@ void TypeChecker::visitTry(TryExprAST &Node) {
   TurfTypePtr SuccessTy =
       static_cast<const TurfErrorUnionType *>(OperandTy.get())->getSuccessTypePtr();
   // Codegen unboxes the success value with it; see TryExprAST::ResolvedSuccessType.
-  Node.ResolvedSuccessType = SuccessTy;
+  sem::setTypeFor(Node, SemanticModel::TypeRole::Success, SuccessTy);
   setType(&Node, SuccessTy);
 }
 
@@ -3361,24 +3580,24 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   // `io::printline(x)`) reaches here too -- visitFuncCall() visits every
   // callee expression to give it SOME type annotation, but a module-
   // function reference has no meaningful standalone type of its own; the
-  // CALL's type comes from ResolvedCandidates/ResolvedCallTarget instead
+  // CALL's type comes from callCandidates()/ResolvedCallTarget instead
   // (computed by visitFuncCall itself, independent of the callee node).
-  // Only the enum-variant meaning (Node.ResolvedKind set by the Resolver)
+  // Only the enum-variant meaning (Node.resolvedKind() set by the Resolver)
   // has a real type to assign here.
-  if (Node.ResolvedKind == ScopeAccessKind::ModuleConstantRef) {
-    if (Node.ResolvedConstant)
-      setType(&Node, Node.ResolvedConstant->Type);
+  if (sem::resolvedKind(Node) == ScopeAccessKind::ModuleConstantRef) {
+    if (sem::resolvedConstant(Node))
+      setType(&Node, sem::resolvedConstant(Node)->Type);
     return;
   }
 
   // `ErrorType::Variant` (docs/architecture/errors_and_recover.md) -- covers
   // both the bare, payload-less reference (this node visited directly as an
   // expression) and this node as the callee of a FuncCallExprAST construction
-  // (the CALL's own type comes from ResolvedCandidates/ResolvedCallTarget
+  // (the CALL's own type comes from callCandidates()/ResolvedCallTarget
   // instead, same as any other call -- this just gives the callee itself
   // SOME type too, harmlessly, exactly like the comment above already
   // describes for ModuleFunctionRef/StaticMethodRef).
-  if (Node.ResolvedKind == ScopeAccessKind::ErrorVariantRef) {
+  if (sem::resolvedKind(Node) == ScopeAccessKind::ErrorVariantRef) {
     if (Symbols()) {
       if (auto ET = Symbols()->LookupType(Node.getLeftName()))
         setType(&Node, ET);
@@ -3386,7 +3605,7 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
     return;
   }
 
-  if (Node.ResolvedKind != ScopeAccessKind::EnumVariant)
+  if (sem::resolvedKind(Node) != ScopeAccessKind::EnumVariant)
     return;
 
   auto ET = Symbols() ? Symbols()->LookupType(Node.getLeftName()) : nullptr;
@@ -3438,23 +3657,23 @@ void TypeChecker::visitArrayAccess(ArrayAccessExprAST &Node) {
   // ALSO be a real array/pointer/string, so there is no ambiguity to
   // resolve between the two paths -- exactly one of them can ever apply to
   // a given BaseTy. Exact-type-match only (F-OP-1).
-  if (!Node.ResolvedIndexGetCandidates.empty() && BaseTy && IndexTy) {
+  if (!sem::indexGetCandidates(Node).empty() && BaseTy && IndexTy) {
     TurfTypePtr ElemResultTy;
-    for (const auto &C : Node.ResolvedIndexGetCandidates) {
+    for (const auto &C : sem::indexGetCandidates(Node)) {
       TurfTypePtr R;
       if (matchOperatorOverload(C, {BaseTy, IndexTy}, /*RelaxSelf=*/true, &Node,
                                 Node.getLoc(), R)) {
-        if (Node.ResolvedIndexGetTarget) {
+        if (sem::indexGetTarget(Node)) {
           reportError(Node.getLoc(), ErrCode::AmbiguousCall,
                       "More than one visible `operator[](" + BaseTy->getName() + ", " +
                           IndexTy->getName() + ")` matches here, so I cannot choose one.");
           break;
         }
-        Node.ResolvedIndexGetTarget = C;
+        sem::setIndexGetTarget(Node, C);
         ElemResultTy = R;
       }
     }
-    if (Node.ResolvedIndexGetTarget) {
+    if (sem::indexGetTarget(Node)) {
       setType(&Node, ElemResultTy);
       return;
     }
@@ -3523,11 +3742,7 @@ void TypeChecker::visitArrayAccess(ArrayAccessExprAST &Node) {
       // Confirmed live: `printline(someList.data[0].value)` (value: string)
       // printed the raw pointer bit pattern as a number -- the `int`
       // print() overload got picked because `.value`'s type came back
-      // null here, not because anything about the VALUE itself was wrong
-      // (Codegen's independent getExprType() already resolved it
-      // correctly; this is a completely separate type-inference pass that
-      // never consults Codegen's results, same relationship as every
-      // other getExprType()/TypeChecker parity gap this session found).
+      // null here, not because anything about the VALUE itself was wrong.
       TurfTypePtr ElemTy = PtrTy->getPointee();
       // Only a raw `T*` is pointer arithmetic. A safe reference is indexed
       // like the array it refers to: a `&T[N]` by its N elements, and any
@@ -3597,7 +3812,7 @@ void TypeChecker::visitArrayAccess(ArrayAccessExprAST &Node) {
                              BaseTy->isVoid();
       const bool IsRead = &Node != IndexWriteTarget_;
       if (IsRead && !BaseTy->isGenericParam()) {
-        if (Primitive || !DeclaredFor(Node.ResolvedIndexGetCandidates)) {
+        if (Primitive || !DeclaredFor(sem::indexGetCandidates(Node))) {
           reportError(Node.getLoc(), ErrCode::UnsupportedOperation,
                       "I cannot index " + SpanLabels::aType(BaseTy) + ".",
                       {}, "Index an array, a `string` or a pointer, or declare an "

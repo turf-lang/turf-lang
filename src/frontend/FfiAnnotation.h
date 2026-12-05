@@ -58,6 +58,7 @@ inline std::string validate(const Annotation &Ann,
            "e.g. `@ffi(macos: malloc_size)`.";
   const std::vector<std::string> Platforms = {"linux", "macos", "windows"};
   for (const AnnotationArg &Arg : Ann.Args) {
+    annotationProblemAt() = Arg.Loc;
     if (Arg.Key.empty())
       return "`@ffi` arguments are written `platform: symbol`, e.g. "
              "`@ffi(macos: malloc_size)`.";
@@ -87,6 +88,7 @@ inline std::string validate(const Annotation &Ann,
       return "`@ffi` names the platform `" + Arg.Key + "` twice; give each "
              "platform one symbol.";
   }
+  annotationProblemAt() = {};
   return "";
 }
 

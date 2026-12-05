@@ -23,6 +23,7 @@
 #define AST_PRINTER_H
 
 #include "frontend/AST.h"
+#include "sema/Decisions.h"
 #include "frontend/ASTVisitor.h"
 #include "sema/TypeChecker.h"
 
@@ -110,10 +111,10 @@ public:
   void visitVariable(VariableExprAST &N) override {
     printIndent(Depth_);
     std::cout << "VariableExpr(" << N.getName() << ")";
-    if (!N.ResolvedModuleName.empty())
-      printModuleBadge(N.ResolvedModuleName);
+    if (!sem::resolvedModuleName(N).empty())
+      printModuleBadge(sem::resolvedModuleName(N));
     else
-      printResolvedBadge(N.ResolvedSymbol.get());
+      printResolvedBadge(sem::resolvedSymbol(N).get());
     printTypeBadge(&N);
     std::cout << "\n";
   }
@@ -121,8 +122,8 @@ public:
   void visitVarDecl(VarDeclExprAST &N) override {
     printIndent(Depth_);
     std::cout << "VarDecl(" << N.getName() << " : "
-              << (N.getType() ? N.getType()->getName() : "?") << ")";
-    printResolvedBadge(N.ResolvedSymbol.get());
+              << (sem::declaredType(N) ? sem::declaredType(N)->getName() : "?") << ")";
+    printResolvedBadge(sem::resolvedSymbol(N).get());
     printTypeBadge(&N);
     std::cout << "\n";
     if (N.getInitializer()) {
@@ -246,7 +247,7 @@ public:
   void visitFor(ForExprAST &N) override {
     printIndent(Depth_);
     std::cout << "ForExpr(var=" << N.getVarName() << ")";
-    printResolvedBadge(N.ResolvedLoopVar.get());
+    printResolvedBadge(sem::resolvedLoopVar(N).get());
     std::cout << "\n";
     descend();
     print(const_cast<ExprAST *>(N.getStart()), Depth_);
@@ -263,7 +264,7 @@ public:
     if (N.hasIndexVar())
       std::cout << ", index=" << N.getIndexVarName();
     std::cout << ")";
-    printResolvedBadge(N.ResolvedValueVar.get());
+    printResolvedBadge(sem::resolvedValueVar(N).get());
     std::cout << "\n";
     descend();
     print(const_cast<ExprAST *>(N.getIterable()), Depth_);
@@ -389,13 +390,13 @@ public:
   void visitFuncDef(FuncDefExprAST &N) override {
     printIndent(Depth_);
     std::cout << "FuncDef(" << N.getName() << " -> "
-              << (N.getReturnType() ? N.getReturnType()->getName() : "?")
-              << ", params=" << N.getParams().size()
+              << (sem::returnType(N) ? sem::returnType(N)->getName() : "?")
+              << ", params=" << sem::params(N).size()
               << (N.isPublic() ? ", pub" : "") << ")";
-    printFuncDefBadge(N.ResolvedDef.get());
+    printFuncDefBadge(sem::resolvedDef(N).get());
     std::cout << "\n";
     descend();
-    for (const auto &P : N.getParams()) {
+    for (const auto &P : sem::params(N)) {
       printIndent(Depth_);
       std::cout << "Param(" << P.Name << " : "
                 << (P.Type ? P.Type->getName() : "?") << ")\n";
@@ -407,8 +408,8 @@ public:
   void visitFuncCall(FuncCallExprAST &N) override {
     printIndent(Depth_);
     std::cout << "FuncCall(args=" << N.getArgs().size() << ")";
-    printFuncCandidatesBadge(N.ResolvedCandidates);
-    printCallTargetBadge(N.ResolvedCallTarget.get());
+    printFuncCandidatesBadge(sem::callCandidates(N));
+    printCallTargetBadge(sem::resolvedCallTarget(N).get());
     printTypeBadge(&N);
     std::cout << "\n";
     descend();
@@ -422,7 +423,7 @@ public:
     printIndent(Depth_);
     std::cout << "MethodCall(." << N.getMethod()
               << ", args=" << N.getArgs().size() << ")";
-    printCallTargetBadge(N.ResolvedCallTarget.get());
+    printCallTargetBadge(sem::resolvedCallTarget(N).get());
     printTypeBadge(&N);
     std::cout << "\n";
     descend();
@@ -462,7 +463,7 @@ public:
     std::cout << "ArrayDecl(" << N.getName() << "["
               << (N.getElementType() ? N.getElementType()->getName() : "?")
               << "], size=" << N.getSize() << ")";
-    printResolvedBadge(N.ResolvedSymbol.get());
+    printResolvedBadge(sem::resolvedSymbol(N).get());
     std::cout << "\n";
     if (!N.getInitList().empty()) {
       descend();

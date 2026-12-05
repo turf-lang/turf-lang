@@ -13,6 +13,7 @@
  */
 
 #include "turf/Analysis.h"
+#include "sema/Decisions.h"
 #include "turf/FrontEndIsolation.h"
 
 #include "frontend/AST.h"
@@ -23,6 +24,7 @@
 #include "analysis/Lint.h"
 #include "analysis/UnusedDecls.h"
 #include "analysis/AnalysisFacts.h"
+#include "sema/SemanticModel.h"
 #include "tooling/PackageGraph.h"
 #include "frontend/Parser.h"
 #include "resolve/Resolver.h"
@@ -154,12 +156,17 @@ public:
   // touched. takeSymbols() hands it to the result, whose inferred types may
   // point into what it registered.
   std::unique_ptr<SymbolTable> takeSymbols() { return std::move(Symbols_); }
+  // The analysis's SemanticModel (F-S3), handed to the result the same way:
+  // typeOf() reads the types the TypeChecker recorded there.
+  std::unique_ptr<SemanticModel> takeModel() { return std::move(Model_); }
 
 private:
   std::unique_ptr<SymbolTable> Symbols_ = std::make_unique<SymbolTable>();
   SymbolTableScope SymbolsScope_{Symbols_.get()};
   AnalysisFacts Facts_;
   AnalysisFactsScope FactsScope_{&Facts_};
+  std::unique_ptr<SemanticModel> Model_ = std::make_unique<SemanticModel>();
+  SemanticModelScope ModelScope_{Model_.get()};
 };
 
 // One analysis at a time per process: everything GlobalStateScope saves is
@@ -368,8 +375,16 @@ std::vector<std::unique_ptr<ExprAST>> parseEntryFile(std::size_t &PreludeCount,
   if (ClaimEntryFileImportSlot(SourceFilename))
     return Program;
 
+  // DX-8: a statement that fails to parse is skipped and its block goes on,
+  // so the rest of the body is analysed (and queryable) too.
+  struct StatementRecovery {
+    StatementRecovery() { Parser().RecoverStatements = true; }
+    ~StatementRecovery() { Parser().RecoverStatements = false; }
+  } Recovery;
+
   while (Parser().CurTok != TOK_EOF) {
     const int StartTok = Parser().CurTok;
+    const bool StartsForeignFunction = AtForeignFunctionKeyword();
     g_recoverActive = true;
     try {
       // Stepping over a `;` lexes the next token, so it is guarded too: `;`
@@ -382,7 +397,7 @@ std::vector<std::unique_ptr<ExprAST>> parseEntryFile(std::size_t &PreludeCount,
       auto AST = ParseExpression();
       if (!AST) {
         SkipToNextTopLevelBoundary();
-      } else if (isDeclarationStart(StartTok)) {
+      } else if (isDeclarationStart(StartTok) || StartsForeignFunction) {
         if (Parser().CurTok == ';')
           LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken, "I did not expect a `;` here.",
                      SLM::ErrorCategory::SYNTAX_ERROR);
@@ -431,6 +446,15 @@ struct AnalysisResult::Impl {
   // analyze() returns, but types the TypeChecker inferred may point into
   // what it registered, so it lives as long as they do.
   std::unique_ptr<SymbolTable> Types;
+  // The analysis's SemanticModel (F-S3): what resolution and type checking
+  // decided. Every query reads it here, never through Model(): the analysis
+  // that recorded it is over, and another may be running on another thread.
+  std::unique_ptr<SemanticModel> Model;
+
+  const SemanticModel &model() const {
+    static const SemanticModel Empty; // a cancelled result decided nothing
+    return Model ? *Model : Empty;
+  }
   std::vector<Diagnostic> Diagnostics;
   // Module name -> the file an import of it loaded, resolved while the
   // analysis's install root was in force (see definitionOf()).
@@ -510,10 +534,43 @@ const std::vector<std::string> &AnalysisResult::importableModules() const {
   return I_->ImportableModules;
 }
 
-const TurfType *AnalysisResult::typeOf(const ExprAST *Node) const {
-  if (!I_->TC || !Node)
+const VariableSymbol *AnalysisResult::symbolOf(const ExprAST *Node) const {
+  if (!Node)
     return nullptr;
-  return I_->TC->getType(Node).get();
+  if (dynamic_cast<const VariableExprAST *>(Node) || dynamic_cast<const VarDeclExprAST *>(Node) ||
+      dynamic_cast<const ArrayDeclExprAST *>(Node) || dynamic_cast<const ForExprAST *>(Node) ||
+      dynamic_cast<const ForEachExprAST *>(Node) ||
+      dynamic_cast<const BindingPatternExprAST *>(Node))
+    return I_->model().symbol(Node->getNodeID(), SymbolSlot::Name).get();
+  return nullptr;
+}
+
+const VariableSymbol *AnalysisResult::indexSymbolOf(const ExprAST *Node) const {
+  if (!dynamic_cast<const ForEachExprAST *>(Node))
+    return nullptr;
+  return I_->model().symbol(Node->getNodeID(), SymbolSlot::Index).get();
+}
+
+const ResolverFunctionSymbol *AnalysisResult::functionOf(const ExprAST *Node) const {
+  if (!Node)
+    return nullptr;
+  if (dynamic_cast<const FuncCallExprAST *>(Node) || dynamic_cast<const MethodCallExprAST *>(Node))
+    return I_->model().target(Node->getNodeID(), OverloadSite::Call).get();
+  if (dynamic_cast<const FuncDefExprAST *>(Node) || dynamic_cast<const VariableExprAST *>(Node))
+    return I_->model().function(Node->getNodeID()).get();
+  return nullptr;
+}
+
+ScopeAccessKind AnalysisResult::scopeKindOf(const ExprAST *Node) const {
+  if (!dynamic_cast<const ScopeAccessExprAST *>(Node))
+    return ScopeAccessKind::Unresolved;
+  return I_->model().scopeKind(Node->getNodeID());
+}
+
+const TurfType *AnalysisResult::typeOf(const ExprAST *Node) const {
+  if (!Node)
+    return nullptr;
+  return I_->model().typeOf(Node->getNodeID()).get();
 }
 
 const TurfType *AnalysisResult::typeAt(const std::string &Path, unsigned Line,
@@ -523,14 +580,15 @@ const TurfType *AnalysisResult::typeAt(const std::string &Path, unsigned Line,
     return nullptr;
   // A declaration's own node is typed `void` (it is a statement); the
   // declared variable's type is what a tool means by "the type here".
-  if (auto *Decl = dynamic_cast<const VarDeclExprAST *>(N->Node))
-    return Decl->getResolvedSymbol() ? Decl->getResolvedSymbol()->Type.get()
-                                     : nullptr;
+  if (dynamic_cast<const VarDeclExprAST *>(N->Node)) {
+    const VariableSymbol *Sym = symbolOf(N->Node);
+    return Sym ? Sym->Type.get() : nullptr;
+  }
   if (const TurfType *T = typeOf(N->Node))
     return T;
-  if (auto *Var = dynamic_cast<const VariableExprAST *>(N->Node))
-    if (Var->getResolvedSymbol())
-      return Var->getResolvedSymbol()->Type.get();
+  if (dynamic_cast<const VariableExprAST *>(N->Node))
+    if (const VariableSymbol *Sym = symbolOf(N->Node))
+      return Sym->Type.get();
   // The name of a function being called: the call's result.
   if (auto It = I_->CalleeOwner.find(N->Node); It != I_->CalleeOwner.end())
     return typeOf(It->second);
@@ -552,16 +610,16 @@ std::optional<Location> AnalysisResult::definitionOf(const std::string &Path,
       dynamic_cast<const StructDeclExprAST *>(Node))
     return Location{N->Path, N->Line, N->Col};
 
-  if (auto *Var = dynamic_cast<const VariableExprAST *>(Node)) {
+  if (dynamic_cast<const VariableExprAST *>(Node)) {
     // A local or parameter is always declared in the file that uses it.
-    if (const VariableSymbol *Sym = Var->getResolvedSymbol())
+    if (const VariableSymbol *Sym = symbolOf(Node))
       return Location{N->Path, static_cast<unsigned>(Sym->DeclLoc.Line),
                       static_cast<unsigned>(Sym->DeclLoc.Col)};
   }
   if (auto It = I_->CalleeOwner.find(Node); It != I_->CalleeOwner.end())
-    return I_->functionDecl(It->second->getResolvedCallTarget(), N->Path);
-  if (auto *Call = dynamic_cast<const MethodCallExprAST *>(Node))
-    return I_->functionDecl(Call->getResolvedCallTarget(), N->Path);
+    return I_->functionDecl(functionOf(It->second), N->Path);
+  if (dynamic_cast<const MethodCallExprAST *>(Node))
+    return I_->functionDecl(functionOf(Node), N->Path);
   return std::nullopt;
 }
 
@@ -654,6 +712,12 @@ const std::vector<Keyword> &keywords() {
     return Out; // std::map iteration is already sorted by name
   }();
   return All;
+}
+
+std::string typeSpelling(const TurfType *T) {
+  if (!T || T->isUndecided())
+    return "unknown";
+  return T->getName();
 }
 
 const std::vector<std::string> &preludeBareModules() {
@@ -887,7 +951,7 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       auto *F = dynamic_cast<FuncDefExprAST *>(I->Program[K].get());
       // A compile_error test whose expected error was taken has that error
       // in no list here (TestRegistry.h); it is skipped like one that has.
-      if (!F || !F->getBody() || !F->getTypeParams().empty() || F->TestBodyFailed)
+      if (!F || !F->getBody() || !F->getTypeParams().empty() || sem::fact(*F, SemanticModel::Fact::TestBodyFailed))
         continue;
       const int First = F->getLoc().Line;
       int End = std::numeric_limits<int>::max();
@@ -908,14 +972,14 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       std::string Mangled = F->getName();
       if (Mangled != "main") {
         Mangled = "turf_" + sanitizeSymbolName(F->getName());
-        for (const auto &P : F->getParams())
+        for (const auto &P : sem::params(*F))
           if (P.Type)
             Mangled += "_" + P.Type->getMangledName();
       }
 
       g_recoverActive = true;
       try {
-        auto Cfg = CFGBuilder().buildCFG(F->getName(), F->getReturnTypePtr(),
+        auto Cfg = CFGBuilder().buildCFG(F->getName(), sem::returnTypePtr(*F),
                                          F->getBodyMut(), F->getLoc(), Mangled);
         runFunctionFlowPasses(*Cfg, F->getName(), F->getLoc(), {});
       } catch (const RecoverUnwind &) {
@@ -943,6 +1007,7 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
   }
 
   I->Types = Scope.takeSymbols();
+  I->Model = Scope.takeModel();
   return AnalysisResult(std::move(I));
 }
 

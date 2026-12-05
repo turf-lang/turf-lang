@@ -1,0 +1,27 @@
+TURF E204 -- TYPE WRITTEN BEFORE THE NAME:
+
+CAUSE:
+  A declaration puts the type first, C-style: `int x = 5;`, `mut int x = 5;`,
+  `fn f(int a)`, a struct field `int count;`. Turf writes `name: Type`.
+
+CORRECT:
+    struct Counter {
+        count: int,            // not `int count;`; fields are separated by `,`
+        stride: int
+    }
+
+    fn add(a: int, b: int): int {   // not `fn add(int a, int b)`
+        return a + b;
+    }
+
+    fn main(): int {
+        mut total: int = add(1, 2);   // not `int total = ...` or `mut int total = ...`
+        return total;
+    }
+
+FIX:
+  Move the type after the name with a `:` between. A variable also needs `mut` or
+  `immut` in front: `int x = 5;` -> `mut x: int = 5;` or `immut x: int = 5;`.
+
+RELATED: E201 (no `mut`/`immut`), E202 (another language's declaration word),
+  E108 (a name was expected).

@@ -43,6 +43,8 @@
 #ifndef TURF_ANALYSIS_H
 #define TURF_ANALYSIS_H
 
+#include "turf/ScopeAccessKind.h"
+
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -53,6 +55,8 @@
 class ExprAST;
 class TurfType;
 class ResolverSymbolTable;
+struct VariableSymbol;
+struct ResolverFunctionSymbol;
 
 namespace turf {
 
@@ -146,6 +150,12 @@ const std::vector<Keyword> &keywords();
 // part needs no list, because the analysis already reports those modules as
 // imported by the entry file (`AnalysisResult::symbols().isModuleImportedBy`).
 const std::vector<std::string> &preludeBareModules();
+
+// How a tool writes a type for a reader (hover, signature help): its Turf
+// spelling, or "unknown" for no type and for a type an earlier error left
+// undecided (a variable whose declaration failed). Use it, not
+// TurfType::getName(), wherever a type is shown.
+std::string typeSpelling(const TurfType *T);
 
 // A 1-based position in a named file -- the compiler's own convention
 // everywhere (not the 0-based lines of the Language Server Protocol).
@@ -254,6 +264,21 @@ public:
   // The TypeChecker's inferred type for any node in program(); null when
   // it inferred none.
   const TurfType *typeOf(const ExprAST *Node) const;
+  // What the Resolver decided a node in program() names; null (Unresolved)
+  // when it decided nothing there. The AST holds what the parser built, and
+  // these read what resolution decided about it (F-S3).
+  //  - symbolOf(): the variable a name use (VariableExprAST) refers to, or
+  //    the one a declaration, `for` loop, for-each loop (its value variable)
+  //    or pattern binding declares. indexSymbolOf(): a for-each loop's index
+  //    variable.
+  //  - functionOf(): the function a call or method call calls (after
+  //    overload resolution), a `fn` declaration registers, or a bare name
+  //    used as a function value names.
+  //  - scopeKindOf(): what a `Left::Right` (ScopeAccessExprAST) is.
+  const VariableSymbol *symbolOf(const ExprAST *Node) const;
+  const VariableSymbol *indexSymbolOf(const ExprAST *Node) const;
+  const ResolverFunctionSymbol *functionOf(const ExprAST *Node) const;
+  ScopeAccessKind scopeKindOf(const ExprAST *Node) const;
 
   struct Impl;
 

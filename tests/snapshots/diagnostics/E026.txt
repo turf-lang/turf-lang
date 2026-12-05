@@ -1,13 +1,15 @@
 tests/02_resolver/fail_builtin_typo.tr (1 error)
 
-── error at line 6, col 14 [E026 · module method not found]
+● I cannot find a function named `pritn` in the module `io`.
+  error [E026] module method not found · tests/02_resolver/fail_builtin_typo.tr:7:9
 
-  I cannot find a function named `pritn` in the module `io`.
+  7 │     io::pritn("Testing builtin typo");
+    │         ━━━━━ the module has no function of this name
 
-  Hint: Use a name from this file: `print`, `eprint`, `printf`
+  Hint: Write `print` instead.
+  Fix: replace 'pritn' with 'print'
+  7 │     io::print("Testing builtin typo");
+    │         ━━━━━
 
-  6 │     io::pritn("Testing builtin typo");
-    │              ^ the module has no function of this name
-
-  Run `turf --explain E026` for more details.
+  More: turf explain E026
 

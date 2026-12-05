@@ -1,0 +1,14 @@
+tests/24_first_class_functions/fail_closure_increments_capture.tr (1 error)
+
+● I cannot change `n` in this lambda, because the lambda has its own copy of it, made when the lambda was created.
+  error [E198] assignment to a variable a lambda captured · tests/24_first_class_functions/fail_closure_increments_capture.tr:6:30
+
+  5 │     mut n = 1;
+    │         ─ declared here
+  6 │     immut next = fn(): int { n++; return n; };
+    │                              ━ the lambda has its own copy of this
+
+  Hint: To share a value the lambda changes, put it in a struct on the heap with `heap(...)` and capture the `&` reference, or return the new value from the lambda.
+
+  More: turf explain E198
+

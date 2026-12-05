@@ -9,7 +9,7 @@
 //   E180  a `pub` function in a binary's root file that nothing calls
 //
 // Uses are read from what the Resolver and TypeChecker recorded on each call
-// and name (ResolvedCandidates, ResolvedCallTarget, ResolvedFunctionRef), so a
+// and name (callCandidates(), ResolvedCallTarget, ResolvedFunctionRef), so a
 // call through UFCS, a generic instantiation, a function value or a `@test`
 // counts. Matching is by declaration and by name: an overload or a same-named
 // method elsewhere being used keeps a declaration quiet, which can only miss a

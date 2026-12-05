@@ -1,0 +1,10 @@
+`=` stores a value; `==` compares two
+
+The condition of an `if` or a `while` uses `=`, which stores the right side in the left one. A condition needs a comparison, which is `==`:
+
+    if x = 5 { ... }      // stores 5 in x
+    if x == 5 { ... }     // asks whether x is 5
+
+The compiler shows the `==` as a fix when changing it makes the program compile.
+
+A `bool` variable is the one case where `=` in a condition is not an error: `if finished = true` stores `true` in `finished` and then tests it. That is almost never what was meant either; write `if finished` or `if finished == true`.

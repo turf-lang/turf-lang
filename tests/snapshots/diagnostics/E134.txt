@@ -1,13 +1,34 @@
-tests/09_boss_fights/fail_recursive_struct.tr (1 error)
+tests/09_boss_fights/fail_recursive_struct.tr (3 errors)
 
-── error at line 28, col 28 [E134 · that conversion isn't allowed]
-
-  I cannot convert a `ptr` to a `Node` with `to`.
-
-  Hint: `to` converts numbers, chars and text: `5 to double`, `3.9 to int`, `42 to string`, `65 to char`. To test a number for zero write `n != 0`; `turf --explain E134` lists the rest.
+● I cannot convert a `ptr` to a `Node` with `to`.
+  error [E134] that conversion isn't allowed · tests/09_boss_fights/fail_recursive_struct.tr:28:23
 
   28 │         mut h: Node = head to Node;
-     │                            ^~ this conversion is not allowed
+     │                       ━━━━━━━━━━━━ this conversion is not allowed
 
-  Run `turf --explain E134` for more details.
+  Hint: `to` converts numbers, chars and text: `5 to double`, `3.9 to int`, `42 to string`, `65 to char`. To test a number for zero write `n != 0`; `turf explain E134` lists the rest.
+
+  More: turf explain E134
+
+● I cannot convert a `ptr` to a `Node` with `to`.
+  error [E134] that conversion isn't allowed · tests/09_boss_fights/fail_recursive_struct.tr:29:23
+
+  29 │         mut t: Node = tail to Node;
+     │                       ━━━━━━━━━━━━ this conversion is not allowed
+
+  Hint: `to` converts numbers, chars and text: `5 to double`, `3.9 to int`, `42 to string`, `65 to char`. To test a number for zero write `n != 0`; `turf explain E134` lists the rest.
+
+  More: turf explain E134
+
+● I cannot store a `ptr` in `check`, which is a `Node`.
+  error [E066] type mismatch · tests/09_boss_fights/fail_recursive_struct.tr:38:27
+
+  38 │         mut check: Node = h.next; // Implicit cast from ptr to Node
+     │                    ────   ━━━━━━ this is a `ptr`
+     │                    │
+     │                    `check` is a `Node` because of this
+
+  Hint: `check` is a `Node`: give it a `Node` value, such as `Node::default()`.
+
+  More: turf explain E066
 

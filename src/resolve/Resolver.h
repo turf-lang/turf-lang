@@ -139,6 +139,13 @@ public:
     if (!Module.empty()) ModuleStack_.push_back(Module);
     bool SavedSuppress = SuppressUnqualifiedVisibilityCheck_;
     SuppressUnqualifiedVisibilityCheck_ = true;
+    const bool SavedInClone = InMonomorphizedClone_;
+    InMonomorphizedClone_ = true;
+    struct Restore {
+      bool &Flag;
+      bool Saved;
+      ~Restore() { Flag = Saved; }
+    } RestoreInClone{InMonomorphizedClone_, SavedInClone};
     resolve(Node);
     SuppressUnqualifiedVisibilityCheck_ = SavedSuppress;
     if (!Module.empty()) ModuleStack_.pop_back();
@@ -399,6 +406,44 @@ private:
   ScopeSnapshotCallback ScopeSnapshotCB_;
   ResolverSymbolTable SymTable_;
   int FunctionNestingDepth_ = 0;
+  /// DX-8: set by resolveAll(..., RecoverPerDeclaration=true). A statement in
+  /// a body then recovers on its own (visitBlock()): its error is reported,
+  /// the statement is marked ResolutionFailed, and the next one is resolved.
+  bool RecoverStatements_ = false;
+  /// The walk state a statement's recovery restores (see visitBlock()).
+  struct StatementState {
+    size_t Depth;
+    int FunctionNestingDepth;
+    int DeferDepth;
+    size_t ModuleStackSize;
+    std::vector<std::string> FuncTypeParams;
+    std::vector<std::string> SizeParams;
+    const FuncDefExprAST *CurrentFuncDef;
+    const FuncDefExprAST *EnclosingFuncDef;
+    bool ReturnPassesFallible;
+  };
+  StatementState saveStatementState() const {
+    return {SymTable_.currentDepth(), FunctionNestingDepth_, DeferDepth_, ModuleStack_.size(),
+            CurrentFuncTypeParams_, CurrentSizeParams_, CurrentFuncDef_, EnclosingFuncDef_,
+            ReturnPassesFallible_};
+  }
+  void restoreStatementState(const StatementState &S) {
+    SymTable_.resetToDepth(S.Depth);
+    FunctionNestingDepth_ = S.FunctionNestingDepth;
+    DeferDepth_ = S.DeferDepth;
+    ModuleStack_.resize(S.ModuleStackSize);
+    CurrentFuncTypeParams_ = S.FuncTypeParams;
+    CurrentSizeParams_ = S.SizeParams;
+    CurrentFuncDef_ = S.CurrentFuncDef;
+    EnclosingFuncDef_ = S.EnclosingFuncDef;
+    ReturnPassesFallible_ = S.ReturnPassesFallible;
+  }
+  /// After a statement's recovery: a variable it declares is still declared,
+  /// with the undecided type, so a later use is not reported again.
+  void declareAfterFailedStatement(ExprAST *Stmt);
+  /// DX-8: a use of a module whose `import` failed abandons the statement
+  /// without a new diagnostic; the import's error explains it.
+  void abandonIfModuleMissing(const std::string &Qualifier) const;
   // The instance method whose body is being visited, or null (a free function,
   // a static method, outside any function). Lets visitMethodCall() attribute a
   // `self.m()` call to its caller -- ResolverSymbolTable::noteSelfCall().
@@ -498,13 +543,15 @@ private:
    * overwhelming majority of calls), so ordinary functions pay one prefix
    * check and nothing else.
    */
-  /// E129 for a generic function whose type parameter no parameter
-  /// mentions (`fn<T> mk(): T`): calls cannot write type arguments, so it
-  /// could never be instantiated.
+  /// E129 for a generic function whose type parameter neither a parameter
+  /// nor the return type mentions (`fn<T> f(): int`): no call could bind it.
+  /// One only the return type mentions (`fn<T> mk(): T`) is checked at each
+  /// call instead (LG-4, TypeChecker::bindFromExpectedResult()).
   void validateGenericParamsInferable(const FuncDefExprAST &Node,
                                       const ResolverFunctionSymbol &Sym,
                                       const std::string &ModuleName) const;
-  void validateOperatorDecl(const ResolverFunctionSymbol &Sym) const;
+  void validateOperatorDecl(const FuncDefExprAST &Node,
+                            const ResolverFunctionSymbol &Sym) const;
 
   /**
    * @brief Validate that a type reference (field, parameter, or return type)
@@ -721,6 +768,37 @@ private:
   /// when it names no visible type. Only feeds E040/E041's hint (a type used
   /// where a value or a function belongs), so it never raises.
   std::string visibleTypeKind(const std::string &Name) const;
+
+  /// F-1: where a lambda is written. Recorded when the Resolver meets the
+  /// reference the Parser left in its place (noteLambdaSite()); the lambda is
+  /// a top-level function that comes after the declaration it was written
+  /// in, so the entry is there when its body is resolved. Keyed by module and
+  /// the lambda's name (LambdaName()).
+  struct LambdaSite {
+    /// The locals and parameters in scope at the reference.
+    std::unordered_map<std::string, std::shared_ptr<VariableSymbol>> Locals;
+    /// The reference, which gets one CaptureRead per capture.
+    VariableExprAST *Ref = nullptr;
+    /// The function the lambda is written in, itself a lambda when they nest.
+    const FuncDefExprAST *Enclosing = nullptr;
+  };
+  std::unordered_map<std::string, LambdaSite> LambdaSites_;
+  /// Set by resolveMonomorphizedClone(): a clone's capture lists are copied
+  /// from its template, complete, and are resolved, not discovered.
+  bool InMonomorphizedClone_ = false;
+  /// F-1 phase 2 (#368): records the site of the lambda @p Ref names, or in
+  /// a clone resolves the capture reads it already has.
+  void noteLambdaSite(VariableExprAST &Ref);
+  /// When the function being resolved is a lambda and @p Name is a local of
+  /// a function around it, captures it (captureIn()) and returns the
+  /// lambda's own copy; null otherwise. The caller has already found that
+  /// @p Name is not a local of the lambda itself.
+  std::shared_ptr<VariableSymbol> captureOuterLocal(const std::string &Name);
+  /// The symbol @p Lambda reads for @p Name: an existing capture's, or a new
+  /// capture's when @p Name is a local where @p Lambda is written -- or,
+  /// through a lambda the site is itself inside, further out, which makes
+  /// that lambda capture it too. Null when @p Name is none of these.
+  std::shared_ptr<VariableSymbol> captureIn(FuncDefExprAST &Lambda, const std::string &Name);
 
   /// Walks every shape @p Ty can take (pointer, reference, array, generic
   /// arguments, error union, function type) and resolves each still-

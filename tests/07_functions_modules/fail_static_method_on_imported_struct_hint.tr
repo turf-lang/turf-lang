@@ -1,0 +1,15 @@
+// EXPECT-DIAG: E054
+// EXPECT-DIAG: `static fn List.nothing(...): ReturnType` for a static method, called as `List::nothing(...)` (after `import list::List;`)
+// EXPECT-NO-DIAG: fn list::List.
+// EXPECT-NO-DIAG: called as `list::List::nothing
+// Issue #374: E054's hint names only spellings that resolve. A method is
+// declared on the bare name (`static fn list::List.m` is E113), and
+// `List::m(...)` needs `List` visible, so with only `import list;` the hint
+// adds the import. It used to suggest `list::List` in both places.
+
+import list;
+
+fn main(): int {
+    immut n = list::List::nothing();
+    return 0;
+}

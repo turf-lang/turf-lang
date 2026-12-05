@@ -41,20 +41,19 @@ public:
   const SourceLocation &getSpan() const { return Span; }
   bool hasSpan() const { return Span.Line > 0; }
   void setSpan(const SourceLocation &S) { Span = S; }
-
-  /// AN-4: a `&?T` variable or field path (`h.next`) the TypeChecker let
-  /// through where it must not be null -- passed, returned or stored as a
-  /// `&T`, or a field path read or called through. NullabilityPass proves it
-  /// non-null at this point or reports it (E081/E082). Set by the TypeChecker
-  /// on every check of the node; never copied by CloneExprAST(), since a
-  /// clone is checked again.
-  bool NeedsNonNull = false;
+  /// The id of the node this one is a copy of (CloneExprAST()), or 0 for a
+  /// node the parser read or a pass built. Provenance, not a decision: a
+  /// clone carries nothing that was decided about its original, but a pass
+  /// building one (the Monomorphizer) can ask the SemanticModel what was.
+  uint64_t getClonedFrom() const { return ClonedFrom; }
 
 protected:
   // Each node gets a unique ID when created, for diffing purposes
   uint64_t NodeID;
   static uint64_t NextNodeID;
   SourceLocation Span{0, 0, "", -1, -1};
+  uint64_t ClonedFrom = 0;
+  friend std::unique_ptr<ExprAST> CloneExprAST(const ExprAST *Node);
 
   ExprAST() : NodeID(NextNodeID++) {}
 };

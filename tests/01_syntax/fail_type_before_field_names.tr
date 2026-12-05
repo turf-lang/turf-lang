@@ -1,0 +1,15 @@
+// EXPECT-DIAG: E204
+// EXPECT-DIAG: I found the type `int` before the field name `x`; Turf writes the name first.
+// EXPECT-FIX: replace 'int x;' with 'x: int,' and replace 'int y;' with 'y: int,'
+// DX-7: C-style fields, each ended with `;`. The fix rewrites the run of
+// them, separated by `,` as Turf separates fields.
+
+struct Point {
+    int x;
+    int y;
+}
+
+fn main(): int {
+    mut p: Point = Point::default();
+    return p.x + p.y;
+}

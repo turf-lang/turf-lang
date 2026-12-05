@@ -592,7 +592,16 @@ def check_original(rel: str):
     return {"expected_stdout": outs[0], "expected_exit": 0}
 
 
-HEADER = re.compile(r"──\s*error at line (\d+)(?:, col \d+)?\s*(?:\[(E\d+)[^\]]*\])?")
+# An error's code line, `  error [E042] unknown type · x.tr:3:12`; group 1 is
+# the line, group 2 the code. The message is the `● ` line above it.
+HEADER = re.compile(r"(?m)^  error(?=[^\n]*?:(\d+):\d+[ \t]*$)(?: \[(E\d+)\])?[^\n]*")
+
+
+def message_of(out, header):
+    """The message of the diagnostic whose code line is `header`."""
+    start = out.rfind("\n● ", 0, header.start())
+    line = out[start + 1 if start >= 0 else 0:header.start()].split("\n", 1)[0]
+    return line[2:].strip() if line.startswith("● ") else ""
 
 
 def evaluate(rel, src_text, lines, line_no, new):
@@ -624,8 +633,7 @@ def evaluate(rel, src_text, lines, line_no, new):
     if rel in PACKAGES and not out.lstrip().startswith(rel):
         return "first_error_in_another_file"
     diag = out
-    after = out[first.end():].splitlines()
-    msg = next((l.strip() for l in after if l.strip() and not l.strip().startswith("──")), "")
+    msg = message_of(out, first)
     return {
         "line": line_no,
         "original_line": lines[line_no - 1].rstrip("\n"),
@@ -863,13 +871,12 @@ def multi_error_cases(pool, want, rng, ex):
         if not n or int(n.group(1)) < 2:
             return None
         first = HEADER.search(out)
-        after = out[first.end():].splitlines()
         return dict(a, kind=f"multi:{a['kind']}+{b['kind']}", line=a["line"],
                     mutated_line=a["mutated_line"] + " | " + b["mutated_line"],
                     original_line=a["original_line"] + " | " + b["original_line"],
                     mutated_source=text, diagnostic=out.replace(str(workdir() / "x.tr"), a["source_test"]),
                     error_code=first.group(2) or "", diag_line=int(first.group(1)),
-                    error_message=next((l.strip() for l in after if l.strip()), ""), oracle="asserts")
+                    error_message=message_of(out, first), oracle="asserts")
 
     got = []
     for r in ex.map(make, pairs[: want * 3]):
@@ -896,11 +903,10 @@ def fail_test_cases(covered, ex):
         if len(hs) != 1 or (n and int(n.group(1)) != 1) or not hs[0].group(2):
             return None
         rel = str(p.relative_to(REPO))
-        after = out[hs[0].end():].splitlines()
         return dict(source_test=rel, kind="fail_test", oracle="recompile", line=int(hs[0].group(1)),
                     original_line="", mutated_line="", mutated_source=text,
                     diagnostic=out.replace(str(workdir() / "x.tr"), rel), error_code=hs[0].group(2),
-                    error_message=next((l.strip() for l in after if l.strip()), ""),
+                    error_message=message_of(out, hs[0]),
                     diag_line=int(hs[0].group(1)), expected_stdout="", expected_exit=None)
 
     best = {}

@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
@@ -97,7 +98,7 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
     if (!Spec) {
       std::string List;
       for (size_t I = 0; I < Names.size(); ++I)
-        List += (I ? ", @" : "@") + Names[I];
+        List += (I ? ", `@" : "`@") + Names[I] + "`";
       auto Near = SuggestionIndex::suggestVisible(Ann.Name, Names);
       std::string Hint = Near.empty()
                              ? "Use one of the known annotations: " + List + "."
@@ -109,28 +110,38 @@ static void checkAnnotations(const AnnotatedDecl &Decl,
           .raise();
       continue;
     }
+    annotationProblemAt() = {};
+    annotationProblemHint().clear();
     std::string Problem =
         Spec->Validate(Ann, Params, ReturnType, IsExtern, Decl.getAnnotations());
+    // The argument the problem is about, when the validator named one.
+    const SourceLocation ProblemAt =
+        annotationProblemAt().Line > 0 ? annotationProblemAt() : Ann.Loc;
     if (!Problem.empty())
       InvalidAnnotationError(
-          Ann.Loc, Problem,
-          Ann.Name == TestAnnotation::Name
+          ProblemAt, Problem,
+          !annotationProblemHint().empty() ? annotationProblemHint()
+          : Ann.Name == TestAnnotation::Name
               ? std::string("Put `@test`, or `@test(<outcome>, <options>)`, on a function that "
                             "takes nothing and returns `void` or `!void`. The outcomes are ") +
                     TestAnnotation::OutcomeList + "; the options are " +
                     TestAnnotation::OptionList + "."
-              : std::string("Put the annotation on a declaration it describes, as in "
-                            "`@ownership(acquires)` on a function that returns a "
-                            "fresh allocation."))
+              : Ann.Name == "ownership"
+                  ? std::string("Write `@ownership(acquires)` on a function that returns a "
+                                "fresh allocation, or `@ownership(releases: p)` on one that "
+                                "frees its parameter `p`.")
+                  : std::string("Put the annotation on a declaration it describes, as in "
+                                "`@ownership(acquires)` on a function that returns a "
+                                "fresh allocation."))
           .raise();
   }
 }
 
 static void checkAnnotations(const FuncDefExprAST &Node) {
   std::vector<std::pair<std::string, TurfTypePtr>> Params;
-  for (const auto &P : Node.getParams())
+  for (const auto &P : sem::params(Node))
     Params.emplace_back(P.Name, P.Type);
-  checkAnnotations(Node, Params, Node.getReturnTypePtr(), /*IsExtern=*/false);
+  checkAnnotations(Node, Params, sem::returnTypePtr(Node), /*IsExtern=*/false);
 }
 
 static void checkAnnotations(const ExternFuncDeclExprAST &Node) {
@@ -155,11 +166,16 @@ void Resolver::visitFuncDef(FuncDefExprAST &Node) {
   const auto SavedSizeParams = CurrentSizeParams_;
   const FuncDefExprAST *SavedFunc = CurrentFuncDef_, *SavedEnclosing = EnclosingFuncDef_;
   const bool SavedRecover = g_recoverActive;
+  // A compile_error test's first error ends its body here, where the test
+  // registry sees it: its statements do not recover on their own (DX-8).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = false;
   g_recoverActive = true;
   try {
     resolveFuncDef(Node);
   } catch (const RecoverUnwind &) {
     g_recoverActive = SavedRecover;
+    RecoverStatements_ = SavedRecoverStatements;
     if (!TestRegistry::lastErrorCaptured())
       throw;
     FunctionNestingDepth_ = SavedNesting;
@@ -170,10 +186,11 @@ void Resolver::visitFuncDef(FuncDefExprAST &Node) {
     CurrentSizeParams_ = SavedSizeParams;
     CurrentFuncDef_ = SavedFunc;
     EnclosingFuncDef_ = SavedEnclosing;
-    Node.TestBodyFailed = true;
+    sem::setFact(Node, SemanticModel::Fact::TestBodyFailed);
     return;
   }
   g_recoverActive = SavedRecover;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
@@ -212,11 +229,16 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
     auto ET = Identity && SymTable_.isErrorTypeName(*Identity)
                   ? SymTable_.lookupErrorType(*Identity)
                   : nullptr;
+    // The `Type::Variant` argument, written as the error outcome's second one.
+    SourceLocation ErrorArgAt = Ann->Loc;
+    for (const auto &A : Ann->Args)
+      if (A.Key.empty() && A.Value == Spec.ErrorType + "::" + Spec.ErrorVariant)
+        ErrorArgAt = A.Loc;
     if (!ET)
-      InvalidAnnotationError(Ann->Loc, "I cannot use `" + Spec.ErrorType + "` in `@test`, because it is not an error type.", ErrorHint)
+      InvalidAnnotationError(ErrorArgAt, "I cannot use `" + Spec.ErrorType + "` in `@test`, because it is not an error type.", ErrorHint)
           .raise();
     else if (!ET->hasVariant(Spec.ErrorVariant))
-      InvalidAnnotationError(Ann->Loc,
+      InvalidAnnotationError(ErrorArgAt,
                              "The error type `" + Spec.ErrorType + "` has no variant `" +
                                  Spec.ErrorVariant + "`.",
                              ErrorHint)
@@ -228,7 +250,7 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
 
 void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   if (FunctionNestingDepth_ > 0) {
-    NestedFunctionError(Node.getLoc(), Node.getName()).raise();
+    NestedFunctionError(Node.getNameLoc(), Node.getName()).raise();
     return;
   }
   checkAnnotations(Node);
@@ -239,15 +261,16 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // is not a leak, since no importer can obtain that type's value except
   // through some other public item, which is checked in its own right.
   if (Node.isPublic()) {
-    std::vector<const TurfType *> Mentioned;
-    for (const auto &P : Node.getParams())
-      if (P.Name != "self")
-        Mentioned.push_back(P.Type.get());
-    Mentioned.push_back(Node.getReturnType());
+    // One type at a time, each at its own place in the signature: the
+    // diagnostic underlines the private type, not the function's name.
     const std::string Shown = TypeIdentity::bareName(Node.getName());
-    checkNoPrivateInPublic(Node.getNameLoc(),
-                           Shown.find('.') != std::string::npos ? "method" : "function",
-                           Shown, Mentioned);
+    const char *Kind = Shown.find('.') != std::string::npos ? "method" : "function";
+    for (const auto &P : sem::params(Node))
+      if (P.Name != "self")
+        checkNoPrivateInPublic(P.TypeLoc.Line > 0 ? P.TypeLoc : Node.getNameLoc(), Kind, Shown,
+                               {P.Type.get()});
+    checkNoPrivateInPublic(Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(), Kind,
+                           Shown, {sem::returnType(Node)});
   }
 
   // `new`/`default`/`static` reservation checks. These are all syntactically
@@ -270,7 +293,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       // just be silently unreachable in practice (StructName::default()
       // never calls it, see Resolver::visitFuncCall's DefaultConstruct
       // dispatch).
-      ReservedConstructorNameError(Node.getLoc(), FullName.substr(0, Dot)).raise();
+      ReservedConstructorNameError(Node.getNameLoc(), FullName.substr(0, Dot)).raise();
       return;
     }
     // `fn<Holder> Holder.count()`: the receiver names one of the method's
@@ -295,14 +318,14 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       // `static` only makes sense as "no self" on a struct-bound method --
       // on a free function it's meaningless (a free function never had
       // self to begin with).
-      StaticOutsideStructError(Node.getLoc(), FullName).raise();
+      StaticOutsideStructError(Node.getNameLoc(), FullName).raise();
       return;
     }
     if (Node.isStaticDecl() && IsStructBound && MethodPart == "new") {
       // `new` always constructs via `self` (StructName::new(...) allocates
       // a fresh instance and calls this with that as self) -- 'static'
       // would mean no self at all, contradicting its entire purpose.
-      ConstructorCannotBeStaticError(Node.getLoc(), FullName.substr(0, Dot)).raise();
+      ConstructorCannotBeStaticError(Node.getNameLoc(), FullName.substr(0, Dot)).raise();
       return;
     }
 
@@ -361,7 +384,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // turning any reference to it in main's body into a confusing "undefined
   // variable" codegen error. Reject the declaration itself, up front, with
   // a diagnostic that names the actual constraint.
-  if (Node.getName() == "main" && !Node.getParams().empty()) {
+  if (Node.getName() == "main" && !sem::params(Node).empty()) {
     SemanticError(Node.getLoc(),
                    "I cannot give `main` parameters, because it is the program's "
                    "entry point.",
@@ -386,9 +409,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   const auto TypeParams = Node.getTypeOnlyParams();
   CurrentSizeParams_ = Node.SizeParams;
   if (!TypeParams.empty()) {
-    for (auto &Param : Node.getParamsMut())
+    auto Params = sem::params(Node);
+    for (auto &Param : Params)
       Param.Type = substituteTypeParams(Param.Type, TypeParams);
-    Node.setReturnType(substituteTypeParams(Node.getReturnTypePtr(), TypeParams));
+    sem::setResolvedSignature(Node, std::move(Params),
+                              substituteTypeParams(sem::returnTypePtr(Node), TypeParams));
   }
 
   // Validate every parameter type and the return type name a real primitive
@@ -406,17 +431,20 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // now mostly a defense-in-depth no-op for this call site -- but is kept
   // since validateNamedType() is shared with visitStructDecl, where it is
   // not.)
-  for (const auto &Param : Node.getParams())
-    validateNamedType(Param.Type, Node.getLoc(), TypeParams,
+  // A diagnostic about a type in the signature points at that type.
+  const SourceLocation &FnNameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
+  for (const auto &Param : sem::params(Node))
+    validateNamedType(Param.Type, Param.TypeLoc.Line > 0 ? Param.TypeLoc : FnNameAt, TypeParams,
                       /*AllowBareGeneric=*/Param.Name == "self");
-  validateNamedType(Node.getReturnTypePtr(), Node.getLoc(), TypeParams);
+  validateNamedType(sem::returnTypePtr(Node),
+                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt, TypeParams);
 
   ++FunctionNestingDepth_;
 
   // Each function body gets its own scope; parameters are visible inside it.
   SymTable_.enterScope();
 
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     try {
       // ParamDecl::Loc is now populated with the parameter name's real
       // source location (see its doc comment in AST.h) -- previously
@@ -440,7 +468,10 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       SourceLocation ErrLoc = Param.Loc;
       if (Prev) {
         SourceLocation PrevLoc{Prev->DeclLoc.Line, Prev->DeclLoc.Col};
-        DuplicateDeclarationError(ErrLoc, Param.Name, PrevLoc).raise();
+        DuplicateDeclarationError(ErrLoc, Param.Name, PrevLoc)
+            .withHint("Rename one of the two parameters: each parameter of a "
+                      "function needs a name of its own.")
+            .raise();
       } else {
         SyntaxError(ErrLoc, ErrCode::DuplicateDeclaration, "I found `" + Param.Name + "` declared twice.").raise();
       }
@@ -461,7 +492,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
 
   auto Sym = std::make_shared<ResolverFunctionSymbol>(
       buildFunctionSymbol(Node, currentModuleName()));
-  Node.ResolvedDef = Sym;
+  sem::setResolvedDef(Node, Sym);
 
   registerFunctionSignature(Node, currentModuleName());
 
@@ -469,7 +500,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // mutates directly, and (in visitMethodCall) every `self.m()` it makes. See
   // ResolverSymbolTable::mutatesSelfTransitively().
   const bool IsInstanceMethod =
-      !Node.getParams().empty() && Node.getParams()[0].Name == "self" &&
+      !sem::params(Node).empty() && sem::params(Node)[0].Name == "self" &&
       Node.getName().find('.') != std::string::npos;
   if (IsInstanceMethod)
     SymTable_.noteInstanceMethod(&Node, currentModuleName(), Sym->MutatesSelf);
@@ -477,6 +508,22 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   CurrentFuncDef_ = IsInstanceMethod ? &Node : nullptr;
   const FuncDefExprAST *SavedEnclosing = EnclosingFuncDef_;
   EnclosingFuncDef_ = &Node;
+
+  // F-1 phase 2 (#368): a lambda's captures are found as its body names them
+  // (captureIn()); a monomorphized clone has its template's, complete, and
+  // gets its own copies of them, typed by the substitution.
+  if (Node.IsLambda) {
+    if (InMonomorphizedClone_) {
+      for (auto &C : sem::mutCaptures(Node)) {
+        C.Inner = std::make_shared<VariableSymbol>(
+            C.Name, C.Type, ResolverSourceLocation{Node.getLoc().Line, Node.getLoc().Col},
+            /*ScopeDepth=*/1, /*IsImmutable=*/true);
+        C.Inner->IsCapture = true;
+      }
+    } else {
+      sem::mutCaptures(Node).clear();
+    }
+  }
 
   // See CurrentFuncTypeParams_'s doc comment in Resolver.h.
   CurrentFuncTypeParams_ = TypeParams;
@@ -507,7 +554,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // existing warning happens to dodge this by living in Codegen (which
   // only runs once), which only runs once per function; this is the first
   // Resolver-level warning, so it's the first to hit it.
-  if (Node.getReturnType() && Node.getReturnType()->isErrorUnion()) {
+  if (sem::returnType(Node) && sem::returnType(Node)->isErrorUnion()) {
     // OVH-012: Sym->ReturnsReboundError (`json::parse`'s `recover as err
     // run { return err; };` shape -- see its own doc comment,
     // ResolverSymbolBase.h) is just as real a "this function can fail" as
@@ -525,7 +572,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
     std::string LocKey = WarnLoc.Filename + ":" + std::to_string(WarnLoc.Line) +
                          ":" + std::to_string(WarnLoc.Col);
     if (!ReturnsRealError && NeverReturnsErrorWarned.insert(LocKey).second)
-      NeverReturnsErrorWarning(WarnLoc, Node.getName()).emit();
+    {
+      const auto *EU = dynamic_cast<const TurfErrorUnionType *>(sem::returnType(Node));
+      const TurfType *Success = EU ? EU->getSuccessType() : nullptr;
+      NeverReturnsErrorWarning(WarnLoc, Node.getName(), Success ? Success->getName() : "T").emit();
+    }
   }
 
   SymTable_.exitScope();
@@ -569,7 +620,7 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
     const std::string Where =
         TypeIdentity::bareName(Node.getName()) + "::" + Variant.Name;
     for (auto &Field : Variant.Fields) {
-      validateNamedType(Field.Type, Field.Loc, {});
+      validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc, {});
       if (Node.isPublic())
         checkNoPrivateInPublic(Field.Loc, "payload field", Where + "." + Field.Name,
                                {Field.Type.get()});
@@ -577,19 +628,22 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
       const TurfType *T = Field.Type.get();
       std::string Why;
       if (T->isErrorUnion())
-        Why = "a '!T' (a fallible value)";
+        Why = "a fallible type, `" + T->getName() + "`";
       else if (T->isVoid())
-        Why = "'void'";
+        Why = "`void`";
       else if (const auto *NT = dynamic_cast<const NamedType *>(T);
                NT && SymTable_.isErrorTypeName(NT->getName()))
-        Why = "the error type '" + TypeIdentity::bareName(NT->getName()) + "'";
+        Why = "the error type `" + TypeIdentity::bareName(NT->getName()) + "`";
       if (!Why.empty())
         ErrorPayloadError(
             Field.Loc,
-            "field '" + Field.Name + "' of '" + Where + "' is " + Why + ".",
-            "An error value carries data describing what went wrong, not "
-            "another failure. Use the information itself -- a `string`, an "
-            "`int`, a struct -- as the field's type.")
+            "I cannot give the field `" + Field.Name + "` of `" + Where + "` " + Why + ".",
+            T->isVoid()
+                ? "Give the field a type that holds a value, such as `string` or `int`, "
+                  "or remove it."
+                : "Give the field the information itself, such as a `string`, an `int` "
+                  "or a struct: an error value describes what went wrong, and does not "
+                  "hold another failure.")
             .raise();
     }
   }
@@ -709,6 +763,7 @@ void Resolver::validateNamedType(
         }
         return Id;
       }
+      abandonIfModuleMissing(Qualifier);
       if (Everywhere.empty()) {
         RankedSuggestions Suggestions;
         Suggestions.Local = SuggestionIndex::suggestVisible(Spelling, Candidates);
@@ -886,6 +941,7 @@ bool Resolver::validateModuleQualifier(const std::string &Qualifier,
     return true;
 
   if (!SymTable_.hasModule(Qualifier)) {
+    abandonIfModuleMissing(Qualifier);
     // Unlike the general `Left::Right` fallback (unknownQualifierSuggestion
     // Candidates(), Resolver.h), Qualifier here is syntactically ALWAYS a
     // module position (`Module::TypeName`) -- modules are never nested and
@@ -946,7 +1002,8 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
   // parameter would have nothing to be used by.
   if (FunctionNestingDepth_ > 0 && !Node.getTypeParams().empty()) {
     const std::string Bare = TypeIdentity::bareName(Node.getName());
-    TypeError(Node.getLoc(), ErrCode::LocalGenericStruct,
+    TypeError(Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc(),
+              ErrCode::LocalGenericStruct,
               "I cannot give `" + Bare + "` type parameters, because it is declared inside a function.",
               "Move `struct " + Bare + "<...>` to the top level of the file, or "
               "remove its type parameters and give its fields concrete types.")
@@ -993,7 +1050,8 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
     if (auto Prev = SymTable_.registerStruct(Node.getName(), {Loc.Line, Loc.Col},
                                              currentModuleName())) {
       if (Prev->Line != Loc.Line || Prev->Col != Loc.Col) {
-        DuplicateTypeNameError(Loc, Node.getName(), "struct",
+        DuplicateTypeNameError(Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Loc,
+                               Node.getName(), "struct",
                                {Prev->Line, Prev->Col})
             .raise();
         return;
@@ -1001,57 +1059,40 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
     }
   }
 
-  // Rewrite any field NamedType("T") that names one of this struct's own
-  // TypeParams into a real TurfGenericParamType("T") -- same rationale and
-  // same mutate-the-shared-AST-node-in-place approach as visitFuncDef(); see
-  // substituteTypeParams()'s doc comment. Most generic struct fields in
-  // practice are pointers (e.g. `data: T*` in lib/std/list.tr), which were
-  // already unaffected by this gap because TurfPointerType lowers to an
-  // opaque pointer regardless of what it points to -- but a bare `val: T`
-  // field would hit the same "bogus opaque struct named T" bug fixed here.
+  // A generic struct's field types with each of its own type parameters as
+  // an open TurfGenericParamType ("T" in `val: T`), not the NamedType("T")
+  // the parser wrote: ParseType() cannot know `T` is a parameter. They are
+  // registered, as the struct's TurfStructType, and that is the one copy
+  // every later pass reads (resolvedFieldsOf()); the declaration keeps its
+  // fields as written (F-S3). Registering them here also keeps a parameter
+  // apart from a real struct of the same name: `struct T { x: int }` beside
+  // `List<T>` is never mistaken for the list's element type.
+  std::vector<StructField> Fields = Node.getFields();
   const auto &TypeParams = Node.getTypeParams();
   if (!TypeParams.empty()) {
-    for (auto &Field : Node.getFieldsMut())
+    for (auto &Field : Fields)
       Field.Type = substituteTypeParams(Field.Type, TypeParams);
-
-    // OVH-006: Symbols()'s registered TurfStructType for this name
-    // (ParseStructDecl(), built at PARSE time, directly from the as-parsed
-    // Fields) is a SEPARATE object from this AST node -- the substitution
-    // two lines up only ever updated the node's OWN field list, so every
-    // downstream consumer that resolves a field type by looking the struct
-    // back up via Symbols()->LookupType(Name) (TypeCheckerCall.cpp's
-    // visitFieldAccess/visitMethodCall, CodegenCore.cpp's mirrors) saw the
-    // stale, unsubstituted NamedType("T") forever, never a real
-    // TurfGenericParamType. That NamedType then had to be told apart from an
-    // ordinary struct reference by a name-lookup heuristic ("not a
-    // registered type => must be a generic param") -- which silently broke
-    // the moment a real, unrelated struct happened to be declared under the
-    // same name as the type parameter (`struct T { x: int }` alongside
-    // `List<T>`, confirmed live: `l.pop()` on a `List<int>` resolved to the
-    // user's own struct `T`, not `int`, because "T" WAS registered
-    // elsewhere the instant that struct existed). Re-registering here, with
-    // the just-substituted field list, makes the registered type agree with
-    // the AST node: one representation, not two, and every one of those
-    // NamedType-vs-registered-type heuristics simply never fires for a
-    // struct's own type parameter again, regardless of what else in the
-    // program happens to be named the same.
     if (Symbols())
       Symbols()->RegisterType(
           Node.getName(),
-          std::make_shared<TurfStructType>(Node.getName(), Node.getFields(),
-                                           Node.getTypeParams()));
+          std::make_shared<TurfStructType>(Node.getName(), Fields, TypeParams));
   }
 
-  // In Pass 2 (here) we validate every field's type via validateNamedType().
-  for (const auto &Field : Node.getFields())
-    validateNamedType(Field.Type, Node.getLoc(), Node.getTypeParams());
+  // In Pass 2 (here) we validate every field's type via validateNamedType(),
+  // which resolves each spelling in place in the registered types.
+  for (const auto &Field : Fields)
+    validateNamedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
+                      TypeParams);
 }
 
 
 void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
-  // FDN-003: `mut a: Node[4];`'s element type is a spelling too.
-  resolveTypeSpellingsSilently(Node.getElementTypePtr(), currentModuleName(),
-                               CurrentFuncTypeParams_);
+  // FDN-003: `mut a: Node[4];`'s element type is a spelling too, checked
+  // and resolved like a plain variable's declared type (visitVarDecl), so an
+  // unknown element type is E042 here rather than a codegen failure later.
+  validateNamedType(Node.getElementTypePtr(),
+                    Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
+                    CurrentFuncTypeParams_);
 
   // Resolve the initializer list expressions.
   for (const auto &Init : Node.getInitList())
@@ -1063,8 +1104,7 @@ void Resolver::visitArrayDecl(ArrayDeclExprAST &Node) {
   // Capture the returned symbol and attach it to the AST node (Issue #5).
   try {
     ResolverSourceLocation Loc{Node.getLoc().Line, Node.getLoc().Col};
-    Node.ResolvedSymbol =
-        SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable());
+    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getName(), makeArrayType(Node.getElementTypePtr(), Node.getSize()), Loc, Node.isImmutable()));
   } catch (const std::runtime_error &) {
     auto Prev = SymTable_.lookupVariable(Node.getName());
     if (Prev) {
@@ -1099,19 +1139,19 @@ void Resolver::visitArrayAccess(ArrayAccessExprAST &Node) {
   // primitive self type -- see validateOperatorDecl()'s all-primitive/
   // orphan checks), so these stay empty and TypeChecker's existing builtin
   // indexing path is completely unaffected.
-  Node.ResolvedIndexGetCandidates.clear();
-  Node.ResolvedIndexSetCandidates.clear();
+  sem::mutIndexGetCandidates(Node).clear();
+  sem::mutIndexSetCandidates(Node).clear();
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexGetName()))
-    Node.ResolvedIndexGetCandidates.push_back(
+    sem::mutIndexGetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexGetName()))
-    Node.ResolvedIndexGetCandidates.push_back(
+    sem::mutIndexGetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(OperatorIndexSetName()))
-    Node.ResolvedIndexSetCandidates.push_back(
+    sem::mutIndexSetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(OperatorIndexSetName()))
-    Node.ResolvedIndexSetCandidates.push_back(
+    sem::mutIndexSetCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -1167,9 +1207,13 @@ void Resolver::visitModuleImport(ModuleImportExprAST &Node) {
 void Resolver::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
   rejectLocalVisibility(Node, FunctionNestingDepth_);
   checkAnnotations(Node);
-  for (const auto &[ParamName, ParamType] : Node.getParams())
-    validateNamedType(ParamType, Node.getLoc());
-  validateNamedType(Node.getReturnType(), Node.getLoc());
+  const SourceLocation &ExternNameAt =
+      Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
+  for (size_t I = 0; I < Node.getParams().size(); ++I)
+    validateNamedType(Node.getParams()[I].second,
+                      I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I] : ExternNameAt);
+  validateNamedType(Node.getReturnType(),
+                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : ExternNameAt);
 
   // LEC-002 stage 5: a `pub extern fn` is a public signature like any other.
   if (Node.isPublic()) {

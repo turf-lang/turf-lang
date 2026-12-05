@@ -1,0 +1,41 @@
+// Issue #374: a static method a file declares on a struct it imports
+// (`static fn List.mine(...)` on `list::List`) is callable as
+// `List::mine(...)` and `list::List::mine(...)`, generic or not, like the
+// instance method the same file declares. The call used to look only among
+// the owning module's (`list`'s) functions and fail with E054, while the
+// declaration lives in this file. A public one declared in another module
+// that imports the struct is callable here too.
+
+import list;
+import list::List;
+import static_method_on_imported_struct_module;
+import test;
+
+fn<T> List.second(): T {
+    return self.get(1);
+}
+
+static fn<T> List.mine(items: T[]): List<T> {
+    mut out: List<T> = List<T>::default();
+    for x in items {
+        out.push(x);
+    }
+    return out;
+}
+
+static fn List.seven(): int {
+    return 7;
+}
+
+fn main(): int {
+    immut a = List::mine([1, 2, 3]);
+    test::assert(a.second() == 2, "generic static method, bare spelling");
+    immut b = list::List::mine(["x", "y"]);
+    test::assert(b.second() == "y", "generic static method, qualified spelling");
+    test::assert(List::seven() == 7, "non-generic static method, bare spelling");
+    test::assert(list::List::seven() == 7, "non-generic static method, qualified spelling");
+    immut c = List::pair_of(4, 5);
+    test::assert(c.second() == 5, "public static method another module adds");
+    test::assert(List::from([8, 9]).second() == 9, "the owning module's own static method");
+    return 0;
+}

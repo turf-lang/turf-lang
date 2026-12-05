@@ -21,7 +21,9 @@ do. This script is the CI gate for that. It fails when
      <program>.tr.expected holds the output, absent when it was empty);
   4. a RELAXED.txt entry is stale: it names a program 2.0.0 rejected that
      this compiler still rejects (the line must go), or one that is not in
-     the corpus;
+     the corpus; or, for an entry that names codes, the program is accepted,
+     still reports a code the entry names, or no longer reports another code
+     its `EXPECT-DIAG` lines name;
   5. a REWORDED.txt entry names a program that did not compile and run on
      2.0.0, or is malformed.
 
@@ -31,7 +33,11 @@ commit and reason, and each only ever changes by review:
   - RELAXED.txt: a program 2.0.0 REJECTED that a later minor deliberately
     accepts. That is not a program that stopped compiling, so it does not
     break the promise, but it is still a change to what the corpus says. It
-    can only name a fail_* program.
+    can only name a fail_* program. A line that names codes after the path
+    (`<path> E108 # ...`) is narrower: the program is still rejected, and the
+    one thing relaxed is that part of it 2.0.0 rejected with those codes is
+    now accepted (a 2.0 lambda that was a parse error, say, next to another
+    error that still is one).
   - REWORDED.txt: a program that compiled and ran on 2.0.0 whose output a
     later minor deliberately rewords (RT-6's stack-overflow panic now says how
     deep the recursion was). Each line is a substitution, `s/<regex>/<text>/`,
@@ -125,18 +131,28 @@ def read_runs() -> dict[str, int]:
     return runs
 
 
-def read_relaxed() -> dict[str, str]:
+CODE = re.compile(r"E\d{3}")
+
+
+def read_relaxed() -> dict[str, list[str]]:
+    """Each entry's path, mapped to the codes it relaxes (empty: the whole program)."""
     out = {}
     for n, line in enumerate(RELAXED.read_text().splitlines(), 1):
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        name, _, why = s.partition("#")
-        name, why = name.strip(), why.strip()
-        if not why:
+        head, _, why = s.partition("#")
+        name, *codes = head.split()
+        if not why.strip():
             sys.exit(f"{RELAXED}:{n}: an entry needs `# <commit>: <reason>` after the path")
-        out[name] = why
+        if not all(CODE.fullmatch(c) for c in codes):
+            sys.exit(f"{RELAXED}:{n}: after the path, only codes (`E108`) may come before the `#`")
+        out[name] = codes
     return out
+
+
+def expected_codes(p: Path) -> set[str]:
+    return set(re.findall(r"^// EXPECT-DIAG: (E\d{3})\s*$", p.read_text(), re.M))
 
 
 def read_reworded() -> dict[str, list[tuple[re.Pattern, bytes]]]:
@@ -275,7 +291,7 @@ def check_frozen(problems: list[str]) -> None:
             problems.append(f"added: {name} is not in SHA256SUMS")
 
 
-def check_runner(compiler: str, flags: list[str], relaxed: dict[str, str],
+def check_runner(compiler: str, flags: list[str], relaxed: dict[str, list[str]],
                  problems: list[str]) -> None:
     cmd = [compiler, "--test", str(CORPUS)]
     for name in relaxed:
@@ -292,17 +308,40 @@ def check_runner(compiler: str, flags: list[str], relaxed: dict[str, str],
         print(f"  runner: {total.group(1) if total else '?'} programs, all as 2.0.0 had them")
 
 
-def check_relaxed(compiler: str, relaxed: dict[str, str], problems: list[str]) -> None:
-    for name in relaxed:
+def check_relaxed(compiler: str, relaxed: dict[str, list[str]], problems: list[str]) -> None:
+    for name, codes in relaxed.items():
         p = CORPUS / name
         if not p.is_file() or not p.name.startswith("fail_") or name in read_runs():
             problems.append(f"RELAXED.txt: {name} is not a fail_* program of the corpus")
             continue
-        r = subprocess.run([compiler, p.name, "--check"], cwd=p.parent,
-                           stdin=subprocess.DEVNULL, capture_output=True)
-        if r.returncode != 0:
-            problems.append(f"RELAXED.txt: {name} is still rejected, so it is not a relaxation; "
-                            "delete the line")
+        r = subprocess.run([compiler, p.name, "--check", "--allow-unsafe-modules"], cwd=p.parent,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace")
+        if not codes:
+            if r.returncode != 0:
+                problems.append(f"RELAXED.txt: {name} is still rejected, so it is not a "
+                                "relaxation; delete the line")
+            continue
+        # Only part of the program is relaxed: the rest must still be rejected
+        # with the codes 2.0.0 gave it.
+        expected = expected_codes(p)
+        stray = [c for c in codes if c not in expected]
+        if stray:
+            problems.append(f"RELAXED.txt: {name} relaxes {', '.join(stray)}, which its "
+                            "EXPECT-DIAG lines never name")
+        seen = set(re.findall(r"\[(E\d{3})\]", re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)))
+        if r.returncode == 0:
+            problems.append(f"RELAXED.txt: {name} is now accepted as a whole; drop the codes "
+                            "from its line")
+        still = sorted(set(codes) & seen)
+        if still:
+            problems.append(f"RELAXED.txt: {name} still reports {', '.join(still)}, so that "
+                            "part is not relaxed; take it off the line")
+        lost = sorted(expected - set(codes) - seen)
+        if lost:
+            problems.append(f"RELAXED.txt: {name} no longer reports {', '.join(lost)}, which "
+                            "the line does not relax: a program 2.0.0 rejected for it must "
+                            "still be")
 
 
 def check_outputs(compiler: str, flags: list[str], jobs: int, run_timeout: int,
@@ -376,7 +415,9 @@ def main() -> int:
               "compiles or no longer prints the same. A minor cannot do that (V-4).\n")
         print("\n".join(problems))
         return 1
-    print(f"  relaxed: {len(relaxed)} program(s) 2.0.0 rejected that are now accepted, on the register")
+    partly = sum(1 for c in relaxed.values() if c)
+    print(f"  relaxed: {len(relaxed) - partly} program(s) 2.0.0 rejected that are now accepted, "
+          f"and {partly} rejected now for fewer codes, on the register")
     print(f"  reworded: {len(reworded)} program(s) whose output is deliberately reworded, on the register")
     print("compat corpus holds")
     return 0

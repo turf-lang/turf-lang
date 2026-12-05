@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E203
+// EXPECT-DIAG: I found `=` in the condition of `if`, where it stores a value instead of comparing two.
+// EXPECT-FIX: replace '=' with '=='
+// EXPECT-NO-DIAG: E066
+// DX-7: `if s = "b"` means `if s == "b"`; it was "the condition must be a
+// `bool`, and I found a `string`".
+
+fn main(): int {
+    mut s: string = "a";
+    if s = "b" {
+        return 1;
+    }
+    return 0;
+}

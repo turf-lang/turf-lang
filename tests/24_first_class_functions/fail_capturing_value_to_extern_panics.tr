@@ -1,0 +1,23 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: A lambda that captures values was passed to the C function `qsort`
+// FREEZE F-FN-3: a function value that reaches C through a parameter is
+// checked when the call runs; one with an environment panics before C is
+// called. A capture-free one is passed first and works.
+unsafe module;
+
+extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr): int32): void;
+
+fn sort3(v: &int[3], cmp: fn(ptr, ptr): int32): void {
+    qsort(&v[0] to ptr, 3, 8, cmp);
+}
+
+fn main(): int {
+    mut v: int[3] = [3, 1, 2];
+    sort3(&v, fn(a: ptr, b: ptr): int32 { return ((a to int*)[0] - (b to int*)[0]) to int32; });
+    if v[0] != 1 {
+        return 1;
+    }
+    immut sign = -1;
+    sort3(&v, fn(a: ptr, b: ptr): int32 { return (((a to int*)[0] - (b to int*)[0]) * sign) to int32; });
+    return 0;
+}

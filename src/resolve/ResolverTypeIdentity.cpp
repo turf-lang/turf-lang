@@ -12,6 +12,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h"
 #include "diagnostics/Errors.h"
@@ -58,7 +59,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = Struct->getLoc();
     if (auto PrevLoc = SymTable_.registerStruct(
             Struct->getName(), {Loc.Line, Loc.Col}, ModuleName)) {
-      DuplicateTypeNameError(Loc, Struct->getName(), "struct",
+      DuplicateTypeNameError(Struct->getNameLoc().Line > 0 ? Struct->getNameLoc() : Loc,
+                             Struct->getName(), "struct",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -78,7 +80,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = Enum->getLoc();
     if (auto PrevLoc = SymTable_.registerEnumType(
             Enum->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
-      DuplicateTypeNameError(Loc, Enum->getName(), "enum",
+      DuplicateTypeNameError(Enum->getNameLoc().Line > 0 ? Enum->getNameLoc() : Loc,
+                             Enum->getName(), "enum",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -101,7 +104,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = Machine->getLoc();
     if (auto PrevLoc = SymTable_.registerEnumType(
             Machine->getName(), {Loc.Line, Loc.Col}, MT, ModuleName)) {
-      DuplicateTypeNameError(Loc, Machine->getName(), "state machine",
+      DuplicateTypeNameError(Machine->getNameLoc().Line > 0 ? Machine->getNameLoc() : Loc,
+                             Machine->getName(), "state machine",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -116,7 +120,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = ErrDecl->getLoc();
     if (auto PrevLoc = SymTable_.registerErrorType(
             ErrDecl->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
-      DuplicateTypeNameError(Loc, ErrDecl->getName(), "error",
+      DuplicateTypeNameError(ErrDecl->getNameLoc().Line > 0 ? ErrDecl->getNameLoc() : Loc,
+                             ErrDecl->getName(), "error",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -184,8 +189,19 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
   } else {
     return;
   }
-  if (Prev && (Prev->Line != Loc.Line || Prev->Col != Loc.Col))
-    DuplicateTypeNameError(Loc, Name, Kind, {Prev->Line, Prev->Col}).raise();
+  if (Prev && (Prev->Line != Loc.Line || Prev->Col != Loc.Col)) {
+    // Reported at the name; Loc (the keyword) is the declaration's identity.
+    SourceLocation NameAt = Loc;
+    if (const auto *E = dynamic_cast<const EnumDeclExprAST *>(&Node))
+      NameAt = E->getNameLoc();
+    else if (const auto *M = dynamic_cast<const MachineDeclExprAST *>(&Node))
+      NameAt = M->getNameLoc();
+    else if (const auto *Er = dynamic_cast<const ErrorDeclExprAST *>(&Node))
+      NameAt = Er->getNameLoc();
+    DuplicateTypeNameError(NameAt.Line > 0 ? NameAt : Loc, Name, Kind,
+                           {Prev->Line, Prev->Col})
+        .raise();
+  }
 }
 
 void Resolver::registerOnDemandTypeImports(const ModuleImportExprAST &Import,
@@ -216,7 +232,7 @@ void Resolver::registerOnDemandTypeImports(const ModuleImportExprAST &Import,
 
   if (Import.getMode() == ImportMode::Wildcard) {
     for (const auto &Name : SymTable_.getModuleTypeNames(SourceModule))
-      Register(Name, Import.getLoc());
+      Register(Name, Import.getNameLoc().Line > 0 ? Import.getNameLoc() : Import.getLoc());
     return;
   }
   for (const auto &Ref : Import.getRequestedSymbols())
@@ -236,7 +252,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
     return;
 
   if (auto *Struct = dynamic_cast<StructDeclExprAST *>(Node)) {
-    for (auto &Field : Struct->getFieldsMut())
+    for (const auto &Field : Struct->getFields())
       resolveTypeSpellingsSilently(Field.Type, Module, Struct->getTypeParams());
     return;
   }
@@ -268,9 +284,9 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
           Func->setName(*Id + FullName.substr(Dot));
       }
     }
-    for (auto &P : Func->getParamsMut())
+    for (const auto &P : sem::params(*Func))
       resolveTypeSpellingsSilently(P.Type, Module, TypeParams);
-    resolveTypeSpellingsSilently(Func->getReturnTypePtr(), Module, TypeParams);
+    resolveTypeSpellingsSilently(sem::returnTypePtr(*Func), Module, TypeParams);
     return;
   }
 

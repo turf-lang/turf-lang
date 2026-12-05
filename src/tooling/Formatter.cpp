@@ -39,23 +39,32 @@ struct LineDepth { int Display; int Raw; };
 // those are is the query facade's GlobalStateScope (INV-API-1). A hand-written
 // save/restore here would go stale the day the lexer gains a global.
 
+bool isOpenBracket(int Tok) { return Tok == '{' || Tok == '(' || Tok == '['; }
+
+// The indent depth a stack of open brackets gives: one level per LINE that
+// opened at least one of them, not one per bracket. `foo(fn(x: int): int {`
+// opens `(`, `(` closes, and `{` stays open on one line, and the body below
+// it is one level in, as it would be laid out by hand. The stack holds each
+// open bracket's line, in order, so equal lines are adjacent.
+int depthOf(const std::vector<int> &OpenLines, size_t Count) {
+  int Depth = 0;
+  for (size_t I = 0; I < Count; ++I)
+    if (I == 0 || OpenLines[I] != OpenLines[I - 1]) ++Depth;
+  return Depth;
+}
+
 // Runs the real lexer/token-advance machinery (getNextToken(), the exact
 // same entry point the actual parser uses) over `Source` and records, for
 // every line that has at least one real token, its LineDepth.
 //
-// getNextToken() (ParserCore.cpp) updates g_braceDepth based on the token
-// being LEFT, one call in arrears of CurTok -- so at the moment CurTok
-// first becomes some token on a new line, g_braceDepth already reflects
-// every earlier line's net effect, but NOT yet the current token's own
-// (if the current token is itself an open/close bracket, its effect
-// applies on the NEXT call). For a line whose first token is a closing
-// bracket, that means g_braceDepth is still one too DEEP for THAT LINE's
-// own indent (it hasn't "left" the closer yet) -- Display subtracts one
-// (floored at 0) to align the closer with its opener's own indent, the
-// standard "hanging brace" convention every C-like formatter uses. Raw
-// keeps the un-adjusted value, since it's what was genuinely in effect
-// through the end of the PREVIOUS line -- correct for gap-filling
-// purposes regardless of whether THIS line happens to be a closer.
+// Raw is the depth in effect at the start of the line: what the brackets
+// left open by earlier lines give (depthOf()). Display is the line's own
+// indent: the brackets the line's LEADING closers close are taken off
+// first, so `}` lines up with the line that opened its `{`, and `});`
+// lines up with the line that opened both the `(` and the `{` -- the
+// "hanging brace" convention every C-like formatter uses. Raw keeps the
+// unadjusted value, which is what a comment or blank line just above a
+// closer must use.
 std::unordered_map<int, LineDepth> computeLineIndents(std::string_view Source) {
   std::unordered_map<int, LineDepth> LineIndent;
 
@@ -67,16 +76,36 @@ std::unordered_map<int, LineDepth> computeLineIndents(std::string_view Source) {
     SourceFilename = "<format>";
     getNextToken();
 
-    int LastSeenLine = -1;
+    // One entry per real token: its line and kind.
+    std::vector<std::pair<int, int>> Tokens;
     while (P.CurTok != TOK_EOF) {
-      int Line = Lexer.CurLoc.Line;
-      if (Line != LastSeenLine) {
-        int Raw = P.BraceDepth;
-        int Display = (isCloseBracket(P.CurTok) && Raw > 0) ? Raw - 1 : Raw;
-        LineIndent[Line] = {Display, Raw};
-        LastSeenLine = Line;
-      }
+      Tokens.emplace_back(Lexer.CurLoc.Line, P.CurTok);
       getNextToken();
+    }
+
+    std::vector<int> OpenLines;
+    for (size_t I = 0; I < Tokens.size();) {
+      int Line = Tokens[I].first;
+      int Raw = depthOf(OpenLines, OpenLines.size());
+      size_t Leading = 0;
+      while (I + Leading < Tokens.size() && Tokens[I + Leading].first == Line &&
+             isCloseBracket(Tokens[I + Leading].second))
+        ++Leading;
+      size_t Kept = OpenLines.size();
+      if (Leading > 0 && !OpenLines.empty()) {
+        size_t Closed = std::min(Leading, OpenLines.size());
+        int OpenedOn = OpenLines[OpenLines.size() - Closed];
+        Kept = OpenLines.size() - Closed;
+        while (Kept > 0 && OpenLines[Kept - 1] == OpenedOn) --Kept;
+      }
+      LineIndent[Line] = {depthOf(OpenLines, Kept), Raw};
+
+      for (; I < Tokens.size() && Tokens[I].first == Line; ++I) {
+        if (isOpenBracket(Tokens[I].second))
+          OpenLines.push_back(Line);
+        else if (isCloseBracket(Tokens[I].second) && !OpenLines.empty())
+          OpenLines.pop_back();
+      }
     }
   });
 

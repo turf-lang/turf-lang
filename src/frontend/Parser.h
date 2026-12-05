@@ -3,6 +3,7 @@
 
 #include "frontend/AST.h"
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -54,6 +55,30 @@ struct ParserState {
   // unwinds through every one, which decrements it.
   int RecursionDepth = 0;
 
+  // DX-8: when set, a statement in a block that fails to parse is reported
+  // and skipped, and the block goes on at the next statement
+  // (SkipToNextStatement()). Set only by a parse whose AST is never
+  // compiled after an error: the driver's main pass and the query facade.
+  bool RecoverStatements = false;
+  // The variable a `mut`/`immut` statement declares, set by
+  // ParseLetStatement() once it has read the name: a declaration that fails
+  // after its name still declares it (a parse-failed VarDeclExprAST), so a
+  // later use is not reported as an unknown name.
+  // DX-8: the modules whose `import` failed (E027 and the like). A later use
+  // of one (`geometry::Point`) is explained by that error and not reported.
+  std::set<std::string> MissingModules;
+  // DX-8: `pub`/`public` was rejected as a name (E087). A later `pub` that
+  // starts no declaration (`return public;`) is the same mistake again.
+  bool PubRejectedAsName = false;
+  // DX-8: where each struct type identity was first declared in this
+  // program. A second declaration (E034) does not replace its fields.
+  std::map<std::string, SourceLocation> StructDeclaredAt;
+  bool LetNameSet = false;
+  std::string LetName;
+  SourceLocation LetLoc;
+  SourceLocation LetNameLoc;
+  bool LetImmutable = false;
+
   // True only while the local-variable declaration parse reads its type
   // annotation: the one place `guess` may appear (F-GUESS-3). See ParseType().
   bool AllowGuessType = false;
@@ -61,6 +86,12 @@ struct ParserState {
   // parsed: inside it, `[N]` in a type is an array whose size is N. Set by
   // ParseFuncDef() for its whole declaration and body. See ParseType().
   std::vector<std::string> SizeParamsInScope;
+  // The type parameters (`T` in `fn<T>`) of the function being parsed, set by
+  // ParseFuncDef() like SizeParamsInScope. A lambda written in a generic
+  // function takes them as its own (F-1 phase 1): it is hoisted as `fn<T>
+  // lambda@L:C(...)` and its reference is `lambda@L:C::<T>`, so each
+  // instantiation of the function uses the lambda's matching instantiation.
+  std::vector<std::string> TypeParamsInScope;
   // LEC-003: true only while ParseCompareExpr() parses a `matches` header's
   // pattern. There `Name {` is the START of a struct pattern (`matches Point
   // { x, y }:`), not the removed struct brace-literal, so ParsePrimary()'s
@@ -155,6 +186,22 @@ int getNextToken();
 // a complete statement. Defined in ParserCore.cpp.
 SLM::DiagnosticHints MissingSemicolonHints();
 
+// Where an "Expected ';'" points: just after the statement's last token when
+// the next token starts a later line (the `;` belongs at the end of the line
+// the statement is on, not at the next declaration), else the current token.
+// Defined in ParserCore.cpp.
+SourceLocation MissingSemicolonLoc();
+
+// A lambda written the way another language writes one (`(x) => x + 1`,
+// `|x| x + 1`, `() -> {}`, `lambda x: ...`, `function(x: int) ...`): one
+// error at @p At that names the shape (@p Shape, shown in backticks) and
+// shows Turf's own spelling, `fn(x: int): int { return x + 1; }`. Defined in
+// ParserCore.cpp.
+void ReportForeignLambda(SourceLocation At, const std::string &Shape);
+
+// The Turf spelling of a lambda, for a hint: "`fn(x: int): int { return x + 1; }`".
+extern const char *const TurfLambdaExample;
+
 // The parser registers structs and enums into the current compilation's
 // symbol table (Symbols(), SymbolTable.h, F-S2), which the TypeChecker reads
 // back. Anything that parses a program -- the driver, the query facade --
@@ -185,6 +232,13 @@ bool IsTopLevelBoundaryToken(int Tok);
 // (see issue #228) so both share one resync implementation instead of two
 // that can drift apart.
 void SkipToNextTopLevelBoundary();
+
+// DX-8: after a statement in a block failed to parse, skips to where the next
+// one starts: past the `;` that ends it, or to the block's own `}`, or to a
+// statement keyword (`mut`, `immut`, `if`, `while`, `for`, `do`, `return`,
+// `compare`) on a later line than @p StmtStart, all at the block's own brace
+// depth @p BlockDepth. A lexer error in the skipped text is skipped too.
+void SkipToNextStatement(int BlockDepth, const SourceLocation &StmtStart);
 
 // FDN-003: the module whose file is currently being parsed ("" for the main
 // program file) -- the owning module every struct/enum/machine/error
@@ -263,6 +317,13 @@ std::string TurfInstallRoot();
 // it without linking against llvm::sys::fs directly.
 bool HasRawPointerCapability(const std::string &Path);
 
+// #337: the E130 hint for a file that begins with `unsafe module;` the build
+// does not honour, saying how to grant it (`--allow-unsafe-modules` in a
+// single-file compile, the root manifest's `[unsafe] allow` for a dependency).
+// Returns @p Fallback for a file with no `unsafe module;`, or one that has the
+// capability.
+std::string RawPointerHintFor(const std::string &Path, std::string Fallback);
+
 // OVH-012: true if @p Path (canonicalized) falls under THIS install's
 // `lib/std` specifically -- a strict subset of TurfInstallRoot() (excludes
 // a sibling `lib/usr` user package, which is not "stdlib" for this check's
@@ -299,6 +360,18 @@ bool ParseLeadingUnsafeModuleDecl(std::unique_ptr<ExprAST> &OutBlock);
 // ambiguous name is E090, not a file.
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile = "");
+
+// The file a module was loaded from, by its identity (`geometry/geometry` for
+// a dependency's root module), as the last import of it resolved; "" for a
+// module not loaded. ResolveModuleFile() answers for an import *name* and
+// cannot find a dependency's module by its identity, which is what a note
+// about a declaration in that module carries.
+std::string LoadedModuleFile(const std::string &Identity);
+
+// DX-7: CurTok is another language's word for `fn` (`func`, `def`, `fun`)
+// followed by a name. ParsePrimary() reports it and parses the function, so
+// a top-level loop treats it as the start of a declaration, as it does `fn`.
+bool AtForeignFunctionKeyword();
 
 // LEC-001 stage 4: the module identity the file being parsed means by the
 // module qualifier @p Spelled (`util` in `util::f()`, `util::T`). Equal to
@@ -391,5 +464,23 @@ bool WasDeclaredInsideTopLevelUnsafe(const ExprAST *Node);
 void AppendFlattenedTopLevelDecl(std::unique_ptr<ExprAST> AST,
                                  std::vector<std::unique_ptr<ExprAST>> &Target,
                                  bool RecordForSandbox);
+
+// F-1 phase 1: a lambda, `fn(x: int): int { ... }` in an expression, is an
+// unnamed top-level function. The parser builds it as a FuncDefExprAST named
+// LambdaName(its `fn`'s location), a name no program can write, and leaves a
+// VariableExprAST of that name where the lambda was, so every later pass sees
+// an ordinary private function and an ordinary function value.
+//
+// ReserveHoistedLambda() takes a slot when a lambda starts and
+// FillHoistedLambda() fills it when the lambda has parsed, so an outer lambda
+// comes before the lambdas inside it (the Resolver sees the outer one first).
+// AppendFlattenedTopLevelDecl() appends the filled slots after the
+// declaration they were written in; DiscardHoistedLambdas() drops them when
+// that declaration fails to parse.
+std::string LambdaName(const SourceLocation &FnLoc);
+bool IsLambdaName(const std::string &Name);
+size_t ReserveHoistedLambda();
+void FillHoistedLambda(size_t Slot, std::unique_ptr<ExprAST> Def);
+void DiscardHoistedLambdas();
 
 #endif

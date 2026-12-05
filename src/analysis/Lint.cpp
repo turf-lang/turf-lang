@@ -16,6 +16,7 @@
  */
 
 #include "analysis/Lint.h"
+#include "sema/Decisions.h"
 #include "analysis/AnalysisFacts.h"
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"
@@ -374,11 +375,11 @@ public:
   }
   void visitIf(IfExprAST &Node) override { LintIf(&Node); }
   void visitFuncCall(FuncCallExprAST &Node) override {
-    WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getLoc());
+    WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getLoc());
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
-    WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getNameLoc());
+    WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getNameLoc());
     ASTChildWalker::visitMethodCall(Node);
   }
 };
@@ -585,8 +586,8 @@ static void LintFor(const ForExprAST *For) {
     // start/end aren't both literals (the common case), fall back to the
     // honest "one or the other, can't tell which" phrasing.
     std::string Outcome =
-        "the loop either runs forever or never runs at all, depending on how `" +
-        VarName + "` compares to the end value.";
+        "the loop either never ends or never runs, depending on where `" + VarName +
+        "` starts.";
 
     auto *StartLit = dynamic_cast<const NumberExprAST *>(For->getStart());
     auto *EndLit = dynamic_cast<const NumberExprAST *>(For->getEnd());
@@ -598,14 +599,11 @@ static void LintFor(const ForExprAST *For) {
                         ? static_cast<double>(EndLit->getIntVal())
                         : EndLit->getDoubleVal();
       if (StartV < EndV)
-        Outcome = "the loop runs forever, because `" + VarName +
-                  "` starts below the end value and never changes.";
+        Outcome = "the loop never ends: `" + VarName + "` stays below the end value.";
       else if (StartV > EndV)
-        Outcome = "the loop runs forever, because `" + VarName +
-                  "` starts above the end value and never changes.";
+        Outcome = "the loop never ends: `" + VarName + "` stays above the end value.";
       else
-        Outcome = "the body never runs, because `" + VarName +
-                  "` already equals the end value at the start.";
+        Outcome = "the body never runs: `" + VarName + "` starts at the end value.";
     }
 
     StuckForLoopVariableWarning(For->getLoc(), VarName, Outcome).warn();
@@ -652,8 +650,14 @@ static void LintIf(const IfExprAST *If) {
   if (Branches.size() == 1 && Else &&
       !IsEffectivelyEmpty(Branches[0].Body.get()) &&
       !IsEffectivelyEmpty(Else) &&
-      CollectChangedNodeIDs(Branches[0].Body.get(), Else).empty())
-    IdenticalBranchesWarning(If->getLoc()).warn();
+      CollectChangedNodeIDs(Branches[0].Body.get(), Else).empty()) {
+    // `c give a otherwise b` is this node too, with expressions for bodies.
+    const bool Give = !dynamic_cast<const BlockExprAST *>(Branches[0].Body.get());
+    IdenticalBranchesWarning W(If->getLoc(), Give);
+    if (Give)
+      W.withLabel("the values on both sides of `otherwise` are the same");
+    W.warn();
+  }
 
   LintExpression(Else);
 }
@@ -700,12 +704,12 @@ public:
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
     if (shouldLint(Node))
-      WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getLoc());
+      WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getLoc());
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
     if (shouldLint(Node))
-      WarnIfDeprecated(Node.getResolvedCallTarget(), Node.getNameLoc());
+      WarnIfDeprecated(sem::getResolvedCallTarget(Node), Node.getNameLoc());
     ASTChildWalker::visitMethodCall(Node);
   }
 };
@@ -728,7 +732,7 @@ void LintChangedNodesOnly(ExprAST *E,
 void LintFunctionBody(const FuncDefExprAST &FD) {
   if (!FD.getBody() || TestAnnotation::find(FD))
     return;
-  const TurfType *Ret = FD.getReturnType();
+  const TurfType *Ret = sem::returnType(FD);
   if (Ret && !Ret->isVoid())
     return;
   if (!WarnsAsEmpty(FD.getBody(), FD.getLoc()))

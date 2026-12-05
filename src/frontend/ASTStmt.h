@@ -3,7 +3,6 @@
 
 #include "frontend/AST.h"
 
-
 // A single condition + body pair (used for if and each elseif)
 struct CondBranch {
   SourceLocation Loc; // location of 'if' or 'elseif' keyword
@@ -52,11 +51,16 @@ public:
   }
 };
 
-
 class BlockExprAST : public ExprAST {
   std::vector<std::unique_ptr<ExprAST>> Expressions;
+  // DX-8: a statement of this block failed to parse and was left out, so how
+  // the block ends says nothing about what was written.
+  bool LostStatement = false;
 
 public:
+  bool lostStatement() const { return LostStatement; }
+  void setLostStatement() { LostStatement = true; }
+
   BlockExprAST(std::vector<std::unique_ptr<ExprAST>> Expressions)
       : Expressions(std::move(Expressions)) {}
 
@@ -185,10 +189,6 @@ public:
   const ExprAST *getEnd() const { return End.get(); }
   const ExprAST *getStep() const { return Step.get(); }
 
-  /// Populated by the Resolver after successfully declaring the induction variable.
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedLoopVar;
-  const VariableSymbol *getResolvedLoopVar() const { return ResolvedLoopVar.get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFor(*this); }
@@ -196,7 +196,6 @@ public:
     return std::make_unique<ForExprAST>(
         Loc, VarName, CloneExprAST(Start.get()), CloneExprAST(End.get()),
         CloneExprAST(Step.get()), CloneExprAST(Body.get()));
-    // Note: ResolvedLoopVar intentionally NOT copied. ✓
   }
 };
 
@@ -224,22 +223,19 @@ public:
   bool hasIndexVar() const { return !IndexVarName.empty(); }
   ExprAST *getBody() const { return Body.get(); }
   const ExprAST *getIterable() const { return Iterable.get(); }
+  /// Where the value and index variable names are written.
+  SourceLocation ValueVarLoc, IndexVarLoc;
 
-  /// Populated by the Resolver after successfully declaring the loop
-  /// variable(s). Nulled by clone() semantics (fresh node, default nullptr).
-  /// Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedValueVar;
-  std::shared_ptr<VariableSymbol> ResolvedIndexVar;
-  const VariableSymbol *getResolvedValueVar() const { return ResolvedValueVar.get(); }
-  const VariableSymbol *getResolvedIndexVar() const { return ResolvedIndexVar.get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitForEach(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    return std::make_unique<ForEachExprAST>(
+    auto Cloned = std::make_unique<ForEachExprAST>(
         Loc, ValueVarName, IndexVarName, CloneExprAST(Iterable.get()),
         CloneExprAST(Body.get()));
-    // Note: ResolvedValueVar/ResolvedIndexVar intentionally NOT copied. ✓
+    Cloned->ValueVarLoc = ValueVarLoc;
+    Cloned->IndexVarLoc = IndexVarLoc;
+    return Cloned;
   }
 };
 
@@ -280,14 +276,6 @@ public:
 
   const SourceLocation &getLoc() const { return Loc; }
   const ExprAST *getVal() const { return Val.get(); }
-
-  /// Set by TypeChecker::visitReturn (LEC-004, FREEZE.md §6.18): this
-  /// `return`'s operand is itself a `!T` and the enclosing function returns
-  /// exactly that `!T`, so the value is returned as it is -- never unwrapped,
-  /// never wrapped a second time. Codegen can't tell this from the operand's
-  /// shape alone (`return f();` and `return g(x);` look alike whatever they
-  /// return). Nulled by clone(): a cloned tree is re-typechecked.
-  bool PassesThroughFallible = false;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitReturn(*this); }
@@ -333,29 +321,13 @@ public:
     ExprAST*             getBlock()       const { return Block.get(); }
     const SourceLocation& getLoc()         const { return Loc; }
 
-    /// The wrapped expression's success type T
-    /// (docs/architecture/errors_and_recover.md), set by
-    /// TypeChecker::visitRecoverExpr and read by Codegen -- needed there to
-    /// know how to unbox the FallibleValue's boxed successBits slot back to T's
-    /// real LLVM representation (Codegen can't derive this from the runtime
-    /// value alone, since every `!T` lowers to the SAME FallibleValue struct
-    /// regardless of T; see getFallibleValueType()'s doc comment in
-    /// Codegen.cpp). Same cross-pass-communication pattern as
-    /// ResolvedKind/ResolvedCandidates elsewhere in this file. Nulled by
-    /// clone() (a cloned tree is stale until re-typechecked).
-    TurfTypePtr ResolvedSuccessType;
-    /// Set by CFGBuilder when the run block is part of the function's CFG
-    /// (a branch from just before the statement holding this `recover`).
-    /// A pass walking that statement then leaves the block to the CFG.
-    bool BlockInCFG = false;
-
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitRecoverExpr(*this); }
     std::unique_ptr<ExprAST> clone() const override {
         return std::make_unique<RecoverExprAST>(
-            Loc, Wrapped ? Wrapped->clone() : nullptr, Kind,
-            ProduceExpr ? ProduceExpr->clone() : nullptr, BoundName,
-            Block ? Block->clone() : nullptr);
+            Loc, CloneExprAST(Wrapped.get()), Kind,
+            CloneExprAST(ProduceExpr.get()), BoundName,
+            CloneExprAST(Block.get()));
     }
 };
 
@@ -378,17 +350,10 @@ public:
     ExprAST*              getOperand() const { return Operand.get(); }
     const SourceLocation& getLoc()     const { return Loc; }
 
-    /// The operand's success type U (the type of the whole expression), set
-    /// by TypeChecker::visitTry and read by Codegen to unbox the FallibleValue's
-    /// successBits slot -- the same cross-pass channel
-    /// RecoverExprAST::ResolvedSuccessType uses, for the same reason (every
-    /// `!T` lowers to one struct regardless of T). Nulled by clone().
-    TurfTypePtr ResolvedSuccessType;
-
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitTry(*this); }
     std::unique_ptr<ExprAST> clone() const override {
-        return std::make_unique<TryExprAST>(Loc, Operand ? Operand->clone() : nullptr);
+        return std::make_unique<TryExprAST>(Loc, CloneExprAST(Operand.get()));
     }
 };
 

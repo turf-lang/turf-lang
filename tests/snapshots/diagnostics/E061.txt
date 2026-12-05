@@ -1,13 +1,12 @@
 tests/01_syntax/fail_assign_true.tr (1 error)
 
-── error at line 3, col 10 [E061 · invalid assignment target]
+● I cannot assign to a boolean literal: only a variable, a struct field or an array element can be assigned.
+  error [E061] invalid assignment target · tests/01_syntax/fail_assign_true.tr:3:10
 
-  I cannot assign to a boolean literal: only a variable, a struct field or an array element can be assigned.
+  3 │     true = 5;
+    │          ━ this cannot be assigned to
 
   Hint: Assign to a variable, a field or an element instead.
 
-  3 │     true = 5;
-    │          ^ this cannot be assigned to
-
-  Run `turf --explain E061` for more details.
+  More: turf explain E061
 

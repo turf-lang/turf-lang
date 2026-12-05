@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E202
+// EXPECT-DIAG: Turf does not declare variables with `var`.
+// EXPECT-FIX: replace 'var' with 'mut'
+// EXPECT-NO-DIAG: E102
+
+fn main(): int {
+    var count = 0;
+    count = count + 1;
+    return count - 1;
+}

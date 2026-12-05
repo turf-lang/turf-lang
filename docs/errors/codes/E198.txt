@@ -1,0 +1,30 @@
+A lambda can't change a variable it captured
+
+A lambda that uses a local of the function around it gets its own copy of that local, made when the lambda is created. Changing the copy would change nothing outside the lambda, and the next call would start from the original value again, so Turf refuses the assignment.
+
+    fn main(): int {
+        mut count = 0;
+        immut bump = fn(): void {
+            count = count + 1;     // the lambda's copy, not `count`
+        };
+        bump();
+        return count;
+    }
+
+The same holds for a field or element of a captured struct or array: the lambda holds a copy of the whole value.
+
+To share a value that the lambda changes, put it on the heap and capture the reference. The lambda's copy of a reference still points at the same object:
+
+    struct Counter { n: int }
+
+    fn main(): int {
+        mut count: &Counter = heap(Counter::default());
+        immut bump = fn(): void {
+            count.n = count.n + 1;
+        };
+        bump();
+        bump();
+        return count.n;            // 2
+    }
+
+A collection (`List`, `Map`, `Set`, `Stack`, `Queue`) works the same way: a captured `List` is the same list, so `items.push(x)` inside the lambda is seen outside it. Or return the new value from the lambda and assign it where the lambda is called.

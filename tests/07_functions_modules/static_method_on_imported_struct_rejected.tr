@@ -1,0 +1,10 @@
+// Issue #374: a static method another module adds to an imported struct
+// keeps that module's visibility rules; a private one is not callable here.
+
+import list::List;
+import static_method_on_imported_struct_module;
+
+@test(compile_error, E088, "hidden")
+fn rejects_private_static_method_on_imported_struct(): void {
+    immut n = List::hidden();
+}

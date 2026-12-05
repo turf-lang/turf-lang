@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: I cannot read `function(...)` as a function value
+// `function` spells `fn` only where a declaration starts; as a value it is recognized as a lambda attempt.
+
+fn apply(f: fn(int): int, x: int): int {
+    return f(x);
+}
+
+fn main(): int {
+    mut y: int = apply(function(x: int): int { return x + 1; }, 2);
+    return y;
+}

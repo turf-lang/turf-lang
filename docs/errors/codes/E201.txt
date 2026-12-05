@@ -1,0 +1,12 @@
+A declaration needs `mut` or `immut`
+
+Turf found a name, a `:` and a type at the start of a statement, which is how a declaration is written, but nothing before the name says whether the variable can change:
+
+    x: int = 5;          // which kind of variable is x?
+
+Every declaration starts with one of two words:
+
+    mut count: int = 0;      // `mut`: assigned again later
+    immut limit: int = 10;   // `immut`: never assigned again
+
+Pick `mut` if the program stores a new value in the variable later (`count = count + 1;`), and `immut` if it never does. When only one of them compiles, because the variable is assigned again further down, the compiler shows that one as a fix. When both would compile, the choice is yours, and it shows the hint alone: `immut` is the safer default, because the compiler then stops an accidental assignment.

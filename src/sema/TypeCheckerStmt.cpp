@@ -11,6 +11,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 
 // AST.h is needed for the full definition of every node type.
@@ -44,7 +45,7 @@ const VariableSymbol *nullableVar(const ExprAST *E) {
   const auto *VE = dynamic_cast<const VariableExprAST *>(E);
   if (!VE)
     return nullptr;
-  const VariableSymbol *Sym = VE->getResolvedSymbol();
+  const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
   return Sym && Sym->Type && Sym->Type->isNullableReference() ? Sym : nullptr;
 }
 
@@ -66,7 +67,7 @@ public:
     ASTChildWalker::visitFieldAccess(N);
   }
   void visitMethodCall(MethodCallExprAST &N) override {
-    if (N.getResolvedCallTarget() && (!N.ResolvedViaUFCS || N.UFCSLoadsReceiver))
+    if (sem::getResolvedCallTarget(N) && (!sem::resolvedViaUFCS(N) || sem::ufcsLoadsReceiver(N)))
       if (const VariableSymbol *S = nullableVar(N.getBase()))
         Uses.push_back({S, S->Name, N.getMethod(), N.getLoc(), DeferredNullableUse::Method});
     ASTChildWalker::visitMethodCall(N);
@@ -143,11 +144,59 @@ void TypeChecker::rejectDeferredNullableUse(const BlockExprAST &Block) {
   }
 }
 
+TypeChecker::StatementState TypeChecker::saveStatementState() const {
+  return {ReturnTypeStack_, FuncStack_.size(), MachineNarrowStack_.size(), LoopVarTypes_,
+          UnsafeDepth_, UnsafeUsed_.size(), InCallerLocationFunc_, CurrentFuncName_,
+          CurrentModule_};
+}
+
+void TypeChecker::restoreStatementState(const StatementState &S) {
+  ReturnTypeStack_ = S.Returns;
+  FuncStack_.resize(S.Funcs);
+  MachineNarrowStack_.resize(S.Narrow);
+  LoopVarTypes_ = S.LoopVars;
+  UnsafeDepth_ = S.Unsafe;
+  UnsafeUsed_.resize(S.UnsafeUsed);
+  InCallerLocationFunc_ = S.CallerLocation;
+  CurrentFuncName_ = S.FuncName;
+  CurrentModule_ = S.Module;
+}
+
 void TypeChecker::visitBlock(BlockExprAST &Node) {
+  if (Node.lostStatement())
+    ++AbandonedStatements_; // DX-8: the parser left a statement out
   TurfTypePtr LastTy;
   for (const auto &Expr : Node.getExpressions()) {
-    Expr->accept(*this);
-    LastTy = getType(Expr.get());
+    // DX-8: a statement the Resolver could not finish is not checked; its
+    // error already explains it.
+    if (Expr && sem::fact(*Expr, SemanticModel::Fact::ResolutionFailed)) {
+      ++AbandonedStatements_;
+      LastTy = nullptr;
+      continue;
+    }
+    if (!RecoverStatements_) {
+      Expr->accept(*this);
+      LastTy = getType(Expr.get());
+      continue;
+    }
+    // DX-8: each statement recovers on its own.
+    const StatementState Saved = saveStatementState();
+    const bool SavedRecoverActive = g_recoverActive;
+    g_recoverActive = true;
+    try {
+      Expr->accept(*this);
+      LastTy = getType(Expr.get());
+    } catch (const RecoverUnwind &) {
+      restoreStatementState(Saved);
+      ++AbandonedStatements_;
+      LastTy = nullptr;
+      // A variable whose type was to come from the failed initializer is
+      // undecided, so its uses are not reported again.
+      if (auto *VD = dynamic_cast<VarDeclExprAST *>(Expr.get()))
+        if (const auto &Sym = sem::resolvedSymbol(*VD); Sym && (!Sym->Type || Sym->Type->isGuess()))
+          Sym->Type = TurfUndecided();
+    }
+    g_recoverActive = SavedRecoverActive;
   }
   rejectDeferredNullableUse(Node);
   // The block's type is its last expression's type (or void if empty)
@@ -163,6 +212,26 @@ void TypeChecker::checkCondition(ExprAST *Cond, SourceLocation Loc,
   TurfTypePtr Ty = getType(Cond);
   if (!Ty || Ty->isBool())
     return;
+  // DX-7: `if x = 5` means `if x == 5`; `=` assigns, and its value is not a
+  // `bool`. A `bool` assignment (`if done = true`) has compiled since 2.0,
+  // so only the case that is already an error is recognized here.
+  if (const auto *Assign = dynamic_cast<const AssignmentExprAST *>(Cond)) {
+    const SourceLocation Op = Assign->getLoc();
+    SLM::DiagnosticHints Hints;
+    if (const std::string *Line = FixItSourceLine(Op);
+        Line && Op.Col >= 1 && static_cast<size_t>(Op.Col) <= Line->size() &&
+        (*Line)[Op.Col - 1] == '=' &&
+        (static_cast<size_t>(Op.Col) == Line->size() || (*Line)[Op.Col] != '=')) {
+      Hints.FixIts.push_back({Op.Line, Op.Col, Op.Col + 1, "=="});
+      Hints.FixReason = "`==` compares the two sides; `=` stores the right one in the left.";
+    }
+    reportError(Op, ErrCode::AssignmentInCondition,
+                std::string("I found `=` in the condition of `") + Construct +
+                    "`, where it stores a value instead of comparing two.",
+                {{Loc, std::string("`") + Construct + "` needs a `bool`"}},
+                "Write `==` to compare the two sides.", "", Hints);
+    return;
+  }
   // DX-5: the condition is the primary span; the keyword is what asks for a
   // `bool`.
   SLM::DiagnosticHints Hints;
@@ -311,9 +380,10 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   TurfTypePtr EndTy   = getType(Node.getEnd());
 
   // A range counts with `<` and a numeric step, so each bound is a number.
-  for (const TurfTypePtr &Bound : {StartTy, EndTy}) {
+  for (const auto &[Bound, BoundExpr] :
+       {std::pair{StartTy, Node.getStart()}, std::pair{EndTy, Node.getEnd()}}) {
     if (Bound && !Bound->isInt() && !Bound->isInt32() && !Bound->isDouble()) {
-      reportError(Node.getLoc(),
+      reportError(SpanLabels::spanOf(BoundExpr, Node.getLoc()),
                   codeForMismatch(Bound.get(), TurfInt().get(), ErrCode::TypeMismatch),
                   "A `for` range bound must be an `int`, an `int32` or a "
                   "`double`, and I found " + SpanLabels::aType(Bound.get()) + ".",
@@ -334,7 +404,7 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   // references the loop variable directly (`step x += 1`, `step x++`), and
   // visitVariable() only returns the correctly-inferred type (int or double,
   // just computed above) by checking LoopVarTypes_ FIRST -- if that lookup
-  // misses, it falls back to Node.ResolvedSymbol->Type, which is the
+  // misses, it falls back to Node.resolvedSymbol()->Type, which is the
   // Resolver's registration of the loop variable and is UNCONDITIONALLY
   // TurfInt() regardless of the range's real type (Resolver::visitFor()
   // doesn't do type inference; that's this pass's job). Visiting Step before
@@ -346,28 +416,21 @@ void TypeChecker::visitFor(ForExprAST &Node) {
   LoopVarTypes_[Node.getVarName()] = LoopVarTy;
 
   // Also commit the inferred type back onto the actual VariableSymbol the
-  // Resolver created for this loop variable (Node.ResolvedLoopVar) -- the
+  // Resolver created for this loop variable (Node.resolvedLoopVar()) -- the
   // same shared_ptr<VariableSymbol> instance every VariableExprAST reference
   // to the loop variable gets via SymTable_.lookupVariable(), so mutating it
   // here propagates everywhere, mirroring how visitVarDecl() already
-  // corrects Node.ResolvedSymbol->Type when resolving a NamedType to its
+  // corrects Node.resolvedSymbol()->Type when resolving a NamedType to its
   // real struct type.
   //
   // LoopVarTypes_ alone is NOT enough: it is TypeChecker-private bookkeeping
-  // that only affects visitVariable()'s type-CHECKING answer. Codegen's
-  // getExprType() has no knowledge of it and reads ResolvedSymbol->Type
-  // directly -- which, without this line, stays the Resolver's hardcoded
-  // TurfInt() forever. Confirmed as a real, severe consequence, not a
-  // theoretical one: `for x in 0.0..3.0 step x += 1.0 { ... }` used to
-  // compile (once the ordering fix above was applied) but then hang
-  // indefinitely at runtime, because CompoundAssignmentExprAST::codegen()
-  // trusted getExprType()'s wrong `int` answer for `x` and emitted a raw
-  // bitcast-to-i64-then-add-1-then-bitcast-back instead of CreateFAdd --
-  // incrementing the double's raw bit pattern by 1 (an ULP-scale change)
-  // instead of its value by 1.0, so the loop condition `x < 3.0` was for all
-  // practical purposes never going to become false.
-  if (Node.ResolvedLoopVar)
-    Node.ResolvedLoopVar->Type = LoopVarTy;
+  // that only affects visitVariable()'s answer, and the symbol's type is what
+  // the later passes read for the variable itself. Left at the Resolver's
+  // TurfInt(), `for x in 0.0..3.0 step x += 1.0 { ... }` hung at run time:
+  // `x += 1.0` added 1 to the double's bit pattern instead of 1.0 to its
+  // value.
+  if (sem::resolvedLoopVar(Node))
+    sem::resolvedLoopVar(Node)->Type = LoopVarTy;
 
   if (Node.getStep())
     const_cast<ExprAST *>(Node.getStep())->accept(*this);
@@ -398,7 +461,7 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   const bool IsString = IterableTy && IterableTy->isString();
 
   if (!IterableTy || (!IsString && !isArrayType(IterableTy.get()))) {
-    ForEachNonArrayError(Node.getLoc(),
+    ForEachNonArrayError(SpanLabels::spanOf(Node.getIterable(), Node.getLoc()),
                          IterableTy ? IterableTy->getName() : "unknown")
         .raise();
     setType(&Node, TurfVoid());
@@ -425,15 +488,13 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
     }
   }
 
-  // Same reasoning as visitFor(): LoopVarTypes_ is TypeChecker-private
-  // bookkeeping that only affects visitVariable()'s answer, but Codegen's
-  // independent getExprType() reads ResolvedSymbol->Type directly -- so
-  // both need to be updated, not just one.
+  // Same reasoning as visitFor(): LoopVarTypes_ only affects
+  // visitVariable()'s answer, so the symbols' types are updated too.
   LoopVarTypes_[Node.getValueVarName()] = ElemTy;
-  if (Node.ResolvedValueVar)
-    Node.ResolvedValueVar->Type = ElemTy;
-  if (Node.hasIndexVar() && Node.ResolvedIndexVar)
-    Node.ResolvedIndexVar->Type = TurfInt();
+  if (sem::resolvedValueVar(Node))
+    sem::resolvedValueVar(Node)->Type = ElemTy;
+  if (Node.hasIndexVar() && sem::resolvedIndexVar(Node))
+    sem::resolvedIndexVar(Node)->Type = TurfInt();
 
   if (Node.getBody()) {
     ControlScope Scope(*this, /*Loop=*/true);
@@ -554,7 +615,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
         if (!Compatible && RetTy->isErrorUnion() &&
             typesCompatible(RetTy.get(), Declared)) {
           Compatible = true;
-          Node.PassesThroughFallible = true;
+          sem::setFact(Node, SemanticModel::Fact::PassesThroughFallible);
         }
       } else {
         Compatible = typesCompatible(RetTy.get(), Declared) ||
@@ -580,7 +641,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                   : "Handle the failure here with `recover`, or declare this "
                     "function `" + RetTy->getName() + "` so it can pass the "
                     "error on with `return f();` or `try f()`.";
-          reportError(Node.getLoc(), ErrCode::ReturnTypeMismatch,
+          reportError(SpanLabels::spanOf(Node.getVal(), Node.getLoc()), ErrCode::ReturnTypeMismatch,
                       "I cannot return " + SpanLabels::aType(RetTy.get()) +
                           " from a function that returns " +
                           SpanLabels::aType(Declared) + ".",
@@ -605,7 +666,17 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                       "I cannot return " + SpanLabels::aType(RetTy.get()) +
                           " from a function that returns " +
                           SpanLabels::aType(Declared) + ".",
-                      Related, hintForMismatch(RetTy.get(), nullptr, "", Declared), "", Hints);
+                      Related,
+                      hintForMismatch(
+                          RetTy.get(), nullptr,
+                          FuncStack_.empty() || !FuncStack_.back()
+                              ? std::string()
+                              : hintForExpectedType(
+                                    "`" + FuncStack_.back()->getSourceName() + "` returns " +
+                                        SpanLabels::aType(Declared),
+                                    "return", RetTy.get(), Declared, /*Plural=*/false),
+                          Declared),
+                      "", Hints);
         }
       } else {
         // SEM-002 -- see visitVarDecl()'s identical comment

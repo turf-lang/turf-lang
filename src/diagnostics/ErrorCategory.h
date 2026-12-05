@@ -39,12 +39,12 @@ struct DiagnosticHints {
   // in this diagnostic that are NOT already visible by reading the pinned
   // source lines -- e.g. a `guess`-inferred local's resolved type, which the
   // declaration line itself never spells out. Sourced directly from
-  // TypeChecker::NodeTypes_/VariableSymbol::WasGuessInferred at the call
+  // the TypeChecker's inferred types/VariableSymbol::WasGuessInferred at the call
   // site that already computed them, not re-inferred here.
   std::vector<std::string> KnownTypes;
 
   // The construct a diagnostic is about, when the raise site knows it is a
-  // built-in one (`typeof`, from FuncCallExprAST::ResolvedIntrinsic): routes
+  // built-in one (`typeof`, from FuncCallExprAST::resolvedIntrinsic()): routes
   // the model to that construct's page (getCategoryDocPath()). Never derived
   // from the message text, where a program's own `fn typeof(...)` would look
   // the same.

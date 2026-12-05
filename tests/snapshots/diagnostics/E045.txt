@@ -1,13 +1,12 @@
 tests/06_structs/fail_dot_call_new.tr (1 error)
 
-── error at line 22, col 6 [E045 · constructor called on instance]
+● I cannot call `new` on an instance with `.`.
+  error [E045] constructor called on instance · tests/06_structs/fail_dot_call_new.tr:22:7
 
-  I cannot call `new` on an instance with `.`.
+  22 │     p.new(3, 4);
+     │       ━━━ a constructor is called on its type, not an instance
 
   Hint: Write `StructName::new(...)`: `new` never works through an existing instance.
 
-  22 │     p.new(3, 4);
-     │      ^ a constructor is called on its type, not an instance
-
-  Run `turf --explain E045` for more details.
+  More: turf explain E045
 

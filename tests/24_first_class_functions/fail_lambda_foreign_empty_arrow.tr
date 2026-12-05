@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: I cannot read `() -> ...` as a function value
+// An empty-parameter arrow lambda is recognized the same way, with `->`.
+
+fn apply(f: fn(int): int, x: int): int {
+    return f(x);
+}
+
+fn main(): int {
+    mut y: int = apply(() -> { return 1; }, 2);
+    return y;
+}

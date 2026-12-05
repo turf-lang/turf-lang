@@ -29,6 +29,9 @@ class InstantiationCollector;
 // used by TypeCheckerExpr.cpp's visitBinary (operator-overload candidate
 // matching) as well as TypeCheckerCall.cpp's own UFCS receiver matching.
 bool sameTypeExact(const TurfType *A, const TurfType *B);
+/// The struct @p T names (a TurfStructType, or the registered struct of a
+/// NamedType or GenericType), or null.
+const TurfStructType *defaultStructOf(const TurfType *T);
 
 // LANG-001: defined in TypeCheckerCall.cpp, next to sameTypeExact() (its
 // self operand is a deliberate, documented relaxation of that rule -- see

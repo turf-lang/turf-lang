@@ -1,6 +1,7 @@
 #ifndef SUGGESTION_INDEX_H
 #define SUGGESTION_INDEX_H
 
+#include "analysis/Algorithms.h"
 #include "frontend/Lexer.h"
 #include "sema/Builtins.h"
 
@@ -186,11 +187,30 @@ inline std::vector<std::string> suggestFromCandidates(
   }
 
   std::vector<std::pair<std::string, int>> Matches = TrieIndex.search(Query, Threshold);
+  // Ranked by the distance that counts two swapped letters as one edit, so
+  // `Piont` is one edit from `Point` and two from `int`. Only the closest
+  // candidates are offered: a farther one beside them is noise.
+  for (auto &M : Matches)
+    M.second = getDamerauLevenshteinDistance(Query, M.first);
+  // A name is offered only when at most half of the shorter of the two
+  // names differs: `Point` is not a misspelt `int`, nor `N` a misspelt `v`.
+  Matches.erase(std::remove_if(Matches.begin(), Matches.end(),
+                               [&](const auto &M) {
+                                 const size_t Shorter = std::min(Query.size(), M.first.size());
+                                 return static_cast<size_t>(M.second) * 2 > Shorter;
+                               }),
+                Matches.end());
   std::sort(Matches.begin(), Matches.end(), [](const auto &A, const auto &B) {
     if (A.second != B.second)
       return A.second < B.second;
     return A.first < B.first;
   });
+  if (!Matches.empty()) {
+    const int Best = Matches.front().second;
+    Matches.erase(std::remove_if(Matches.begin(), Matches.end(),
+                                 [&](const auto &M) { return M.second > Best; }),
+                  Matches.end());
+  }
 
   std::vector<std::string> Suggestions;
   std::unordered_set<std::string> Added;

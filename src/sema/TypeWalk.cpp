@@ -212,6 +212,12 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
     }
     return;
   }
+  // `!T` against `!int` (LG-4: a return type against the expected one).
+  if (const auto *PEU = dynamic_cast<const TurfErrorUnionType *>(Pattern.get())) {
+    if (const auto *AEU = dynamic_cast<const TurfErrorUnionType *>(Concrete.get()))
+      unify(PEU->getSuccessTypePtr(), AEU->getSuccessTypePtr(), Subst);
+    return;
+  }
   // A callback parameter's own signature (`cmp: fn(T, T): int`) unified
   // against the caller's concrete function-typed argument.
   if (const auto *PFunc = dynamic_cast<const FuncType *>(Pattern.get())) {
@@ -257,6 +263,10 @@ void collectParamOrder(const TurfTypePtr &Pattern,
     for (const auto &P : PFunc->getParamTypes())
       collectParamOrder(P, Order);
     collectParamOrder(PFunc->getReturnType(), Order);
+    return;
+  }
+  if (const auto *PEU = dynamic_cast<const TurfErrorUnionType *>(Pattern.get())) {
+    collectParamOrder(PEU->getSuccessTypePtr(), Order);
     return;
   }
 }

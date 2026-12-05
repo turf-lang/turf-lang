@@ -1,0 +1,30 @@
+TURF E200 -- CAPTURING LAMBDA PASSED TO AN EXTERN FN:
+
+CAUSE:
+  A lambda that captures a local is written as the argument of an `extern fn`
+  parameter of function type. C calls a plain function pointer and cannot
+  pass the captured values.
+
+INCORRECT:
+    extern fn atexit(f: fn(): void): int32;
+
+    fn main(): int {
+        immut name = "bye";
+        atexit(fn(): void { printline(name); });   // captures `name`
+        return 0;
+    }
+
+CORRECT (a lambda that uses only its parameters, or a named function):
+    extern fn atexit(f: fn(): void): int32;
+
+    fn main(): int {
+        atexit(fn(): void { printline("bye"); });
+        return 0;
+    }
+
+FIX:
+  Pass a named function or a lambda that uses only its parameters, and give
+  the C function what else it needs through its own arguments. A capturing
+  value passed through a variable panics when the call runs.
+
+RELATED: E198, E199.

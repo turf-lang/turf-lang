@@ -1,13 +1,13 @@
 // EXPECT-DIAG: E129
-// EXPECT-DIAG: `mk` declares the type parameter `T`, but no parameter mentions it
-// T can only be inferred from an argument; reported at the declaration
-// rather than as a missing function at codegen.
-fn<T> mk(): T {
-    mut x: T = T::default();
-    return x;
+// EXPECT-DIAG: `mk` declares the type parameter `T`, but neither a parameter nor the return type mentions it
+// A type parameter no parameter and no return type mentions could never be
+// bound by any call, so it is reported at the declaration. One that only the
+// return type mentions is checked at each call (LG-4,
+// tests/58_generic_inference/).
+fn<T> mk(): int {
+    return 0;
 }
 
 fn main(): int {
-    mut x: int = mk();
-    return x;
+    return mk();
 }

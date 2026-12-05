@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `skip:` takes the reason the test is set aside, a string
+// EXPECT-DIAG: I expected the reason the test is set aside after `skip:`, as a string that is not empty.
 // TDP-2-026: the reason is a string literal.
 @test(skip: later)
 fn a(): void {

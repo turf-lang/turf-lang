@@ -36,11 +36,11 @@ is E025, "No overload of `test::assert_eq` takes the argument types (char, char)
 
 ### `assert`
 
-`assert(cond)` fails with a canned message:
+`assert(cond)` fails with this message:
 
 ```text
-te.tr:2: Oops! An assertion failed here.
-Hint: Assertions are checks that make sure your code is running exactly as you expect. This one didn't pass.
+te.tr:2: assert failed: its condition is false.
+Hint: Give the check a message, `assert(cond, "what should hold")`, so a failure says which one it was.
 ```
 
 `assert(cond, msg)` fails with `msg` instead. Both messages start with the

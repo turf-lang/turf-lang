@@ -3,7 +3,7 @@ An annotation the declaration under it cannot carry
     @ownrship(acquires)
     pub extern fn malloc(size: int): void*;
     // ERROR [E146]: I do not know an annotation named `@ownrship`.
-    //   Hint: Write `@ownership` instead, or use one of the known annotations: @ownership, @ffi.
+    //   Hint: Write `@ownership` instead, or use one of the known annotations: `@ownership`, `@ffi`.
 
 An annotation, `@name(arguments)` written on the line before a function or an
 `extern fn`, tells the compiler a fact about that declaration. The compiler
@@ -43,31 +43,31 @@ A `@test` is malformed. `@test` marks a top-level function as a test (see the
 language reference, `@test`): it takes no parameters, returns `void` or `!void`,
 and may start with an outcome (`compile_error`, `warning`, `no_warnings`,
 `panic`, `exit`, `error`), followed by options such as `timeout: 2000`. The
-message names the rule and the hint lists the outcomes and the options:
+message names the rule and the hint shows the form to write:
 
     @test(compile_eror, E041, "x")
     fn t(): void { }
-    // 'compile_eror' is not an outcome of '@test'.
+    // I do not know the `@test` outcome `compile_eror`.
 
     @test(compile_error, E999, "x")
     fn t(): void { }
-    // 'E999' is not a code the compiler has.
+    // I do not know the code `E999`.
 
     @test(compile_error, E172, "x")
     fn t(): void { }
-    // 'E172' is a warning's code, not an error's.
+    // I expected an error's code after `compile_error`, and `E172` is a warning's.
 
     @test
     fn t(n: int): void { }
-    // A test takes no parameters.
+    // I cannot call a test that takes parameters: `turf test` calls it with none.
 
     @test
     fn t(): int { return 1; }
-    // A test returns 'void' or '!void', not 'int'.
+    // I cannot run a test that returns `int`.
 
     @test(exit, 256)
     fn t(): void { }
-    // '256' is not an exit status.
+    // I cannot use `256` as an exit status: a status is a whole number from 0 to 255.
 
     @test(error, ParseError::Gone)
     fn t(): !void { return; }

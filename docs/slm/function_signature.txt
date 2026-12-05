@@ -75,6 +75,15 @@ outside the struct body and qualified by struct name:
   Calling a method that doesn't exist on a struct, or with the wrong
   argument count/types, is a compile error, not a silent no-op.
 
+LAMBDAS (a function as a value, written where it is used):
+  immut inc: fn(int): int = fn(x: int): int { return x + 1; };
+  Same shape as a definition without the name: typed parameters, `:` and
+  the return type, a block with `return`. No `=>`, no `|x|`, no implicit
+  return. A lambda may use locals and parameters of the enclosing
+  function: it captures a copy of each when it is created, and can be
+  returned. Assigning to a captured name is E198; to share changes,
+  capture a `&T` from `heap(...)` or a `List` and write through it.
+
 COMMON MISTAKES:
 - Putting the return type between `fn` and the function name (old/other-
   language habit) instead of after the parameter list.

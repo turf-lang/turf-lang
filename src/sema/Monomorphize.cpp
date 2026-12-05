@@ -1,14 +1,18 @@
 #include "sema/Monomorphize.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h"
 #include "frontend/ASTDiff.h"
 #include "diagnostics/Errors.h"
 #include "diagnostics/ErrorsMonomorphize.h"
+#include "diagnostics/InstantiationNames.h"
 #include "frontend/Parser.h" // IsLibStdWarningLocation(): which hop of a chain is user code
 #include "resolve/Resolver.h"
 #include "resolve/SymbolTable.h" // Symbols() -- RegisterType()'s target, distinct from Resolver's own SymTable_
 #include "sema/TypeChecker.h"
-#include "sema/TypeWalk.h" // SMP-002: shared substitute() walker
+#include "sema/TypeWalk.h"
+#include <map> // SMP-002: shared substitute() walker
+#include <cctype>
 #include "sema/TypeCheckerInternal.h" // recordGenericFieldInstantiations(): a clone's own generic fields
 
 #include <algorithm>
@@ -69,6 +73,17 @@ std::string describeRequest(const InstantiationRequest &Req) {
   if (Dot == std::string::npos)
     return Key + Args;
   return Key.substr(0, Dot) + Args + Key.substr(Dot);
+}
+
+// How the user writes a call of this instantiation: `twice::<bool>(...)`
+// for a free function, whose type arguments follow `::`; a method or a
+// struct reads as describeRequest() does.
+std::string describeCallOf(const InstantiationRequest &Req) {
+  if (Req.Kind != InstantiationKind::FreeFunction || Req.TypeArgs.empty())
+    return describeRequest(Req);
+  std::string S = describeRequest(Req);
+  const size_t Open = S.find('<');
+  return S.substr(0, Open) + "::" + S.substr(Open) + "(...)";
 }
 
 std::vector<std::string>
@@ -179,15 +194,12 @@ namespace {
  * (ResolverStmt.cpp:visitVarDecl): that mechanism only ever produces
  * TurfGenericParamType("T") -- an OPEN parameter, not a concrete type --
  * because it exists to make the erasure-era, type-checked-once-generically
- * body work at all, not to specialize it. By the time the monomorphizer
- * runs, the TEMPLATE this clone came from has already been through that
- * exact substitution once (as part of the whole program's ordinary
- * resolveAll()/checkAll() pass, before sub-pass 2b.5 ever starts) -- so
- * clone() copies a body that ALREADY has TurfGenericParamType("T")
- * uniformly everywhere the Resolver's own pass put it. This walker's job
- * is the second, DIFFERENT substitution: TurfGenericParamType("T") -> a
- * REAL concrete type (e.g. IntType), which nothing else in the compiler
- * does today because nothing else needs to.
+ * body work at all, not to specialize it, and it records the open type in
+ * the SemanticModel under the template's own node (F-S3). clone() copies
+ * the types as written, NamedType("T"), and this walker writes the clone's
+ * own concrete ones (e.g. IntType): the clone is syntax the Monomorphizer
+ * builds (D-30), so its types are its own, not a decision recorded about
+ * a parsed node.
  *
  * Every other node kind is walked purely for recursion (reaching a nested
  * occurrence), never mutated. Coverage mirrors ASTDiff.h's
@@ -206,7 +218,7 @@ void substituteTypesInBody(const ExprAST *Node,
     return;
 
   if (auto *VD = const_cast<VarDeclExprAST *>(dynamic_cast<const VarDeclExprAST *>(Node))) {
-    VD->setTypePtr(substituteConcreteTypes(VD->getTypePtr(), Subst));
+    VD->setWrittenType(substituteConcreteTypes(sem::declaredTypePtr(*VD), Subst));
     substituteTypesInBody(VD->getInitializer(), Subst);
     return;
   }
@@ -224,7 +236,10 @@ void substituteTypesInBody(const ExprAST *Node,
   if (auto *V = const_cast<VariableExprAST *>(dynamic_cast<const VariableExprAST *>(Node))) {
     for (auto &T : V->TypeArgs) // LG-2: `identity::<T>`
       T = substituteConcreteTypes(T, Subst);
-    if (V->IsSizeParamRef) {
+    // A read of a size parameter (`N` in `fn<T, N: size>`): what the
+    // Resolver decided about the template's node this one was copied from.
+    const auto &Orig = ReadModel().symbol(V->getClonedFrom(), SymbolSlot::Name);
+    if (Orig && Orig->IsSizeParam) {
       auto It = Subst.find(V->getName());
       if (It != Subst.end())
         if (const auto *SV = dynamic_cast<const TurfSizeValueType *>(It->second.get()))
@@ -513,7 +528,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // `w(continue)`, infers T = void, and Codegen spun forever asking LLVM
   // for the alignment of the parameter's slot (turf-fuzz #39). `void*`
   // keeps a layout and stays accepted.
-  for (const auto &Param : Clone->getParams()) {
+  for (const auto &Param : sem::params(*Clone)) {
     const TurfType *PT = Param.Type.get();
     while (PT && isArrayType(PT))
       PT = getArrayElementType(PT);
@@ -540,7 +555,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // pure function of (base name, type arguments, source module) (§9.5),
   // so every call site rewritten to the SAME instantiation independently
   // agrees on this name -- not that anything else needs to independently
-  // compute it: every rewrite below reads it directly off Clone->ResolvedDef.
+  // compute it: every rewrite below reads it directly off Clone->resolvedDef().
   //
   // TYPE-002 (S15/D5): Entry.Request.SourceModule is passed here -- two
   // DIFFERENT modules declaring the same-named generic free function
@@ -635,8 +650,8 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // label %or.merge") -- found live, not a hypothetical. instantiatedDeclName()
   // already makes the clone's OWN name globally unique (Monomorphize.h), so
   // it needs no module qualifier at all once renamed.
-  if (Clone->ResolvedDef)
-    Clone->ResolvedDef->SourceModule.clear();
+  if (sem::resolvedDef(*Clone))
+    sem::resolvedDef(*Clone)->SourceModule.clear();
 
   // Re-typecheck the clone -- THIS is where an instantiation-site error
   // (§9.5, "where errors are reported") is discovered. A custom error
@@ -719,14 +734,29 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
     const auto Chain = Collector.chainTo(Entry);
     const size_t Anchor = anchorIndex(Chain);
 
-    std::string FullMsg = "In this instantiation: " + InnerMsg;
+    // "In this instantiation: the type `int` ...": a message opening with
+    // "The"/"An"/"A" reads on after the colon; "I" and a quoted name stay.
+    std::string Inner = InnerMsg;
+    size_t Text = 0; // past any colour codes the message starts with
+    while (Inner.compare(Text, 2, "\x1b[") == 0) {
+      const size_t End = Inner.find('m', Text);
+      if (End == std::string::npos)
+        break;
+      Text = End + 1;
+    }
+    for (const char *Lead : {"The ", "An ", "A "})
+      if (Inner.compare(Text, std::string(Lead).size(), Lead) == 0) {
+        Inner[Text] = static_cast<char>(std::tolower(static_cast<unsigned char>(Inner[Text])));
+        break;
+      }
+    std::string FullMsg = "In this instantiation: " + Inner;
     // The inner error's own hint becomes this one's; without one, say what to
     // change at the instantiation (DX-3, issue #291).
     SemanticError Err(
         Chain[Anchor]->Request.Site, FullMsg,
         !InnerHint.empty()
             ? InnerHint
-            : "Call `" + describeRequest(Entry.Request) +
+            : "Call `" + describeCallOf(Entry.Request) +
                   "` with types its body works for, or change the body of `" +
                   Entry.Request.DeclKey + "` so it accepts these types.");
     // The mistake is the inner error's (`<` on a struct is E124), not a
@@ -766,12 +796,12 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // missed a TurfGenericParamType, this fails immediately, at the exact
   // clone that produced it, rather than later and further away at whatever
   // Codegen call site first happens to touch it.
-  for (const auto &P : Clone->getParams())
+  for (const auto &P : sem::params(*Clone))
     assert(!dynamic_cast<const TurfGenericParamType *>(P.Type.get()) &&
           "INV-GEN-1 violated: a monomorphized clone's own parameter is "
           "still a TurfGenericParamType after substitution. This is a "
           "compiler bug.");
-  assert(!dynamic_cast<const TurfGenericParamType *>(Clone->getReturnType()) &&
+  assert(!dynamic_cast<const TurfGenericParamType *>(sem::returnType(*Clone)) &&
         "INV-GEN-1 violated: a monomorphized clone's own return type is "
         "still a TurfGenericParamType after substitution. This is a "
         "compiler bug.");
@@ -783,7 +813,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // concrete function/method. Safe to append while the caller's loop keeps
   // running (nothing else iterates PrePassASTs until 2c starts, strictly
   // after sub-pass 2b.5 returns).
-  auto ClonedSymbol = Clone->ResolvedDef; // set by PreR.resolve() above
+  auto ClonedSymbol = sem::resolvedDef(*Clone); // set by PreR.resolve() above
   PrePassASTs.push_back(std::move(ClonedUP));
   return ClonedSymbol;
 }
@@ -800,20 +830,20 @@ void retargetOperatorSite(ExprAST *Site, const std::string &DeclKey,
                           const std::shared_ptr<ResolverFunctionSymbol> &Clone) {
   if (auto *AA = dynamic_cast<ArrayAccessExprAST *>(Site)) {
     if (DeclKey == OperatorIndexSetName())
-      AA->ResolvedIndexSetTarget = Clone;
+      sem::setIndexSetTarget(*AA, Clone);
     else
-      AA->ResolvedIndexGetTarget = Clone;
+      sem::setIndexGetTarget(*AA, Clone);
   } else if (auto *B = dynamic_cast<BinaryExprAST *>(Site)) {
     if (DeclKey == operatorFunctionName('!'))
-      B->ResolvedNotOperatorTarget = Clone;
+      sem::setNotOperatorTarget(*B, Clone);
     else
-      B->ResolvedOperatorTarget = Clone;
+      sem::setOperatorTarget(*B, Clone);
   } else if (auto *U = dynamic_cast<UnaryExprAST *>(Site)) {
-    U->ResolvedOperatorTarget = Clone;
+    sem::setOperatorTarget(*U, Clone);
   } else if (auto *CA = dynamic_cast<CompoundAssignmentExprAST *>(Site)) {
-    CA->ResolvedOperatorTarget = Clone;
+    sem::setOperatorTarget(*CA, Clone);
   } else if (auto *P = dynamic_cast<PostfixExprAST *>(Site)) {
-    P->ResolvedOperatorTarget = Clone;
+    sem::setOperatorTarget(*P, Clone);
   }
 }
 
@@ -832,11 +862,11 @@ void retargetOperatorSite(ExprAST *Site, const std::string &DeclKey,
 void rewriteNewFuncCallSites(InstantiationEntry &Entry) {
   for (size_t i = Entry.SitesRewritten; i < Entry.Sites.size(); ++i) {
     if (auto *FC = dynamic_cast<FuncCallExprAST *>(Entry.Sites[i]))
-      FC->ResolvedCallTarget = Entry.ClonedSymbol;
+      sem::setResolvedCallTarget(*FC, Entry.ClonedSymbol);
     else if (auto *VE = dynamic_cast<VariableExprAST *>(Entry.Sites[i]))
-      VE->ResolvedFunctionRef = Entry.ClonedSymbol; // a generic fn as a value
+      sem::setResolvedFunctionRef(*VE, Entry.ClonedSymbol); // a generic fn as a value
     else if (auto *MC = dynamic_cast<MethodCallExprAST *>(Entry.Sites[i]))
-      MC->ResolvedCallTarget = Entry.ClonedSymbol; // `x.f()`, a generic fn via UFCS
+      sem::setResolvedCallTarget(*MC, Entry.ClonedSymbol); // `x.f()`, a generic fn via UFCS
     else
       retargetOperatorSite(Entry.Sites[i], Entry.Request.DeclKey,
                            Entry.ClonedSymbol);
@@ -850,7 +880,7 @@ void rewriteNewFuncCallSites(InstantiationEntry &Entry) {
 void rewriteNewMethodCallSites(InstantiationEntry &Entry) {
   for (size_t i = Entry.SitesRewritten; i < Entry.Sites.size(); ++i) {
     if (auto *MC = dynamic_cast<MethodCallExprAST *>(Entry.Sites[i]))
-      MC->ResolvedCallTarget = Entry.ClonedSymbol;
+      sem::setResolvedCallTarget(*MC, Entry.ClonedSymbol);
   }
   Entry.SitesRewritten = Entry.Sites.size();
 }
@@ -944,7 +974,7 @@ bool drainFreeFunctionRequests(
     // LEC-006: not for an operator. Its first parameter is just its first
     // operand, and the operator's own name says it is not a method -- an
     // operand a user happened to call `self` must still be instantiated.
-    if (!Template->getParams().empty() && Template->getParams()[0].Name == "self" &&
+    if (!sem::params(*Template).empty() && sem::params(*Template)[0].Name == "self" &&
         Template->getName().rfind("operator", 0) != 0)
       continue;
 
@@ -962,18 +992,27 @@ bool drainFreeFunctionRequests(
 
     // Clone, then substitute concrete types throughout: signature first
     // (Params/ReturnType -- direct field access, no walker needed), then
-    // the body (the walker above). The template's OWN Params/ReturnType/
-    // body already carry TurfGenericParamType uniformly (the whole
-    // program's ordinary resolveAll()/checkAll() already ran over it
-    // before sub-pass 2b.5 starts) -- clone() copies that state verbatim,
-    // so there is no NamedType("T") left anywhere in the clone to worry
-    // about; only TurfGenericParamType("T").
+    // the body (the walker above). clone() copies the template's types as
+    // written, with NamedType("T") for a type parameter (the Resolver's
+    // TurfGenericParamType("T") is recorded in the SemanticModel, under the
+    // template's nodes); substituteConcreteTypes() replaces either form.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-    for (auto &Param : Clone->getParamsMut())
+    for (auto &Param : Clone->mutWrittenParams())
       Param.Type = substituteConcreteTypes(Param.Type, Subst);
-    Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
+    Clone->setWrittenReturnType(substituteConcreteTypes(sem::returnTypePtr(*Clone), Subst));
     substituteTypesInBody(Clone->getBody(), Subst);
+    // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::captures()).
+    // The clone is a new node: it gets the template's, without the
+    // template's symbols (the Resolver makes the clone's own), substituted.
+    for (const auto &C : sem::captures(*Template))
+      sem::mutCaptures(*Clone).push_back({C.Name, C.Type, C.OuterImmutable, nullptr, nullptr});
+    for (auto &C : sem::mutCaptures(*Clone))
+      C.Type = substituteConcreteTypes(C.Type, Subst);
+    if (const auto *Seen = lambdaCaptureTypes(Template, Entry.Request.TypeArgs))
+      for (size_t I = 0; I < sem::captures(*Clone).size() && I < Seen->size(); ++I)
+        if ((*Seen)[I])
+          sem::mutCaptures(*Clone)[I].Type = (*Seen)[I];
 
     auto ClonedSymbol = finishInstantiation(Template, Clone, std::move(ClonedUP),
                                             Entry, PrePassASTs, Collector, PreR);
@@ -1058,7 +1097,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
 
   auto ClonedUP = CloneExprAST(Template);
   auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
-  auto &Params = Clone->getParamsMut();
+  auto &Params = Clone->mutWrittenParams();
 
   // Substitute every param EXCEPT self (index 0) -- self's OWN type is
   // handled separately, below, and differently (never through Subst: a
@@ -1066,7 +1105,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
   // Subst to find in the first place).
   for (size_t i = 1; i < Params.size(); ++i)
     Params[i].Type = substituteConcreteTypes(Params[i].Type, Subst);
-  Clone->setReturnType(substituteConcreteTypes(Clone->getReturnTypePtr(), Subst));
+  Clone->setWrittenReturnType(substituteConcreteTypes(sem::returnTypePtr(*Clone), Subst));
   substituteTypesInBody(Clone->getBody(), Subst);
 
   if (StructOwnParamCount > 0 && !Params.empty() && Params[0].Name == "self") {
@@ -1145,7 +1184,7 @@ bool drainMethodRequests(
     }
     FuncDefExprAST *Template = DirectTemplate ? DirectTemplate : RegIt->second;
 
-    if (Template->getParams().empty() || Template->getParams()[0].Name != "self") {
+    if (sem::params(*Template).empty() || sem::params(*Template)[0].Name != "self") {
       // Should be unreachable: a Method-kind request is only ever recorded
       // from visitMethodCall's struct-INSTANCE branch (TypeCheckerCall.cpp),
       // which only ever resolves to a real, non-static struct method --
@@ -1279,7 +1318,7 @@ bool drainConstructorRequests(
 
     // LEC-006: an operator is never struct-bound, whatever its first operand
     // is called -- drainFreeFunctionRequests() owns it.
-    if (Template->getParams().empty() || Template->getParams()[0].Name != "self" ||
+    if (sem::params(*Template).empty() || sem::params(*Template)[0].Name != "self" ||
         Template->getName().rfind("operator", 0) == 0)
       continue; // Not struct-bound -- drainFreeFunctionRequests()'s job.
 
@@ -1433,17 +1472,14 @@ bool drainStructRequests(
     for (size_t i = 0; i < TypeParams.size() && i < Entry.Request.TypeArgs.size(); ++i)
       Subst[TypeParams[i]] = Entry.Request.TypeArgs[i];
 
-    // Clone, then substitute every field's type concretely. The template's
-    // OWN Fields already carry TurfGenericParamType uniformly (the whole
-    // program's ordinary resolveAll() already ran Resolver::visitStructDecl()
-    // over it before sub-pass 2b.5 starts, the same way a FuncDefExprAST
-    // template's Params/body already do -- see drainFreeFunctionRequests()'s
-    // own comment), so substituteConcreteTypes() (its first branch already
-    // handles TurfGenericParamType directly) is all that's needed -- no
-    // separate body walker: a struct has no body, only a flat field list.
+    // Clone, then substitute every field's type concretely. clone() copies
+    // the template's fields as written, NamedType("T") for a type parameter
+    // (the resolved ones are the template's registered TurfStructType's,
+    // F-S3), and substituteConcreteTypes() replaces it -- no separate body
+    // walker: a struct has no body, only a flat field list.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<StructDeclExprAST *>(ClonedUP.get());
-    for (auto &Field : Clone->getFieldsMut())
+    for (auto &Field : Clone->mutWrittenFields())
       Field.Type = substituteConcreteTypes(Field.Type, Subst);
     // `void` as a type argument is fine while the struct only points at it
     // (`PoolHeader<void*>`, a `p: T*` field), but a field whose type BECOMES
@@ -1481,6 +1517,7 @@ bool drainStructRequests(
     // clone (below) treats it as fully concrete, same contract as
     // FuncDefExprAST::clearTypeParams() (S12a).
     Clone->setName(instantiatedDeclName(Entry.Request.DeclKey, Entry.Request.TypeArgs));
+    recordInstantiationDisplayName(Clone->getName(), describeRequest(Entry.Request));
     Clone->clearTypeParams();
 
     // Per-instantiation acyclicity -- BEFORE registering the new type, so a
@@ -1557,6 +1594,32 @@ bool drainStructRequests(
     DidWork = true;
   }
   return DidWork;
+}
+
+namespace {
+std::map<std::pair<const FuncDefExprAST *, std::string>, std::vector<TurfTypePtr>> &
+lambdaCaptureTable() {
+  static std::map<std::pair<const FuncDefExprAST *, std::string>, std::vector<TurfTypePtr>> T;
+  return T;
+}
+std::string typeArgsKey(const std::vector<TurfTypePtr> &TypeArgs) {
+  std::string K;
+  for (const auto &T : TypeArgs)
+    K += (T ? T->getMangledName() : std::string("?")) + "|";
+  return K;
+}
+} // namespace
+
+void recordLambdaCaptureTypes(const FuncDefExprAST *Template,
+                              const std::vector<TurfTypePtr> &TypeArgs,
+                              std::vector<TurfTypePtr> Types) {
+  lambdaCaptureTable()[{Template, typeArgsKey(TypeArgs)}] = std::move(Types);
+}
+
+const std::vector<TurfTypePtr> *lambdaCaptureTypes(const FuncDefExprAST *Template,
+                                                   const std::vector<TurfTypePtr> &TypeArgs) {
+  auto It = lambdaCaptureTable().find({Template, typeArgsKey(TypeArgs)});
+  return It == lambdaCaptureTable().end() ? nullptr : &It->second;
 }
 
 } // namespace Monomorphize

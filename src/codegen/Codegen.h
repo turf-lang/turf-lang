@@ -59,6 +59,8 @@ struct VarInfo {
 // Symbol Table: Maps variables to their memory locations (AllocaInst)
 extern std::map<std::string, VarInfo> NamedValues;
 
+class FuncDefExprAST;
+
 // Helper function to initialize the tools
 void InitializeModule();
 // Helper function to create an alloca instruction
@@ -70,6 +72,29 @@ llvm::Type *getLLVMType(const TurfType *Type);
 // The LLVM shape of an unsized `T[]` parameter: `{ ptr data, i64 length }`
 // (issue #260). Field 0 is the first element, field 1 the element count.
 llvm::StructType *getSliceLLVMType();
+// F-1 phase 2 (#368, FREEZE F-FN-4): the LLVM shape of a Turf function value,
+// `{ ptr code, ptr env }`. A value with no environment (a named function, a
+// lambda that captures nothing) has a null env and code is an ordinary C
+// function pointer; with an environment, code takes it as a hidden last
+// argument. A C-facing position (an `extern fn`'s parameter or return) is the
+// code pointer alone.
+llvm::StructType *getFnValueLLVMType();
+llvm::Value *MakeFnValue(llvm::Value *Code, llvm::Value *Env);
+// The environment block of @p Lambda, whose function is @p FnName: an
+// identified struct of its captures' types (FuncDefExprAST::Captures), so
+// EmitAllTurfTypeDescs() gives it a descriptor.
+llvm::StructType *getLambdaEnvLLVMType(const FuncDefExprAST &Lambda,
+                                       const std::string &FnName);
+// Calls the function value @p FnVal, of Turf type @p FT, with @p Args already
+// cast to its parameter types: code(args) when env is null, else
+// code(args, env).
+llvm::Value *CallFnValue(llvm::Value *FnVal, const FuncType *FT,
+                         const std::vector<llvm::Value *> &Args);
+// The code pointer C receives for the function value @p FnVal, which panics
+// if it has an environment (a capturing lambda reached C through a variable;
+// one written at the call is E200). @p CalleeName names the C function.
+llvm::Value *FnValueToCPointer(llvm::Value *FnVal, const std::string &CalleeName,
+                               SourceLocation Loc);
 // Builds the slice a `T[]` parameter receives from the argument expression
 // @p Arg (a `T[N]` array or another `T[]`). See its definition
 // (CodegenArray.cpp) for why the argument's own storage is shared, not copied.

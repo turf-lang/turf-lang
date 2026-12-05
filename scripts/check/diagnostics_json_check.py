@@ -25,6 +25,10 @@ file's own directory, and fails when
     does not build and test the fixture project through them, turfc and the
     schema disagree on a graph with an unknown package key, or (when build/turf
     exists) what `turf graph` prints for examples/plotter does not match.
+  - `--error-limit <n>` (DX-8) does not bound the text and the JSON form
+    alike: the first n errors, then (text only) how many were not shown; 0
+    prints every one, the default is 20, and a value that is not a whole
+    number is a usage error.
   - `turfc --registry-json` (IF-3) does not match
     docs/reference/schemas/diagnostic-registry.schema.json, lists a code
     twice, gives a code that is not retired no explanation, or differs from
@@ -64,7 +68,8 @@ REGISTRY_SAMPLE = ROOT / "docs/reference/schemas/diagnostic-registry-sample.json
 REGISTRY_SAMPLE_CODES = ["E041", "E165", "E188", "E013"]
 FIXTURES = ROOT / "docs/reference/schemas/diagnostics-fixtures"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-HEADER = re.compile(r"^── (error|warning)\b[^\[]*(?:\[(E\d{3}))?")
+# The second line of a diagnostic: `  error [E042] unknown type · f.tr:3:12`.
+HEADER = re.compile(r"^  (error|warning)(?: \[(E\d{3})\]|$| ·)")
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool,
          "null": type(None)}
 
@@ -169,6 +174,42 @@ def fixture_output(compiler, source):
                           "--diagnostics=json"], cwd=ROOT, env=env,
                          capture_output=True, text=True, timeout=120)
     return out.stderr
+
+
+def check_error_limit(compiler):
+    """DX-8: --error-limit over a file with 25 independent errors."""
+    problems = []
+    env = dict(os.environ)
+    env.pop("TURF_HOME", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "many.tr"
+        src.write_text("".join(f"fn f{i}(): int {{ immut b: bool = {i}; return 0; }}\n"
+                               for i in range(25)) + "fn main(): int { return 0; }\n")
+
+        def go(*extra):
+            out = subprocess.run([compiler, src.name, "--check", *extra], cwd=tmp, env=env,
+                                 capture_output=True, text=True, timeout=120)
+            return out.returncode, ANSI.sub("", out.stderr)
+
+        for extra, shown, trailer in ((("--error-limit", "3"), 3, "22 more are not shown"),
+                                      ((), 20, "5 more are not shown"),
+                                      (("--error-limit", "0"), 25, None)):
+            status, err = go(*extra)
+            count = sum(1 for l in err.splitlines() if HEADER.match(l))
+            if status != 1 or count != shown:
+                problems.append(f"--error-limit {extra}: exit {status}, {count} errors shown, want 1 and {shown}")
+            if trailer and trailer not in err:
+                problems.append(f"--error-limit {extra}: no '{trailer}'")
+            if not trailer and "not shown" in err:
+                problems.append(f"--error-limit {extra}: says errors were not shown")
+        status, err = go("--error-limit", "3", "--diagnostics=json")
+        lines = [l for l in err.splitlines() if l.strip()]
+        if status != 1 or len(lines) != 3:
+            problems.append(f"--error-limit 3 --diagnostics=json: exit {status}, {len(lines)} lines, want 1 and 3")
+        status, _ = go("--error-limit", "x")
+        if status != 2:
+            problems.append(f"--error-limit x: exit {status}, want 2 (usage)")
+    return [f"error limit: {p}" for p in problems]
 
 
 def check_manifest(compiler):
@@ -353,7 +394,8 @@ def main():
 
     failed = 0
     if not args.write:
-        for p in (check_manifest(compiler) + check_unsafe_report(compiler) +
+        for p in (check_manifest(compiler) + check_error_limit(compiler) +
+                  check_unsafe_report(compiler) +
                   check_package_graphs(compiler) + check_registry(compiler)):
             print(f"FAIL {p}")
             failed += 1

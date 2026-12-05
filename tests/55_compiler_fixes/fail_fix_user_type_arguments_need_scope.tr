@@ -1,0 +1,23 @@
+// EXPECT-DIAG: E110
+// EXPECT-DIAG: the type arguments of a generic function are written after `::`
+// EXPECT-FIX: insert '::' after 'less'
+// LG-7: `less<P>(a, b)` with a user type. `P` could be an operand, but the
+// `(a, b)` after `>` cannot: Turf has no tuples, so this is never
+// `(less < P) > (a, b)`.
+
+struct P {
+    x: int
+}
+
+fn<T> less(a: T, b: T): bool {
+    return true;
+}
+
+fn main(): int {
+    immut p = P::default();
+    immut r: bool = less<P>(p, p);
+    if r {
+        return 0;
+    }
+    return 1;
+}

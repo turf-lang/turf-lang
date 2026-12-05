@@ -1,0 +1,16 @@
+// Companion for static_method_on_imported_struct*.tr (issue #374): static
+// methods this module adds to `list::List`, a struct it imports but does
+// not own. `pair_of` is public, `hidden` is not.
+
+import list::List;
+
+pub static fn<T> List.pair_of(a: T, b: T): List<T> {
+    mut out: List<T> = List<T>::default();
+    out.push(a);
+    out.push(b);
+    return out;
+}
+
+static fn List.hidden(): int {
+    return 1;
+}

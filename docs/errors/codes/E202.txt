@@ -1,0 +1,10 @@
+Turf declares variables with `mut` or `immut`
+
+The declaration starts with a word from another language: `let`, `var`, `const`, `val`, `auto`, `let mut`, or the `name := value` of Go. Turf writes every declaration with one of two words:
+
+    mut count = 0;           // assigned again later
+    immut limit: int = 3;    // never assigned again
+
+Where the other language's word already says which one it means, the compiler shows the fix: `var` and `let mut` become `mut`, `const` and `val` become `immut`. `let` and `auto` mean different things in different languages, and `:=` says nothing, so the compiler shows a fix only when just one of the two compiles (the variable is assigned again later, so it must be `mut`).
+
+A C-style `const int x = 5;` is two mistakes on one line, the word and the type before the name, and the fix mends both: `immut x: int = 5;`.

@@ -32,9 +32,7 @@
 #      walker in src/sema/TypeWalk.h (INV-GEN-2). A bare
 #      `dynamic_cast<const TurfGenericParamType` elsewhere in src/ or include/
 #      is a hand-rolled copy of it. Excluded: the INV-GEN-1 assertions
-#      (`assert(!dynamic_cast<...>)`, which check that none reaches Codegen)
-#      and CodegenCore.cpp, whose getExprType() has its own type inference
-#      over raw `const TurfType*` (INVARIANTS.md, INV-GEN-2).
+#      (`assert(!dynamic_cast<...>)`, which check that none reaches Codegen).
 #   7. The front end's state save/restore hooks are called only by the query
 #      facade, src/tooling/AnalysisFacade.cpp (INV-API-1).
 #
@@ -136,13 +134,12 @@ echo -e "\n${BOLD}6. dynamic_cast<TurfGenericParamType> only in TypeWalk (INV-GE
 GEN_HITS=$(grep -rn "dynamic_cast<const TurfGenericParamType" src/ include/ 2>/dev/null \
            | grep -vE ':\s*(//|\*)' \
            | grep -v "^src/sema/TypeWalk\.cpp:" | grep -v "^src/sema/TypeWalk\.h:" \
-           | grep -v "^src/codegen/CodegenCore\.cpp:" \
            | grep -v "assert(!dynamic_cast<const TurfGenericParamType")
 if [ -n "$GEN_HITS" ]; then
-  fail "dynamic_cast<const TurfGenericParamType found outside TypeWalk/CodegenCore/an INV-GEN-1 assertion -- route it through TypeWalk::containsOpenParam() instead:"
+  fail "dynamic_cast<const TurfGenericParamType found outside TypeWalk/an INV-GEN-1 assertion -- route it through TypeWalk::containsOpenParam() instead:"
   echo "$GEN_HITS" | sed 's/^/       /'
 else
-  pass "every dynamic_cast<const TurfGenericParamType is in TypeWalk, an INV-GEN-1 assertion, or the documented CodegenCore.cpp exception"
+  pass "every dynamic_cast<const TurfGenericParamType is in TypeWalk or an INV-GEN-1 assertion"
 fi
 
 # ── 7. INV-API-1: only the query facade isolates a compile ─────────────────

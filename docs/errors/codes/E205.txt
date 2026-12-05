@@ -1,0 +1,9 @@
+Turf converts with `to`
+
+The value is converted the way C, Java or Python write it: a type in parentheses before it, `(int)d`, or the type called like a function, `int(d)`. Turf writes the value, then `to`, then the type:
+
+    immut d: double = 2.5;
+    immut n: int = d to int;          // not (int)d or int(d)
+    io::printline(n to string);       // not (string)n or str(n)
+
+`to` binds less tightly than arithmetic, so a conversion inside a bigger expression goes in parentheses: `"n=" + (n to string)`. The fix writes them where they are needed.

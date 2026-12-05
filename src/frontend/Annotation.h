@@ -64,6 +64,28 @@ struct Annotation {
   }
 };
 
+/// The argument a validator's last complaint is about. A validator sets it
+/// before it returns a problem with one argument; the Resolver clears it
+/// before each validation and underlines it when it is set (else the `@`).
+inline SourceLocation &annotationProblemAt() {
+  static SourceLocation At;
+  return At;
+}
+
+/// The hint for a validator's last complaint, when it has one of its own (the
+/// Resolver clears it before each validation and uses it in place of the
+/// annotation's general hint). annotationProblem() sets it and returns the
+/// message, so a validator writes `return annotationProblem(Msg, Hint);`.
+inline std::string &annotationProblemHint() {
+  static std::string Hint;
+  return Hint;
+}
+inline std::string annotationProblem(std::string Message, std::string Hint) {
+  annotationProblemHint() = std::move(Hint);
+  return Message;
+}
+
+
 /// Mixin for every declaration an annotation may precede (a function or an
 /// `extern fn`), beside VisibleDecl. Repeatable: one declaration may carry
 /// several annotations, including several of the same name.

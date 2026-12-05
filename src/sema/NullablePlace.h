@@ -8,6 +8,7 @@
 #pragma once
 
 #include "frontend/AST.h"
+#include "sema/Decisions.h"
 
 #include <cstdint>
 #include <optional>
@@ -43,7 +44,7 @@ inline std::optional<std::string> fieldPathKey(const ExprAST *E) {
   const auto *Root = dynamic_cast<const VariableExprAST *>(Base);
   if (!Root)
     return std::nullopt;
-  if (const auto *Sym = Root->getResolvedSymbol())
+  if (const auto *Sym = sem::getResolvedSymbol(*Root))
     return std::to_string(reinterpret_cast<std::uintptr_t>(Sym)) + Fields;
   if (Root->getName() == "self")
     return "self" + Fields;
@@ -52,7 +53,7 @@ inline std::optional<std::string> fieldPathKey(const ExprAST *E) {
 
 /// The root variable's key, the prefix of every path through it.
 inline std::optional<std::string> rootKey(const VariableExprAST *V) {
-  if (const auto *Sym = V->getResolvedSymbol())
+  if (const auto *Sym = sem::getResolvedSymbol(*V))
     return std::to_string(reinterpret_cast<std::uintptr_t>(Sym));
   if (V->getName() == "self")
     return std::string("self");

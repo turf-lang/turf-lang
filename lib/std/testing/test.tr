@@ -70,7 +70,7 @@ pub fn fail(msg: string): void {
 // forward-vs-stamp mechanism this relies on).
 @caller_location
 pub fn assert(cond: bool): void {
-    assert(cond, "Oops! An assertion failed here.\nHint: Assertions are checks that make sure your code is running exactly as you expect. This one didn't pass.");
+    assert(cond, "assert failed: its condition is false.\nHint: Give the check a message, `assert(cond, \"what should hold\")`, so a failure says which one it was.");
 }
 
 @caller_location

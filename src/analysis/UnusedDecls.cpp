@@ -2,6 +2,7 @@
 // binary's root file. See UnusedDecls.h.
 
 #include "analysis/UnusedDecls.h"
+#include "sema/Decisions.h"
 
 #include "diagnostics/Errors.h"
 #include "frontend/ASTChildWalker.h"
@@ -57,22 +58,22 @@ public:
     ASTChildWalker::visitFuncDef(Node);
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
-    for (const auto &C : Node.getResolvedCandidates())
+    for (const auto &C : sem::callCandidates(Node))
       use(C.get());
-    use(Node.getResolvedCallTarget());
+    use(sem::getResolvedCallTarget(Node));
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
-    use(Node.getResolvedCallTarget());
+    use(sem::getResolvedCallTarget(Node));
     // Inside a generic body (`a.get()` with `a: T`) the call is resolved only
     // in each instantiation, which this walk does not see: any method of
     // that name counts as used.
-    if (!Node.getResolvedCallTarget())
+    if (!sem::getResolvedCallTarget(Node))
       UsedMethodNames.insert(Node.getMethod());
     ASTChildWalker::visitMethodCall(Node);
   }
   void visitVariable(VariableExprAST &Node) override {
-    use(Node.ResolvedFunctionRef.get());
+    use(sem::resolvedFunctionRef(Node).get());
   }
   void visitModuleImport(ModuleImportExprAST &Node) override {
     const std::string SavedFile = File;

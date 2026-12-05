@@ -18,6 +18,11 @@ Either the branches really are the same, in which case the `if` can be dropped a
         printline("small");
     }
 
+The same goes for the two values of a `give ... otherwise`:
+
+    immut k: int = 3;
+    immut v: int = (k > 1 give k otherwise k);   // WARNING: Both values of this `give ... otherwise` are the same.
+
 Turf compares the two bodies statement by statement, so differences in spacing or comments do not count. Only a plain `if` / `else` is checked, not a longer `elseif` chain.
 
 This is a warning, not an error -- compilation still succeeds. To silence it for a whole build, set its lint level to allow: `turf build --allow E168` (or `[lints] E168 = "allow"` in turf.toml).

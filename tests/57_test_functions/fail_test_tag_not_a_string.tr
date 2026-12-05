@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `tag:` takes a string or a list of strings
+// EXPECT-DIAG: I expected a string, or a list of strings, none of them empty, after `tag:`.
 // TDP-2-026: tags are strings, `["net"]`, not words.
 @test(tag: [net])
 fn a(): void {

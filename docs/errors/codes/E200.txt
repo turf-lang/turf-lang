@@ -1,0 +1,32 @@
+A lambda passed to a C function can't capture values
+
+An `extern fn` parameter of a function type is a plain C function pointer. C calls it with only the arguments it was declared with, so there is nowhere to pass the values a lambda captured.
+
+    unsafe module;
+
+    extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr): int32): void;
+
+    fn main(): int {
+        mut v: int[3] = [3, 1, 2];
+        immut sign = -1;
+        qsort(&v[0] to ptr, 3, 8, fn(a: ptr, b: ptr): int32 {
+            return (((a to int*)[0] - (b to int*)[0]) * sign) to int32;   // captures `sign`
+        });
+        return 0;
+    }
+
+Pass a named function or a lambda that uses only its own parameters. Hand the C function anything else it needs through its own arguments (many C APIs take a `void *` "user data" argument for exactly this):
+
+    unsafe module;
+
+    extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr): int32): void;
+
+    fn main(): int {
+        mut v: int[3] = [3, 1, 2];
+        qsort(&v[0] to ptr, 3, 8, fn(a: ptr, b: ptr): int32 {
+            return ((b to int*)[0] - (a to int*)[0]) to int32;
+        });
+        return 0;
+    }
+
+A function value that reaches a C function through a variable or a parameter is checked when the call runs: one that captures values stops the program with a panic.

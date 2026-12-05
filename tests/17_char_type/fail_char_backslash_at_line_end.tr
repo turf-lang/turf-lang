@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E099
+// EXPECT-DIAG: I found a char literal that is never closed.
+// EXPECT-DIAG: E087
+// EXPECT-DIAG: fail_char_backslash_at_line_end.tr:9:1
+// `'\` at the end of a line is an unclosed char literal; the newline is not
+// read as its escape, so the next line keeps its own line number.
+mut c: char = '\
+
+mut d: double = 1e3;
+
+fn main(): int {
+    return 0;
+}

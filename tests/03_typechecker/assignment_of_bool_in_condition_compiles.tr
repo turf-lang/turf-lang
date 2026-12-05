@@ -1,0 +1,11 @@
+// DX-7: E203 is raised only for an assignment that is not a `bool`. A `bool`
+// assignment in a condition has compiled since 2.0 (`tests/compat/2.0/`
+// rule: a 2.x minor never rejects what 2.0 accepted), and still does: it
+// stores `true` in `finished`, then tests it.
+fn main(): int {
+    mut finished: bool = false;
+    if finished = true {
+        return 0;
+    }
+    return 1;
+}

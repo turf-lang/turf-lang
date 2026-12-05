@@ -1,0 +1,24 @@
+A lambda can't keep a reference to a local variable
+
+A lambda's captured values live in a block on the heap, and the lambda can be returned or stored and called after the function that made it has returned. A reference into that function's own locals would then point at memory that has been reused, so Turf refuses the capture.
+
+    struct Point { x: int }
+
+    fn make(): fn(): int {
+        mut p: Point = Point::default();
+        immut r: &Point = &p;
+        return fn(): int { return r.x; };   // `p` is gone when make() returns
+    }
+
+Capture the value itself, or copy it onto the heap with `heap(...)` and capture that reference:
+
+    struct Point { x: int }
+
+    fn make(): fn(): int {
+        immut r: &Point = heap(Point::default());
+        return fn(): int { return r.x; };
+    }
+
+A `T[]` parameter is refused too: it is a view of the caller's array, which may be a local of the caller. Copy what the lambda needs into a `List`, or pass the array to the lambda when you call it.
+
+A reference you received as a parameter can be captured: it already outlives this function.

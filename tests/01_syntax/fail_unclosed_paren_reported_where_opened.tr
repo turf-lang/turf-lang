@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E104
+// EXPECT-DIAG: I did not find the `)` that closes this call.
+// EXPECT-DIAG: this `(` is never closed
+// EXPECT-FIX: insert ')' after '2'
+// DX-7: an unclosed `(` is reported at the `(`, with the place the parser
+// gave up as a second span; it used to be reported at the `;`.
+
+fn add(a: int, b: int): int {
+    return a + b;
+}
+
+fn main(): int {
+    return add(-2, 2;
+    }

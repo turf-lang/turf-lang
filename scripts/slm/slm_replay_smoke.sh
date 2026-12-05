@@ -74,7 +74,7 @@ CASES=(
   "dup_first.nearest_wins:validated|candidate [7, 7] (exact copy): validated|!candidate [11, 11]"
   # An empty original_code is an insertion right after the error line (the
   # function header, line 1).
-  "insert_line.empty_original:validated|candidate [1, 1] (insertion after the error line): validated|Fix tier: verified|Checked: it compiles"
+  "insert_line.empty_original:validated|candidate [1, 1] (insertion after the error line): validated|Fix tier: verified|Checked: ✓ compiles"
   # SL-1: a "fix" that comments out the failing statement compiles and runs,
   # so the sandbox accepts it; the Fix Score caps it at plausible and says why.
   # SL-1, --smart=thorough (a case named *thorough* runs with it): two more
@@ -143,7 +143,7 @@ CASES=(
   "unknown_field.receiver:validated|\"receiver\": \"struct Box { v: int, n: int }\""
   # ... and the candidate overloads of an IMPORTED function, with the lines
   # read from the module's own file (these used to be lines of the program).
-  "imported_callee.related:validated|\"related\": [{\"code\": \"pub fn abs(val: double): double {\", \"note\": \"candidate\"}|math.tr, line"
+  "imported_callee.related:validated|\"related\": [{\"code\": \"pub fn abs(val: double): double {\", \"note\": \"candidate\"}|math.tr:"
 )
 
 FAILED=0

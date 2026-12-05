@@ -17,6 +17,7 @@
  */
 
 #include "analysis/AnalysisFacts.h"
+#include "sema/Decisions.h"
 #include "codegen/Codegen.h"
 #include "frontend/TestAnnotation.h"
 #include "frontend/TestRegistry.h"
@@ -393,6 +394,10 @@ Value *EmitLoweredFunction(LoweredFunction Kind, Value *A, Value *B) {
   return nullptr;
 }
 
+// The hidden last argument of a lambda that captures (F-1 phase 2): no Turf
+// name can be spelled with a `.` in it.
+static const char *const LambdaEnvArgName = "lambda.env";
+
 Value *FuncDefExprAST::codegen() {
   // TYPE-002 (S14a): a FuncDefExprAST with non-empty TypeParams is an
   // uninstantiated generic TEMPLATE -- the monomorphizer (Monomorphize.cpp)
@@ -427,10 +432,10 @@ Value *FuncDefExprAST::codegen() {
     // (map-miss fallback) -- only synthesized operator names like
     // "operator+" get remapped here, to match ResolverFunctionSymbol::
     // mangledName()'s identical use of it (both must agree, or Codegen's
-    // ResolvedOperatorTarget dispatch in BinaryExprAST::codegen() would
+    // operatorTarget() dispatch in BinaryExprAST::codegen() would
     // look up a symbol that was never actually registered under that name).
     MangledName = "turf_" + Prefix + sanitizeSymbolName(Name);
-    for (const auto &P : Params) {
+    for (const auto &P : sem::params(*this)) {
       MangledName += "_" + P.Type->getMangledName();
     }
   }
@@ -441,19 +446,20 @@ Value *FuncDefExprAST::codegen() {
   // expected error may be one of those; an error there is the test's
   // (TestRegistry.h), and only that declaration stops.
   if (CompileErrorTest) {
-    if (!g_protoOnlyPass && !TestBodyFailed && Body) {
+    if (!g_protoOnlyPass && !sem::fact(*this, SemanticModel::Fact::TestBodyFailed) && Body) {
       const bool SavedRecover = g_recoverActive;
       g_recoverActive = true;
       try {
         LintExpression(Body.get());
-        auto Cfg = CFGBuilder().buildCFG(getSourceName(), ReturnType, Body.get(), Loc,
+        const SourceLocation FnAt = NameLoc.Line > 0 ? NameLoc : Loc;
+        auto Cfg = CFGBuilder().buildCFG(getSourceName(), sem::returnTypePtr(*this), Body.get(), FnAt,
                                          MangledName);
-        runFunctionFlowPasses(*Cfg, Name, Loc, {});
+        runFunctionFlowPasses(*Cfg, Name, FnAt, {});
       } catch (const RecoverUnwind &) {
         g_recoverActive = SavedRecover;
         if (!TestRegistry::lastErrorCaptured())
           throw;
-        TestBodyFailed = true;
+        sem::setFact(*this, SemanticModel::Fact::TestBodyFailed);
       }
       g_recoverActive = SavedRecover;
     }
@@ -464,12 +470,11 @@ Value *FuncDefExprAST::codegen() {
   Function *TheFunc = TheModule->getFunction(MangledName);
 
   if (!TheFunc) {
-    // Save param types and return type
+    // Save param types
     std::vector<TurfTypePtr> PTypes;
-    for (const auto &P : Params)
+    for (const auto &P : sem::params(*this))
       PTypes.push_back(P.Type);
     FuncParamTypes[MangledName] = PTypes;
-    FuncReturnTypes[MangledName] = ReturnType;
 
     // `main` is special: it's always the real C-ABI entry point
     // (argc: i32, argv: ptr) -> ReturnType, ExternalLinkage, with its two
@@ -488,7 +493,7 @@ Value *FuncDefExprAST::codegen() {
       ArgNames = {"argc", "argv"};
       Linkage = Function::ExternalLinkage;
     } else {
-      for (const auto &P : Params) {
+      for (const auto &P : sem::params(*this)) {
         ParamTypes.push_back(getLLVMType(P.Type.get()));
         ArgNames.push_back(P.Name);
       }
@@ -506,11 +511,18 @@ Value *FuncDefExprAST::codegen() {
         ParamTypes.push_back(getLLVMType(TurfString().get()));
         ArgNames.push_back("caller_location");
       }
+      // F-1 phase 2 (#368): a lambda that captures takes its environment as
+      // a hidden last argument (CallFnValue()), like `caller_location`
+      // outside the Turf signature.
+      if (!sem::captures(*this).empty()) {
+        ParamTypes.push_back(PointerType::get(*TheContext, 0));
+        ArgNames.push_back(LambdaEnvArgName);
+      }
       Linkage = Function::InternalLinkage;
     }
 
     FunctionType *FT =
-        FunctionType::get(getLLVMType(ReturnType.get()), ParamTypes,
+        FunctionType::get(getLLVMType(sem::returnType(*this)), ParamTypes,
                           /*isVarArg=*/false);
     TheFunc = Function::Create(FT, Linkage, MangledName, TheModule.get());
     // Every Turf function keeps a frame pointer: the stack-overflow handler
@@ -536,8 +548,8 @@ Value *FuncDefExprAST::codegen() {
     if (DBuilder) {
       DIFile *File = getOrCreateDebugFile(Loc.Filename);
       std::vector<Metadata *> ParamDebugTypes;
-      ParamDebugTypes.push_back(getDebugType(ReturnType.get()));
-      for (const auto &P : Params)
+      ParamDebugTypes.push_back(getDebugType(sem::returnType(*this)));
+      for (const auto &P : sem::params(*this))
         ParamDebugTypes.push_back(getDebugType(P.Type.get()));
       // STD-002: keep this list's length matching the REAL LLVM signature
       // (ParamTypes above), which already got the hidden extra parameter --
@@ -545,6 +557,8 @@ Value *FuncDefExprAST::codegen() {
       // actually has would be internally inconsistent DWARF (INV-DEBUG-2).
       if (hasCallerLocation())
         ParamDebugTypes.push_back(getDebugType(TurfString().get()));
+      if (!sem::captures(*this).empty())
+        ParamDebugTypes.push_back(getDebugType(TurfPtr().get()));
       DISubroutineType *SubTy = DBuilder->createSubroutineType(
           DBuilder->getOrCreateTypeArray(ParamDebugTypes));
 
@@ -591,7 +605,7 @@ Value *FuncDefExprAST::codegen() {
 
   // Store full param types for call-site checking
   FuncParamTypes[MangledName] = {};
-  for (const auto &P : Params)
+  for (const auto &P : sem::params(*this))
     FuncParamTypes[MangledName].push_back(P.Type);
 
   // Phase 2: also register this function in the SymbolTable's module registry.
@@ -601,9 +615,9 @@ Value *FuncDefExprAST::codegen() {
     FunctionSymbol FSym;
     FSym.BaseName    = Name; // user-visible name, e.g. "printline"
     FSym.MangledName = MangledName; // e.g. "turf_io_printline_int"
-    FSym.Arity       = static_cast<int>(Params.size());
-    FSym.ReturnType  = ReturnType;
-    for (const auto &P : Params)
+    FSym.Arity       = static_cast<int>(sem::params(*this).size());
+    FSym.ReturnType  = sem::returnTypePtr(*this);
+    for (const auto &P : sem::params(*this))
       FSym.ParamTypes.push_back(P.Type);
 
     // Determine which module this function belongs to.
@@ -643,7 +657,7 @@ Value *FuncDefExprAST::codegen() {
   // Switch to the new function
   Builder->SetInsertPoint(BB);
   NamedValues.clear();
-  CurrentFuncReturnType = ReturnType;
+  CurrentFuncReturnType = sem::returnTypePtr(*this);
   CurrentFunction = TheFunc;
   // TOOL-001: `getSubprogram()` reads back whichever of the two codegen()
   // calls actually built it (see the `if (!TheFunc)` block above) -- null
@@ -675,6 +689,24 @@ Value *FuncDefExprAST::codegen() {
   } else {
     unsigned ArgNo = 1; // DIBuilder::createParameterVariable's ArgNo is 1-based.
     for (auto &Arg : TheFunc->args()) {
+      // The environment is not a variable: its fields are, unpacked below.
+      if (!sem::captures(*this).empty() && Arg.getName() == LambdaEnvArgName) {
+        llvm::StructType *EnvTy = getLambdaEnvLLVMType(*this, MangledName);
+        for (size_t I = 0; I < sem::captures(*this).size(); ++I) {
+          const auto &C = sem::captures(*this)[I];
+          Value *FieldPtr = Builder->CreateStructGEP(EnvTy, &Arg, static_cast<unsigned>(I),
+                                                     C.Name + ".captured");
+          Value *V = Builder->CreateLoad(EnvTy->getElementType(static_cast<unsigned>(I)),
+                                         FieldPtr, C.Name);
+          AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunc, C.Name, C.Type.get());
+          Builder->CreateStore(V, Alloca);
+          NamedValues[C.Name] = {Alloca, C.Type};
+          if (Symbols())
+            Symbols()->DeclareSymbol(C.Name, C.Type, Loc, Alloca);
+        }
+        ++ArgNo;
+        continue;
+      }
       TurfTypePtr ParamTurfType = TurfInt(); // fallback
       SourceLocation ParamDeclLoc = Loc; // fallback: the 'fn' keyword itself
       // STD-002: the hidden `caller_location` argument (appended above,
@@ -684,7 +716,7 @@ Value *FuncDefExprAST::codegen() {
       if (Arg.getName() == "caller_location" && hasCallerLocation()) {
         ParamTurfType = TurfString();
       } else {
-        for (const auto &P : Params)
+        for (const auto &P : sem::params(*this))
           if (P.Name == Arg.getName()) {
             ParamTurfType = P.Type;
             ParamDeclLoc = P.Loc;
@@ -753,15 +785,15 @@ Value *FuncDefExprAST::codegen() {
   // comment, ValueRange.cpp) -- the LATER runOnCFG() call remains the only
   // place ArrayBoundsError fires, completely unaffected by this.
   if (Body) {
-    auto ElisionCFG = CFGBuilder().buildCFG(Name, ReturnType, Body.get(), Loc, MangledName);
+    auto ElisionCFG = CFGBuilder().buildCFG(Name, sem::returnTypePtr(*this), Body.get(), Loc, MangledName);
     ValueRangePass().markElidableChecks(*ElisionCFG, ParamIDs);
   }
 
   // Codegen the body -- or, for a kind-5 standard-library function
   // (src/sema/Intrinsics.h), the one instruction its calls lower to, so a
   // function value of it computes exactly what a direct call does.
-  if (ResolvedDef && ResolvedDef->Lowering != LoweredFunction::None)
-    Builder->CreateRet(EmitLoweredFunction(ResolvedDef->Lowering,
+  if (sem::resolvedDef(*this) && sem::resolvedDef(*this)->Lowering != LoweredFunction::None)
+    Builder->CreateRet(EmitLoweredFunction(sem::resolvedDef(*this)->Lowering,
                                            TheFunc->getArg(0), TheFunc->getArg(1)));
   else
     Body->codegen();
@@ -770,7 +802,8 @@ Value *FuncDefExprAST::codegen() {
   // Codegen (runProgramFlowPasses(), F-S4a) already did.
   if (Body && !flowChecked(getNodeID())) {
     CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), ReturnType, Body.get(), Loc, MangledName);
+    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), sem::returnTypePtr(*this), Body.get(),
+                                       NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
 
     // Store CFG for later use (push before analyses so it survives raises)
     GlobalCFGs.push_back(std::move(FuncCFG));
@@ -800,11 +833,11 @@ Value *FuncDefExprAST::codegen() {
       // nine modules and the allocator happened to reuse it. Found with ASan:
       // `turfc --check --module` on a file under a temp directory.
       Builder->ClearInsertionPoint();
-    } else if (ReturnType->isVoid()) {
+    } else if (sem::returnTypePtr(*this)->isVoid()) {
       Builder->CreateRetVoid();
     } else {
       // CFG already reported the error, but we still need to generate valid IR
-      Builder->CreateRet(Constant::getNullValue(getLLVMType(ReturnType.get())));
+      Builder->CreateRet(Constant::getNullValue(getLLVMType(sem::returnType(*this))));
     }
   }
 
@@ -877,7 +910,7 @@ Value *FuncDefExprAST::codegen() {
 // remains (CONSTITUTION.md, Article V).
 //
 // Every other extern-fn code path (call resolution, the symbol table,
-// FuncParamTypes/FuncReturnTypes) keeps treating this exactly like an
+// FuncParamTypes) keeps treating this exactly like an
 // ordinary external declaration; only this one function's LLVM IR shape
 // (defined body vs. no body) differs.
 //
@@ -898,8 +931,15 @@ Value *ExternFuncDeclExprAST::codegen() {
   // Build the LLVM parameter type list.
   std::vector<Type *> ParamLLVMTypes;
   std::vector<TurfTypePtr> ParamTurfTypes;
+  // F-1 phase 2 (FREEZE F-FN-3): a function type is one C function pointer
+  // here, never the `{code, env}` a Turf function value is.
+  auto cType = [](const TurfType *T) -> Type * {
+    if (T && T->isFunc())
+      return PointerType::get(*TheContext, 0);
+    return getLLVMType(T);
+  };
   for (const auto &[PName, PType] : Params_) {
-    ParamLLVMTypes.push_back(getLLVMType(PType.get()));
+    ParamLLVMTypes.push_back(cType(PType.get()));
     ParamTurfTypes.push_back(PType);
   }
 
@@ -908,7 +948,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   // so a re-declaration's signature can be compared against any earlier
   // one -- LLVM interns structurally-identical FunctionTypes to the same
   // pointer within a context, so this comparison is a cheap, exact one.
-  Type *RetLLVMType = getLLVMType(ReturnType_.get());
+  Type *RetLLVMType = cType(ReturnType_.get());
   FunctionType *FT =
       FunctionType::get(RetLLVMType, ParamLLVMTypes, /*isVarArg=*/IsVarArg_);
 
@@ -953,7 +993,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   if (Function *Existing = TheModule->getFunction(Name_)) {
     if (Existing->getFunctionType() != FT) {
       auto It = ExternDeclLocations.find(Name_);
-      auto Err = ConflictingExternDeclarationError(Loc_, Name_);
+      auto Err = ConflictingExternDeclarationError(NameLoc_.Line > 0 ? NameLoc_ : Loc_, Name_);
       if (It != ExternDeclLocations.end())
         Err.withRelated(It->second, "first declared here");
       Err.raise();
@@ -965,7 +1005,7 @@ Value *ExternFuncDeclExprAST::codegen() {
       defineForwarder(Existing);
     return Existing;
   }
-  ExternDeclLocations[Name_] = Loc_;
+  ExternDeclLocations[Name_] = NameLoc_.Line > 0 ? NameLoc_ : Loc_;
 
   // Create with ExternalLinkage — no body block unless it forwards.
   Function *F =
@@ -978,9 +1018,8 @@ Value *ExternFuncDeclExprAST::codegen() {
   for (auto &Arg : F->args())
     Arg.setName(Params_[Idx++].first);
 
-  // Register in the type caches so call sites can look up param/return types.
+  // Register in the type cache so call sites can look up param types.
   FuncParamTypes[Name_] = ParamTurfTypes;
-  FuncReturnTypes[Name_] = ReturnType_;
 
   // Register in the Symbols() so FuncCallExprAST can find this
   // function by its user-visible name (without mangling).
@@ -1008,47 +1047,40 @@ Value *ExternFuncDeclExprAST::codegen() {
 Value *FuncCallExprAST::codegen() {
   auto *Var = dynamic_cast<VariableExprAST *>(Callee.get());
   auto *ScopeCallee = dynamic_cast<ScopeAccessExprAST *>(Callee.get());
-  if (!Var && !ScopeCallee && !IndirectCalleeType) {
+  if (!Var && !ScopeCallee && !sem::indirectCalleeType(*this)) {
     llvm::report_fatal_error("Internal error: a call through an unchecked expression.");
     return nullptr;
   }
   // `Module::func(...)`: the Resolver already validated this and set
-  // ResolvedCallTarget exactly as it would for a bare call (see
+  // resolvedCallTarget() exactly as it would for a bare call (see
   // Resolver::visitFuncCall's ScopeCallee branch) -- CalleeName here only
   // matters for the malloc/realloc/free/typeof/... bare-intrinsic checks
   // below (which a qualified call can never match, since those are always
-  // spelled bare) and as ResolvedCallTarget's fallback if it's ever null.
+  // spelled bare) and as resolvedCallTarget()'s fallback if it's ever null.
   std::string CalleeName = Var ? Var->getName()
                            : ScopeCallee ? ScopeCallee->getRightName()
                                          : std::string();
 
   // Indirect call through a function-typed local variable/parameter, e.g.
   // `fn apply(f: fn(int): int, x: int): int { return f(x); }` -- Resolver
-  // deliberately leaves ResolvedCallTarget/ResolvedCandidates empty for this
+  // deliberately leaves resolvedCallTarget()/callCandidates() empty for this
   // shape (see Resolver::visitFuncCall's function-value branch: it attaches
-  // an ordinary ResolvedSymbol to the callee instead, exactly like any other
+  // an ordinary resolvedSymbol() to the callee instead, exactly like any other
   // variable read), so it's detected here purely from the callee's own
   // resolved symbol type, before the mangled-name lookup path below (which
   // has nothing to look up -- there is no single LLVM function this call
   // resolves to statically). A callee expression of function type
   // (`pick()("x")`) is the same call; the TypeChecker recorded its type in
-  // IndirectCalleeType.
-  const TurfType *IndirectTy = IndirectCalleeType.get();
-  if (!IndirectTy && Var && Var->getResolvedSymbol() && Var->getResolvedSymbol()->Type &&
-      Var->getResolvedSymbol()->Type->isFunc())
-    IndirectTy = Var->getResolvedSymbol()->Type.get();
+  // indirectCalleeType().
+  const TurfType *IndirectTy = sem::indirectCalleeType(*this).get();
+  if (!IndirectTy && Var && sem::getResolvedSymbol(*Var) && sem::getResolvedSymbol(*Var)->Type &&
+      sem::getResolvedSymbol(*Var)->Type->isFunc())
+    IndirectTy = sem::getResolvedSymbol(*Var)->Type.get();
   if (IndirectTy) {
     const auto *FT = static_cast<const FuncType *>(IndirectTy);
     Value *CalleeVal = Callee->codegen();
     if (!CalleeVal)
       return nullptr;
-
-    std::vector<llvm::Type *> ParamLLVMTypes;
-    for (const auto &PT : FT->getParamTypes())
-      ParamLLVMTypes.push_back(getLLVMType(PT.get()));
-    llvm::Type *RetLLVMType = getLLVMType(FT->getReturnType().get());
-    auto *FnLLVMType =
-        llvm::FunctionType::get(RetLLVMType, ParamLLVMTypes, false);
 
     const auto &ParamTypes = FT->getParamTypes();
     std::vector<Value *> ArgVals;
@@ -1060,10 +1092,8 @@ Value *FuncCallExprAST::codegen() {
         V = CastToType(V, ParamTypes[i], "argcast", Loc);
       ArgVals.push_back(V);
     }
-
-    if (FT->getReturnType()->isVoid())
-      return Builder->CreateCall(FnLLVMType, CalleeVal, ArgVals);
-    return Builder->CreateCall(FnLLVMType, CalleeVal, ArgVals, "calltmp");
+    // `{code, env}` (F-1 phase 2): code(args) or code(args, env).
+    return CallFnValue(CalleeVal, FT, ArgVals);
   }
 
   // `ErrorType::Variant(fields..., [message])` -- the construction of an error
@@ -1074,7 +1104,7 @@ Value *FuncCallExprAST::codegen() {
   // source order, fields (each cast to its declared type, as a struct field
   // initialiser would be) and then the trailing message if one was written.
   if (ScopeCallee &&
-      ScopeCallee->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct) {
+      sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
     const std::vector<TurfTypePtr> FieldTypes =
         ErrorVariantFieldTypes(ScopeCallee->getLeftName(), ScopeCallee->getRightName());
     std::vector<Value *> FieldVals;
@@ -1094,9 +1124,9 @@ Value *FuncCallExprAST::codegen() {
   }
 
   // `StructName::default()` / `StructName::new(...)` -- construction.
-  // Neither reaches the ordinary ResolvedCallTarget->mangledName() lookup
+  // Neither reaches the ordinary resolvedCallTarget()->mangledName() lookup
   // below the same way: default() has no backing function at all (fully
-  // compiler-synthesized), and new()'s ResolvedCallTarget (set by
+  // compiler-synthesized), and new()'s resolvedCallTarget() (set by
   // Resolver::visitFuncCall) deliberately has `self` STRIPPED from its
   // Params (so TypeChecker's ordinary overload-narrowing works unmodified,
   // see that function's comment) -- its mangledName() would therefore be
@@ -1104,8 +1134,8 @@ Value *FuncCallExprAST::codegen() {
   // (declared with self as its first parameter) actually has, so it's
   // reconstructed manually here instead of trusting mangledName() wholesale.
   if (ScopeCallee &&
-      (ScopeCallee->ResolvedKind == ScopeAccessKind::ConstructorCall ||
-       ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct)) {
+      (sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ConstructorCall ||
+       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::DefaultConstruct)) {
     const std::string &StructName = ScopeCallee->getLeftName();
     // TYPE-002 (S13b): if TypeChecker::visitVarDecl() determined this
     // construction call is building a SPECIFIC generic instantiation (e.g.
@@ -1115,8 +1145,8 @@ Value *FuncCallExprAST::codegen() {
     // ConstructedType's own doc comment (ASTAccess.h) for why the call
     // itself has no other way to know which instantiation it's building.
     TurfTypePtr T;
-    if (ConstructedType) {
-      if (auto *CGT = dynamic_cast<const GenericType *>(ConstructedType.get())) {
+    if (sem::constructedType(*this)) {
+      if (auto *CGT = dynamic_cast<const GenericType *>(sem::constructedType(*this).get())) {
         std::string MangledName =
             Monomorphize::instantiatedDeclName(CGT->getBaseName(), CGT->getTypeArgs());
         T = Symbols() ? Symbols()->LookupType(MangledName) : nullptr;
@@ -1144,7 +1174,7 @@ Value *FuncCallExprAST::codegen() {
     IRBuilder<> TmpB(&TheFunction->getEntryBlock(),
                      TheFunction->getEntryBlock().begin());
 
-    if (ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct) {
+    if (sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::DefaultConstruct) {
       AllocaInst *Alloca = TmpB.CreateAlloca(LLVMStructType, nullptr, StructName + "_default");
       llvm::Value *Default = EmitDefaultValue(T.get(), Loc);
       if (!Default)
@@ -1154,7 +1184,7 @@ Value *FuncCallExprAST::codegen() {
     }
 
     // ConstructorCall: `StructName::new(args...)`.
-    const ResolverFunctionSymbol *Target = getResolvedCallTarget();
+    const ResolverFunctionSymbol *Target = sem::getResolvedCallTarget(*this);
     if (!Target) {
       SemanticError(Loc, "Internal error: '" + StructName +
                              "::new' has no resolved constructor target -- "
@@ -1165,8 +1195,8 @@ Value *FuncCallExprAST::codegen() {
 
     // TYPE-002 (S14a): a GENERIC constructor (`fn<T> Box.new(v: T): void`)
     // is now monomorphized (Monomorphize.cpp's drainConstructorRequests())
-    // -- its clone's OWN ResolvedDef has self back in Params[0] (never
-    // stripped; the clone is an ordinary, ResolvedDef-driven declaration,
+    // -- its clone's OWN resolvedDef() has self back in Params[0] (never
+    // stripped; the clone is an ordinary, resolvedDef()-driven declaration,
     // not a temporary overload-resolution candidate), so its
     // mangledName() is ALREADY correct and complete the ordinary way,
     // exactly like any other resolved call target. Params[0].Name=="self"
@@ -1270,13 +1300,13 @@ Value *FuncCallExprAST::codegen() {
   // mem::alloc?"). `typeof` is the only real intrinsic left (`lengthof`
   // was the other one -- STRING_UFCS_OPERATOR_CHAR_RFC.md §7 step 7 deleted
   // it, `strings::length(s)` is the real replacement).
-  if (isIntrinsic(BareIntrinsic::HashOf)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::HashOf)) {
     Value *V = Args[0]->codegen();
     if (!V)
       return nullptr;
     return EmitStructuralHash(V, getExprType(Args[0].get()));
   }
-  if (isIntrinsic(BareIntrinsic::TypeOf)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::TypeOf)) {
 
     std::vector<Value *> ArgVals;
     for (auto &Arg : Args) {
@@ -1289,8 +1319,8 @@ Value *FuncCallExprAST::codegen() {
     // Phase 4 Note 14: typeof should return the compile-time type of the expression,
     // avoiding the loss of generic type information in LLVM IR.
     std::string TypeNameStr = "unknown";
-    if (TypeOfOperand) {
-      TypeNameStr = turfTypeName(TypeOfOperand.get());
+    if (sem::typeOfOperand(*this)) {
+      TypeNameStr = turfTypeName(sem::typeOfOperand(*this).get());
     } else if (const TurfType *ExprTy = getExprType(Args[0].get())) {
       TypeNameStr = turfTypeName(ExprTy);
     } else {
@@ -1315,7 +1345,7 @@ Value *FuncCallExprAST::codegen() {
   // MEM-001/MEM-002 (ARCHITECTURE_OVERHAUL.md §8): the Turf-visible surface
   // for libturfrt's typed-allocation entrypoints (runtime/turfrt.h). Handled
   // here, alongside typeof, for the same reason -- these are bare
-  // intrinsics with no ResolvedCallTarget/MangledName, so they must be
+  // intrinsics with no resolvedCallTarget()/MangledName, so they must be
   // dispatched before the "Issue #9: Codegen trusts the Resolver" path
   // below, which assumes both exist. As of MEM-002, `desc` is
   // PendingGCAllocDescOverride when CastExprAST::codegen() set one (a real
@@ -1325,9 +1355,9 @@ Value *FuncCallExprAST::codegen() {
   // null pointer -- MEM-002 defines that as "opaque, no pointer words
   // traced", correct (not a fallback) for a raw byte buffer like a string
   // (see turf_rt_alloc's own doc comment in runtime/turfrt.h).
-  if (isIntrinsic(BareIntrinsic::GcAlloc) ||
-      isIntrinsic(BareIntrinsic::GcAllocZeroed) ||
-      isIntrinsic(BareIntrinsic::GcRealloc)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::GcAlloc) ||
+      sem::isIntrinsic(*this, BareIntrinsic::GcAllocZeroed) ||
+      sem::isIntrinsic(*this, BareIntrinsic::GcRealloc)) {
     PointerType *PtrTy = PointerType::getUnqual(*TheContext);
     Type *I64Ty = Type::getInt64Ty(*TheContext);
     Value *DescArg = PendingGCAllocDescOverride
@@ -1335,7 +1365,7 @@ Value *FuncCallExprAST::codegen() {
                           : (Value *)ConstantPointerNull::get(PtrTy);
     PendingGCAllocDescOverride = nullptr;
 
-    if (isIntrinsic(BareIntrinsic::GcRealloc)) {
+    if (sem::isIntrinsic(*this, BareIntrinsic::GcRealloc)) {
       Value *PVal = Args[0]->codegen();
       Value *NVal = Args[1]->codegen();
       if (!PVal || !NVal)
@@ -1354,7 +1384,7 @@ Value *FuncCallExprAST::codegen() {
     if (!NVal)
       return nullptr;
     const char *RtFuncName =
-        isIntrinsic(BareIntrinsic::GcAlloc) ? "turf_rt_alloc" : "turf_rt_alloc_zeroed";
+        sem::isIntrinsic(*this, BareIntrinsic::GcAlloc) ? "turf_rt_alloc" : "turf_rt_alloc_zeroed";
     Function *AllocFunc = TheModule->getFunction(RtFuncName);
     if (!AllocFunc) {
       FunctionType *FT =
@@ -1367,8 +1397,8 @@ Value *FuncCallExprAST::codegen() {
 
   // ── gc_collect() / gc_is_managed(p) ───────────────────────────────────────
   // MEM-002. Same dispatch shape as gc_alloc above -- bare intrinsics, no
-  // ResolvedCallTarget/MangledName.
-  if (isIntrinsic(BareIntrinsic::GcCollect)) {
+  // resolvedCallTarget()/MangledName.
+  if (sem::isIntrinsic(*this, BareIntrinsic::GcCollect)) {
     Function *CollectFunc = TheModule->getFunction("turf_rt_collect");
     if (!CollectFunc) {
       FunctionType *FT =
@@ -1378,7 +1408,7 @@ Value *FuncCallExprAST::codegen() {
     }
     return Builder->CreateCall(CollectFunc, {});
   }
-  if (isIntrinsic(BareIntrinsic::GcIsManaged)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::GcIsManaged)) {
     PointerType *PtrTy = PointerType::getUnqual(*TheContext);
     Value *PVal = Args[0]->codegen();
     if (!PVal)
@@ -1396,7 +1426,7 @@ Value *FuncCallExprAST::codegen() {
         IntResult, ConstantInt::get(Type::getInt32Ty(*TheContext), 0),
         "gc_is_managed");
   }
-  if (isIntrinsic(BareIntrinsic::GcCheckedFree)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::GcCheckedFree)) {
     PointerType *PtrTy = PointerType::getUnqual(*TheContext);
     Value *PVal = Args[0]->codegen();
     if (!PVal)
@@ -1411,13 +1441,13 @@ Value *FuncCallExprAST::codegen() {
     }
     return Builder->CreateCall(CheckedFreeFunc, {PVal});
   }
-  if (isIntrinsic(BareIntrinsic::GcPin) || isIntrinsic(BareIntrinsic::GcUnpin)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::GcPin) || sem::isIntrinsic(*this, BareIntrinsic::GcUnpin)) {
     PointerType *PtrTy = PointerType::getUnqual(*TheContext);
     Value *PVal = Args[0]->codegen();
     if (!PVal)
       return nullptr;
     const char *RtFuncName =
-        isIntrinsic(BareIntrinsic::GcPin) ? "turf_rt_pin" : "turf_rt_unpin";
+        sem::isIntrinsic(*this, BareIntrinsic::GcPin) ? "turf_rt_pin" : "turf_rt_unpin";
     Function *PinFunc = TheModule->getFunction(RtFuncName);
     if (!PinFunc) {
       FunctionType *FT = FunctionType::get(Type::getVoidTy(*TheContext),
@@ -1430,11 +1460,11 @@ Value *FuncCallExprAST::codegen() {
 
   // ── heap(expr) → &T ───────────────────────────────────────────────────────
   // FDN-001 (DEC-5): the safe-heap-allocation intrinsic. Same dispatch shape
-  // as every other bare intrinsic above -- no ResolvedCallTarget/MangledName
+  // as every other bare intrinsic above -- no resolvedCallTarget()/MangledName
   // -- but the actual allocation logic (size + real TurfTypeDesc selection +
   // turf_rt_alloc + store) is shared with BoxToI64Slot()'s identical
   // aggregate-boxing need, via HeapAllocateValue() (CodegenCore.cpp).
-  if (isIntrinsic(BareIntrinsic::Heap)) {
+  if (sem::isIntrinsic(*this, BareIntrinsic::Heap)) {
     Value *ArgVal = Args[0]->codegen();
     if (!ArgVal)
       return nullptr;
@@ -1444,12 +1474,12 @@ Value *FuncCallExprAST::codegen() {
   // NM-3: a kind-5 standard-library function (`math::wrapping_add`, ...) is
   // its one instruction, never a call, at every -O level
   // (src/sema/Intrinsics.h).
-  if (ResolvedCallTarget && ResolvedCallTarget->Lowering != LoweredFunction::None) {
+  if (sem::resolvedCallTarget(*this) && sem::resolvedCallTarget(*this)->Lowering != LoweredFunction::None) {
     Value *A = Args[0]->codegen();
     Value *B = Args[1]->codegen();
     if (!A || !B)
       return nullptr;
-    return EmitLoweredFunction(ResolvedCallTarget->Lowering,
+    return EmitLoweredFunction(sem::resolvedCallTarget(*this)->Lowering,
                                CastToType(A, TurfInt(), "argcast", Loc),
                                CastToType(B, TurfInt(), "argcast", Loc));
   }
@@ -1458,9 +1488,9 @@ Value *FuncCallExprAST::codegen() {
   for (size_t I = 0; I < Args.size(); ++I) {
     // A `T[]` parameter takes a slice, which needs the argument's address,
     // not its loaded value -- see CodegenSliceArgument().
-    const bool ToSlice = ResolvedCallTarget &&
-                         I < ResolvedCallTarget->Params.size() &&
-                         isUnsizedArrayType(ResolvedCallTarget->Params[I].Type.get());
+    const bool ToSlice = sem::resolvedCallTarget(*this) &&
+                         I < sem::resolvedCallTarget(*this)->Params.size() &&
+                         isUnsizedArrayType(sem::resolvedCallTarget(*this)->Params[I].Type.get());
     Value *V = ToSlice ? CodegenSliceArgument(Args[I].get()) : Args[I]->codegen();
     if (!V)
       return nullptr;
@@ -1468,7 +1498,7 @@ Value *FuncCallExprAST::codegen() {
   }
 
   // ── Issue #9: Codegen trusts the Resolver ────────────────────────────────
-  // ResolvedCallTarget was set by Resolver::visitFuncCall (mandatory pass).
+  // resolvedCallTarget() was set by Resolver::visitFuncCall (mandatory pass).
   // Codegen reads the pre-computed mangled name blindly — no scanning, no
   // FuncParamTypes lookups, no arity checks.  Those are the Resolver's job.
   //
@@ -1477,10 +1507,10 @@ Value *FuncCallExprAST::codegen() {
   std::string MangledName;
   if (CalleeName == "main") {
     MangledName = "main";
-  } else if (ResolvedCallTarget) {
-    MangledName = ResolvedCallTarget->mangledName();
+  } else if (sem::resolvedCallTarget(*this)) {
+    MangledName = sem::resolvedCallTarget(*this)->mangledName();
   } else {
-    // ResolvedCallTarget is null: this can happen for extern fns whose
+    // resolvedCallTarget() is null: this can happen for extern fns whose
     // raw C name is used directly.  Fall back to the user-visible name.
     MangledName = CalleeName;
   }
@@ -1536,7 +1566,7 @@ Value *FuncCallExprAST::codegen() {
     if (isArrayType(DeclaredType.get())) {
       if (isUnsizedArrayType(DeclaredType.get()) &&
           V->getType() != getSliceLLVMType()) {
-        // The callee wants a slice, but ResolvedCallTarget did not say so
+        // The callee wants a slice, but resolvedCallTarget() did not say so
         // when the arguments were evaluated -- a compiler bug, not a user's.
         llvm::report_fatal_error(
             "Internal error: a 'T[]' argument reached the call without being "
@@ -1571,6 +1601,9 @@ Value *FuncCallExprAST::codegen() {
       // left to un-erase). See the change record's *Removed assumptions*.
       TurfTypePtr ExpectedType = DeclaredType;
       V = CastToType(V, ExpectedType, "argcast", Loc);
+      // F-1 phase 2 (FREEZE F-FN-3): C receives the code pointer alone.
+      if (DeclaredType && DeclaredType->isFunc() && Arg.getType()->isPointerTy())
+        V = FnValueToCPointer(V, CalleeF->getName().str(), Loc);
     }
 
     ArgVals.push_back(V);
@@ -1581,7 +1614,7 @@ Value *FuncCallExprAST::codegen() {
   // callee's REAL signature has but its Turf-level `Args` never wrote --
   // see BuildCallerLocationValue()'s own doc comment (CodegenInternal.h)
   // for the forward-vs-stamp decision this makes.
-  if (ResolvedCallTarget && ResolvedCallTarget->HasCallerLocation)
+  if (sem::resolvedCallTarget(*this) && sem::resolvedCallTarget(*this)->HasCallerLocation)
     ArgVals.push_back(BuildCallerLocationValue(Loc));
 
   // For variadic functions, append any extra arguments beyond the declared
@@ -1595,7 +1628,12 @@ Value *FuncCallExprAST::codegen() {
   if (CalleeF->getReturnType()->isVoidTy())
     return Builder->CreateCall(CalleeF, ArgVals);
 
-  return Builder->CreateCall(CalleeF, ArgVals, "calltmp");
+  Value *Result = Builder->CreateCall(CalleeF, ArgVals, "calltmp");
+  // A C function returning a function pointer: a value with no environment.
+  if (sem::resolvedCallTarget(*this) && sem::resolvedCallTarget(*this)->ReturnType &&
+      sem::resolvedCallTarget(*this)->ReturnType->isFunc() && Result->getType()->isPointerTy())
+    return MakeFnValue(Result, nullptr);
+  return Result;
 }
 
 
@@ -1629,7 +1667,9 @@ Value *RecoverExprAST::codegen() {
   if (!FV)
     return nullptr;
 
-  TurfTypePtr SuccessTy = ResolvedSuccessType ? ResolvedSuccessType : TurfVoid();
+  TurfTypePtr SuccessTy = sem::typeFor(*this, SemanticModel::TypeRole::Success);
+  if (!SuccessTy)
+    SuccessTy = TurfVoid();
   bool IsVoidSuccess = SuccessTy->isVoid();
 
   Value *IsOk = Builder->CreateExtractValue(FV, 0, "fv.isok");

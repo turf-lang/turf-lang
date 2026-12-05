@@ -17,6 +17,7 @@
  */
 
 #include "frontend/Lexer.h"
+#include "sema/Types.h" // UndecidedType::kSpelling (DX-8)
 #include "diagnostics/Colors.h"
 #include "diagnostics/ErrorCodes.h"
 #include "diagnostics/LintLevels.h"
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <regex>
 #include <limits>
 #include <map>
 #include <set>
@@ -72,9 +74,16 @@ const std::string *FixItSourceLine(const SourceLocation &Loc) {
   return &Lines[Loc.Line - 1];
 }
 
+bool LineReadsAt(const std::string *Line, int Col, const std::string &Word) {
+  if (!Line || Col < 1 || static_cast<size_t>(Col - 1) > Line->size())
+    return false;
+  return Line->compare(static_cast<size_t>(Col - 1), Word.size(), Word) == 0;
+}
+
 // DiagnosticEngine : static storage
 std::vector<DiagnosticEngine::Diag> DiagnosticEngine::Diagnostics;
-std::set<int> DiagnosticEngine::ErrorLines;
+DiagnosticEngine::ErrorLineSet DiagnosticEngine::ErrorLines;
+size_t DiagnosticEngine::ErrorsRaised = 0;
 bool DiagnosticEngine::CollectAllDiagnostics = false;
 
 // Error recovery: see RecoverUnwind (Lexer.h)
@@ -383,8 +392,19 @@ struct SnippetSpan {
 
 int spanWidth(const SourceLocation &L, const std::string &Text) {
   int W = 1;
-  if (L.EndCol != -1 && L.EndLine == L.Line && L.EndCol > L.Col)
+  if (L.EndCol != -1 && L.EndLine == L.Line && L.EndCol > L.Col) {
     W = L.EndCol - L.Col;
+  } else if (L.Col >= 1 && L.Col <= static_cast<int>(Text.size())) {
+    // No end recorded: a name at the position is underlined whole.
+    auto IsWord = [](char C) {
+      return std::isalnum(static_cast<unsigned char>(C)) || C == '_';
+    };
+    size_t E = static_cast<size_t>(L.Col - 1);
+    while (E < Text.size() && IsWord(Text[E]))
+      ++E;
+    if (E > static_cast<size_t>(L.Col - 1))
+      W = static_cast<int>(E - (L.Col - 1));
+  }
   const int Room = static_cast<int>(Text.size()) - (L.Col - 1);
   return std::max(1, std::min(W, std::max(Room, 1)));
 }
@@ -416,7 +436,7 @@ static std::vector<bool> drawnRelated(const DiagnosticEngine::Diag &D) {
 // DX-5: the snippet under a diagnostic. Every line that carries a span is
 // shown, in order, with a gap mark between lines that are not adjacent (one
 // line between is shown instead). On a line, the spans are underlined --
-// `^~~` for the primary, `---` for a secondary -- on one row when they do not
+// `━━━` for the primary, `───` for a secondary -- on one row when they do not
 // overlap, on rows below when they do. The rightmost span of a row has its
 // label beside it; the others hang below, joined to their span by `│`.
 static std::string renderSnippet(const DiagnosticEngine::Diag &D,
@@ -462,19 +482,26 @@ static std::string renderSnippet(const DiagnosticEngine::Diag &D,
 
   const size_t NumWidth = std::to_string(Shown.back()).size();
   const std::string Blank(NumWidth, ' ');
+  const Colors::Palette &P = Colors::palette();
   auto gutter = [&](const std::string &Num) {
-    return Colors::BRIGHT_BLACK + "  " + std::string(NumWidth - Num.size(), ' ') +
-           Num + " │ " + Colors::RESET;
+    return P.Gutter + "  " + std::string(NumWidth - Num.size(), ' ') + Num + " │ " +
+           Colors::RESET;
   };
   auto colorOf = [&](const SnippetSpan &S) {
-    return S.Primary ? Colors::BOLD + AccentColor : Colors::BRIGHT_BLUE;
+    return S.Primary ? Colors::BOLD + AccentColor : P.Note;
+  };
+  auto repeat = [](const char *Glyph, int N) {
+    std::string R;
+    for (int I = 0; I < N; ++I)
+      R += Glyph;
+    return R;
   };
 
   std::string Out = "\n";
   for (size_t LI = 0; LI < Shown.size(); ++LI) {
     const int Line = Shown[LI];
     if (LI > 0 && Line - Shown[LI - 1] > 1)
-      Out += Colors::BRIGHT_BLACK + "  " + Blank + " ┊" + Colors::RESET + "\n";
+      Out += P.Gutter + "  " + Blank + " ┊" + Colors::RESET + "\n";
     Out += gutter(std::to_string(Line)) + (*Lines)[Line - 1] + "\n";
 
     // This line's spans, in rows that do not overlap: the primary first.
@@ -511,9 +538,7 @@ static std::string renderSnippet(const DiagnosticEngine::Diag &D,
       int At = 1;
       for (const SnippetSpan *S : Row) {
         Marks += std::string(S->Col - At, ' ') + colorOf(*S) +
-                 (S->Primary ? "^" + std::string(S->Width - 1, '~')
-                             : std::string(S->Width, '-')) +
-                 Colors::RESET;
+                 repeat(S->Primary ? "━" : "─", S->Width) + Colors::RESET;
         At = S->Col + S->Width;
       }
       const SnippetSpan *Last = Row.back();
@@ -540,114 +565,207 @@ static std::string renderSnippet(const DiagnosticEngine::Diag &D,
   return Out;
 }
 
-// Internal helper: physically print one diagnostic to stderr.
+// DX-6: the source line of a note's location, its span underlined like a
+// secondary span, with no label (the note's own words are above it). Empty
+// when the file was never read (a location the compiler made up) or the
+// position is not in it.
+static std::string renderNoteLine(const std::string &File, const SourceLocation &L) {
+  auto It = AllSourceLines.find(File);
+  if (It == AllSourceLines.end() || L.Line < 1 ||
+      L.Line > static_cast<int>(It->second.size()))
+    return "";
+  const std::string &Text = It->second[L.Line - 1];
+  if (L.Col < 1 || L.Col > static_cast<int>(Text.size()))
+    return "";
+  const Colors::Palette &P = Colors::palette();
+  const std::string Num = std::to_string(L.Line);
+  const std::string Blank(Num.size(), ' ');
+  std::string Marks;
+  for (int I = spanWidth(L, Text); I > 0; --I)
+    Marks += "─";
+  return "\n" + P.Gutter + "  " + Num + " │ " + Colors::RESET + Text + "\n" + P.Gutter + "  " +
+         Blank + " │ " + Colors::RESET + std::string(L.Col - 1, ' ') + P.Note + Marks +
+         Colors::RESET + "\n";
+}
+
+// The text of a message or hint, in the palette's roles. A message is built
+// with plain codes (Colors.h): BRIGHT_RED or BRIGHT_YELLOW for its words, CYAN
+// for a name it quotes. Every code becomes `Base`, except a name's, which
+// becomes the palette's Name colour; so does anything between backticks, for
+// a message that quotes a name without a code.
+static std::string restyle(const std::string &Text, const std::string &Base) {
+  const Colors::Palette &P = Colors::palette();
+  const std::string Name = Colors::RESET + Colors::BOLD + P.Name;
+  std::string Out = Base;
+  bool InTick = false;
+  for (size_t I = 0; I < Text.size(); ++I) {
+    const char C = Text[I];
+    if (C == '\033' && I + 1 < Text.size() && Text[I + 1] == '[') {
+      size_t J = I + 2;
+      while (J < Text.size() && !(Text[J] >= 0x40 && Text[J] <= 0x7E))
+        ++J;
+      const std::string Params = Text.substr(I + 2, J - (I + 2));
+      const bool IsName = Params == "36" || Params == "96";
+      Out += Colors::RESET + (IsName || InTick ? Name : Base);
+      I = J;
+      continue;
+    }
+    if (C == '`') {
+      if (!InTick) {
+        Out += "`" + Name;
+      } else {
+        Out += Colors::RESET + Base + "`";
+      }
+      InTick = !InTick;
+      continue;
+    }
+    if (C == '\n' && InTick) {
+      InTick = false;
+      Out += Colors::RESET + Base;
+    }
+    Out += C;
+  }
+  return Out + Colors::RESET;
+}
+
+// Internal helper: physically print one diagnostic to stderr, sentence first:
+//
+//   ● I cannot find a type named `Piont`.
+//     error [E042] unknown type · main.tr:3:12
+//
+//     3 │     mut p: Piont = Point::default();
+//       │            ━━━━━ no type of this name
+//
+//     Hint: Write `Point` instead.
+//     Fix: ...
+//     More: turf explain E042
+//
+// The `[E042]` token is what scripts look for; `file:line:col` is what an
+// editor or terminal turns into a link.
 static void printDiag(const DiagnosticEngine::Diag &D) {
   // A denied warning is an error even though its text still says "Warning:".
   bool isWarning = !D.Denied && (D.IsWarning || isMessageWarning(D.Msg));
-
-  const std::string &AccentColor =
-      isWarning ? Colors::BRIGHT_YELLOW : Colors::BRIGHT_RED;
+  const Colors::Palette &P = Colors::palette();
+  const std::string &AccentColor = isWarning ? P.Warning : P.Error;
   const char *TypeLabel = isWarning ? "warning" : "error";
 
-  // error/warning at line X, col Y [E0NN] [in file: ...]
+  // The message, without a "Warning: " lead (the second line says it) and
+  // with a hint a raw parser error wrote into it taken out to its own line.
+  std::string Msg = D.Msg;
+  std::string Hint = D.Hint;
+  if (const size_t H = Msg.find("\n  Hint: "); H != std::string::npos) {
+    std::string Inline = Msg.substr(H + 9);
+    Msg = Msg.substr(0, H);
+    if (Hint.empty())
+      Hint = Inline;
+  }
+  {
+    // "Warning: " may come after the colour code that starts the message.
+    size_t Start = 0;
+    while (Start < Msg.size() && Msg[Start] == '\033') {
+      const size_t M = Msg.find('m', Start);
+      if (M == std::string::npos)
+        break;
+      Start = M + 1;
+    }
+    if (Msg.compare(Start, 9, "Warning: ") == 0)
+      Msg.erase(Start, 9);
+    while (!Msg.empty() && (Msg.back() == '\n' || Msg.back() == ' '))
+      Msg.pop_back();
+  }
+
+  // ● The sentence. Its first line is the headline, in bold; any further
+  // lines (a list of missing variants) follow it as they were written.
+  const size_t FirstNL = Msg.find('\n');
+  std::cerr << Colors::BOLD << AccentColor << "●" << Colors::RESET << " "
+            << restyle(Msg.substr(0, FirstNL), Colors::BOLD) << "\n";
+  if (FirstNL != std::string::npos)
+    std::cerr << restyle(Msg.substr(FirstNL + 1), "") << "\n";
+
+  // error [E042] unknown type · main.tr:3:12
   //
-  // [E0NN] (when present) is folded into the same BRIGHT_BLACK segment as
-  // "at line X, col Y" rather than getting its own AccentColor->BRIGHT_BLACK
-  // ->AccentColor round-trip mid-line -- one color switch (AccentColor for
-  // the "error"/"warning" label, then a single RESET+BRIGHT_BLACK for
-  // everything after it), same as before E0NN codes existed.
-  //
-  // A diagnostic about a whole file rather than a place in it -- "no `main`
-  // function" is the one today -- is raised at Line 0 and prints without a
-  // position ("\u2500\u2500 error [E119]") instead of claiming "line 0, col 0".
-  std::cerr << Colors::BOLD << AccentColor << "\u2500\u2500 " << TypeLabel
-            << " " << Colors::RESET << Colors::BRIGHT_BLACK;
-  if (D.Loc.Line > 0)
-    std::cerr << "at line " << D.Loc.Line << ", col " << D.Loc.Col;
+  // The heading names the code's registered name (ErrorCodes.h, DX-9), never
+  // the --smart category. A diagnostic about a whole file rather than a place
+  // in it ("no `main` function") has no position.
+  std::cerr << "  " << AccentColor << TypeLabel << Colors::RESET << P.Gutter;
   if (!D.Code.empty()) {
-    // "[E068 · unknown struct field]": the heading names the code's
-    // registered name (ErrorCodes.h, DX-9), never the --smart category, so a
-    // warning with a code shows its name too. Anything that matches a code
-    // in the output matches on the "[E068" prefix, never on what follows.
-    std::string CategoryText;
+    std::cerr << " [" << D.Code << "]";
     if (const ErrorCodeEntry *Row = ErrorCodes::lookupByCode(D.Code))
-      CategoryText = ErrorCodes::headingName(*Row);
-    std::cerr << (D.Loc.Line > 0 ? " " : "") << "[" << D.Code
-              << (CategoryText.empty() ? "" : " · " + CategoryText) << "]";
+      std::cerr << " " << ErrorCodes::headingName(*Row);
   }
-  // No ", in file X" here any more: flushAll() prints a file header (#266)
-  // before each file's batch, so every diagnostic's file is already named
-  // above it -- the main file's included, not only an imported module's.
-  std::cerr << Colors::RESET << "\n\n";
-
-  // Message body — embedded ANSI codes from error classes render intact.
-  std::cerr << "  " << D.Msg << "\n";
-
-  // The related locations drawn in the snippet below (DX-5): the secondary
-  // spans. The rest -- another file, a later line, beyond the first few --
-  // are notes here, one per location.
-  const std::vector<bool> Drawn = drawnRelated(D);
-  for (size_t I = 0; I < D.RelatedLocations.size(); ++I) {
-    if (Drawn[I])
-      continue;
-    const auto &Rel = D.RelatedLocations[I];
-    // LEC-005: a note in a DIFFERENT file than the diagnostic (an
-    // instantiation chain walks from the user's file into `lib/std`) names
-    // it -- "line 125, col 29" alone would read as a position in the user's
-    // own file. Same-file notes are unchanged.
-    const bool OtherFile = !Rel.Loc.Filename.empty() &&
-                           Rel.Loc.Filename != D.Filename;
-    const std::string RelFile = displayPath(Rel.Loc.Filename);
-    std::cerr << "  " << Colors::BRIGHT_BLUE << "Note: " << Rel.Description
-              << " (" << (OtherFile ? RelFile + ", " : std::string())
-              << "line " << Rel.Loc.Line << ", col " << Rel.Loc.Col << ")"
-              << Colors::RESET << "\n";
-  }
-
-  if (!D.Hint.empty()) {
-    std::cerr << "\n  " << Colors::BRIGHT_GREEN << "Hint: " << D.Hint << Colors::RESET << "\n";
-  }
-
-  // V-1: a warning the build turned into an error says so, or the reader would
-  // look for the mistake in a check that is normally only advice.
-  if (D.Denied)
-    std::cerr << "\n  " << Colors::BRIGHT_BLACK << D.Code
-              << " is a warning by default; its lint level here is deny."
-              << Colors::RESET << "\n";
+  if (D.Loc.Line > 0)
+    std::cerr << " · " << displayPath(D.Filename) << ":" << D.Loc.Line << ":" << D.Loc.Col;
+  std::cerr << Colors::RESET << "\n";
 
   // Code snippet with │ gutter, the primary span labelled and the drawn
   // related locations as secondary spans (DX-5, renderSnippet()). Looked up
   // from AllSourceLines (a persistent, cross-pass, per-file cache) via
   // D.Filename, NOT the transient global SourceLines: by the time flushAll()
   // runs, SourceLines reflects whatever file was parsed LAST.
+  const std::vector<bool> Drawn = drawnRelated(D);
   std::cerr << renderSnippet(D, Drawn, AccentColor);
 
+  // Below the code: what else is relevant (notes), what to do (hint, fix),
+  // the model's suggestion, and where to read more. One blank line before.
+  std::string Tail;
+  // The related locations the snippet does not draw -- another file, a later
+  // line, beyond the first few -- are notes, each with its file:line:col and
+  // (DX-6) its own source line, so the reader sees the other place without
+  // opening it. An instantiation chain is five notes, each a place worth
+  // seeing; past that, a note is its line of words only.
+  constexpr size_t MaxNoteSnippets = 5;
+  size_t NotesWithCode = 0;
+  bool LastHadCode = false;
+  for (size_t I = 0; I < D.RelatedLocations.size(); ++I) {
+    if (Drawn[I])
+      continue;
+    const auto &Rel = D.RelatedLocations[I];
+    const std::string &RelPath = Rel.Loc.Filename.empty() ? D.Filename : Rel.Loc.Filename;
+    Tail += "  " + P.Note + "Note: " + Colors::RESET +
+            restyle(Rel.Description, P.Note) + P.Gutter + " · " + displayPath(RelPath) + ":" +
+            std::to_string(Rel.Loc.Line) + ":" + std::to_string(Rel.Loc.Col) +
+            Colors::RESET + "\n";
+    LastHadCode = false;
+    if (Rel.ShowSource && NotesWithCode < MaxNoteSnippets) {
+      const std::string Code = renderNoteLine(RelPath, Rel.Loc);
+      if (!Code.empty()) {
+        Tail += Code + "\n";
+        ++NotesWithCode;
+        LastHadCode = true;
+      }
+    }
+  }
+  // After code, what follows starts after a blank line, as it does below the
+  // primary snippet.
+  if (NotesWithCode > 0 && !LastHadCode)
+    Tail += "\n";
+  if (!Hint.empty())
+    Tail += "  " + Colors::BOLD + P.Hint + "Hint: " + Colors::RESET + restyle(Hint, P.Hint) +
+            "\n";
+  // V-1: a warning the build turned into an error says so, or the reader would
+  // look for the mistake in a check that is normally only advice.
+  if (D.Denied)
+    Tail += "  " + P.Gutter + D.Code +
+            " is a warning by default; its lint level here is deny." + Colors::RESET + "\n";
   // TDP-2-001: the checked fix, as the corrected line(s).
-  std::cerr << CompilerFixes::render(D.Fix);
+  Tail += CompilerFixes::render(D.Fix);
+  if (!D.Assist.empty())
+    Tail += (Tail.empty() ? "" : "\n") + D.Assist;
+  if (!Tail.empty())
+    std::cerr << "\n" << Tail;
 
-  // Point at `turf --explain E0NN` for the longer, beginner-facing
-  // writeup -- same Code the header already showed, so no separate
-  // lookup on the reader's part. Only for diagnostics that actually have
-  // a code (every error does, issue #263; a warning without a registry row
-  // does not -- see DiagnosticEngine::Diag::Code's own doc comment in
-  // Lexer.h), so this never dangles into "for more details on ''".
-  //
-  // A small curated set of codes (ErrorCodeEntry::Important -- raw-
-  // pointer lifetime rules, unbounded recursion, state-machine
-  // transitions) get a more insistent, differently-colored version of
-  // this line instead of the routine one: these are exactly the errors
-  // whose one-line message is least likely to be self-explanatory on
-  // its own, so it's worth nudging harder than for a plain typo.
+  // Where to read the longer, beginner-facing page. A small curated set of
+  // codes (ErrorCodeEntry::Important: raw-pointer lifetime rules, unbounded
+  // recursion, state-machine transitions) asks harder: their one-line
+  // message is the least likely to be enough on its own.
   if (!D.Code.empty()) {
     const ErrorCodeEntry *Entry = ErrorCodes::lookupByCode(D.Code);
-    if (Entry && Entry->Important) {
-      std::cerr << "\n  " << Colors::BOLD << Colors::BRIGHT_CYAN
-                << "Worth reading in full -- run `turf --explain " << D.Code
-                << "` before you patch this one." << Colors::RESET << "\n";
-    } else {
-      std::cerr << "\n  " << Colors::BRIGHT_BLACK << "Run `turf --explain "
-                << D.Code << "` for more details." << Colors::RESET << "\n";
-    }
+    if (Entry && Entry->Important)
+      std::cerr << "\n  " << Colors::BOLD << P.Note << "Read this one in full before you patch it: turf explain "
+                << D.Code << Colors::RESET << "\n";
+    else
+      std::cerr << "\n  " << P.Gutter << "More: turf explain " << D.Code << Colors::RESET
+                << "\n";
   }
 
   std::cerr << "\n";
@@ -691,12 +809,65 @@ static void printDiag(const DiagnosticEngine::Diag &D) {
  * @param Related  Structural "declared here" / "candidate: ..." locations,
  *                 threaded through to the SLM prompt as pinned context lines.
  */
+// F-FN-1: a lambda is hoisted to a function named `lambda@LINE:COL` (with a
+// module prefix or `::<T>` after it), and every pass that reports on a
+// function says that name. The user wrote no name, so a diagnostic says "the
+// lambda at line LINE" instead: here, once, for every message, hint and note.
+// The name may be in backticks, a colour code or both; they go with it.
+static std::string nameLambdasByLine(const std::string &Text) {
+  if (Text.find("lambda@") == std::string::npos)
+    return Text;
+  static const std::regex Name(
+      "`?(?:\x1b\\[[0-9;]*m)?(?:[A-Za-z_][A-Za-z0-9_]*::)*lambda@([0-9]+):[0-9]+"
+      "(?:::<[^`\x1b]*>)?(?:\x1b\\[[0-9;]*m)?`?");
+  std::string Out;
+  size_t Last = 0;
+  for (auto It = std::sregex_iterator(Text.begin(), Text.end(), Name);
+       It != std::sregex_iterator(); ++It) {
+    const size_t At = static_cast<size_t>(It->position(0));
+    Out += Text.substr(Last, At - Last);
+    // Sentence start: nothing but colour codes before it, or after ". "/newline.
+    std::string Before = std::regex_replace(Out, std::regex("\x1b\\[[0-9;]*m"), "");
+    const bool Starts = Before.empty() || Before.back() == '\n' ||
+                        (Before.size() >= 2 && Before.compare(Before.size() - 2, 2, ". ") == 0);
+    Out += (Starts ? "The lambda at line " : "the lambda at line ") + (*It)[1].str();
+    Last = At + static_cast<size_t>(It->length(0));
+  }
+  Out += Text.substr(Last);
+  return Out;
+}
+
 void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
                            const std::string &Hint, bool IsWarning,
                            const std::vector<RelatedLocation> &Related,
                            SLM::ErrorCategory Category,
                            const std::string &Code,
                            const SLM::DiagnosticHints &Hints) {
+  // DX-8: a diagnostic that names the undecided type (UndecidedType, Types.h)
+  // is about a value an earlier error already explains.
+  {
+    constexpr const char *Undecided = UndecidedType::kSpelling;
+    bool Cascade = Msg.find(Undecided) != std::string::npos ||
+                   Hint.find(Undecided) != std::string::npos;
+    for (const auto &R : Related)
+      Cascade = Cascade || R.Description.find(Undecided) != std::string::npos;
+    if (Cascade)
+      return;
+  }
+  {
+    bool Lambda = Msg.find("lambda@") != std::string::npos ||
+                  Hint.find("lambda@") != std::string::npos;
+    for (const auto &R : Related)
+      Lambda = Lambda || R.Description.find("lambda@") != std::string::npos;
+    if (Lambda) {
+      std::vector<RelatedLocation> Named = Related;
+      for (auto &R : Named)
+        R.Description = nameLambdasByLine(R.Description);
+      add(Loc, nameLambdasByLine(Msg), nameLambdasByLine(Hint), IsWarning, Named,
+          Category, Code, Hints);
+      return;
+    }
+  }
   // Which file this diagnostic belongs to: Loc's own Filename if it has one
   // (the normal case -- captured from CurLoc at parse time, see gettok()),
   // else fall back to whatever file is currently active. AllSourceLines is a
@@ -704,6 +875,8 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
   // resolves correctly even for diagnostics raised by a pass that runs after
   // every file has already finished parsing (Resolver/TypeChecker/Codegen).
   std::string Filename = Loc.Filename.empty() ? SourceFilename : Loc.Filename;
+  if (!IsWarning)
+    ++ErrorsRaised;
 
   // TDP-2-006: an error inside a compile_error test's body is the test's
   // (TestRegistry.h), and so is a warning there; a warning test's expected
@@ -722,7 +895,7 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
   // (both additional errors and warnings) to avoid cascading noise -- unless
   // an embedder opted into CollectAllDiagnostics (see its doc comment),
   // which wants every real diagnostic, not just the first per line.
-  if (!CollectAllDiagnostics && ErrorLines.count(Loc.Line))
+  if (!CollectAllDiagnostics && ErrorLines.count({Filename, Loc.Line}))
     return;
 
   std::string finalMessage = Msg;
@@ -758,14 +931,12 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
   // Errors only -- see the "IMPORTANT" note in the function doc comment
   // above for why warnings must never reach this block.
   if (g_AIEnabled && !IsWarning) {
+    const Colors::Palette &P = Colors::palette();
     if (g_slmFiredThisPass) {
-      // Append advisory AI note for cascading errors.
-      finalMessage +=
-          "\n\n  " + Colors::BRIGHT_BLACK +
-          "[Smart Assist]  This error may be a cascading effect of the one "
-          "reported above. Fix the first issue and run --smart again for a "
-          "fresh analysis." +
-          Colors::RESET;
+      New.Assist = "  " + P.Assist + "✦ " + Colors::RESET + P.Gutter +
+                   "This error may follow from the one above. Fix that one and run "
+                   "--smart again." +
+                   Colors::RESET + "\n";
     } else {
       // The compiler's own fix first (TDP-2-001): when it has one, it is
       // printed as the diagnostic's `Fix:` and the model is never asked.
@@ -780,38 +951,38 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
         // with a flag raised, `plausible` and shown with the flag.
         const FixScore::Tier tier = FixScore::tier(ai.score);
         if (ai.valid && tier != FixScore::Tier::Rejected && ai.fix_mode != "NONE") {
-          // Replace the compiler's message with the model's suggestion.
+          // Drawn below the compiler's message, which stays as it is.
           g_slmFiredThisPass = true;
-          finalMessage = Colors::BOLD + Colors::BRIGHT_CYAN +
-                         "[Model Suggestion]" + Colors::RESET +
-                         (ai.summary.empty() ? std::string() : "  " + ai.summary);
-
-          if (!ai.explanation.empty()) {
-            finalMessage += "\n  " + Colors::CYAN +
-                            "Explanation: " + Colors::RESET + ai.explanation;
-          }
+          std::string Block = "  " + Colors::BOLD + P.Assist + "✦ The model suggests" +
+                              Colors::RESET +
+                              (ai.summary.empty() ? std::string(".") : ": " + ai.summary) +
+                              "\n";
+          if (!ai.explanation.empty())
+            Block += "  " + ai.explanation + "\n";
 
           // The before/after is rendered from the validated patch (the lines
           // actually replaced and their replacement), not from anything the
           // model wrote about it (SLM::renderPatchDiff()).
           const std::string patchDiff = SLM::renderPatchDiff(ai);
           if (ai.fix_mode == "MODIFY" && !patchDiff.empty()) {
-            finalMessage += "\n  " + Colors::BRIGHT_GREEN +
-                            "Suggested fix:" + Colors::RESET + "\n    " +
-                            patchDiff;
+            std::string Indented = "  ";
+            for (char C : patchDiff) {
+              Indented += C;
+              if (C == '\n')
+                Indented += "  ";
+            }
+            Block += Indented + "\n";
           }
           if (tier == FixScore::Tier::Plausible)
-            finalMessage += "\n  " + Colors::YELLOW + FixScore::flagLine(ai.score) +
-                            Colors::RESET;
+            Block += "  " + P.Warning + FixScore::flagLine(ai.score) + Colors::RESET + "\n";
           else
-            finalMessage += "\n  " + Colors::BRIGHT_BLACK +
-                            "Checked: it compiles, adds no warning, is a small "
-                            "edit, removes no call, `return` or assignment, "
-                            "changes no declaration, and adds no `unsafe`, "
-                            "`extern`, system import, raw pointer or `mem::` "
-                            "call." +
-                            Colors::RESET;
-
+            Block += "  " + P.Gutter + "Checked: " + P.Hint + "✓" + P.Gutter +
+                     " compiles  " + P.Hint + "✓" + P.Gutter + " no new warning  " + P.Hint +
+                     "✓" + P.Gutter + " small edit  " + P.Hint + "✓" + P.Gutter +
+                     " keeps every call, return and assignment  " + P.Hint + "✓" + P.Gutter +
+                     " no declaration changed  " + P.Hint + "✓" + P.Gutter +
+                     " nothing unsafe" + Colors::RESET + "\n";
+          New.Assist = Block;
 
           // SLM-001 follow-up: write the full patched source out, if asked.
           // Deliberately gated on the SAME confidence/fix_mode check as the
@@ -845,7 +1016,7 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
   Diagnostics.push_back(std::move(New));
 
   if (!IsWarning)
-    ErrorLines.insert(Loc.Line);
+    ErrorLines.insert({Filename, Loc.Line});
 }
 
 void DiagnosticEngine::checkFix(Diag &D) { checkCompilerFix(D); }
@@ -859,7 +1030,10 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
 bool DiagnosticEngine::hasErrors() { return !ErrorLines.empty(); }
 
 bool DiagnosticEngine::hasErrorAt(int Line) {
-  return ErrorLines.count(Line) != 0;
+  for (const auto &[File, L] : ErrorLines)
+    if (L == Line)
+      return true;
+  return false;
 }
 
 void DiagnosticEngine::flushAll() {
@@ -893,8 +1067,9 @@ void DiagnosticEngine::flushAll() {
   // list: it works on a copy, never on an element of the list itself.
   //
   // SL-1: a fix is valid only when its re-check can tell. After a syntax error
-  // the parser recovers at the next top-level declaration (LEC-005); until
-  // then, the errors it reports may exist only because of the first: their
+  // the parser skips to the next statement (DX-8) or the next top-level
+  // declaration (LEC-005); until the next declaration, the errors it reports
+  // may exist only because of the first: their
   // fixes pass the re-check (the original had the same errors) and leave a
   // program that still does not parse. An error from a syntax error's line
   // up to the next line that starts a declaration (in the first column, with
@@ -959,6 +1134,22 @@ void DiagnosticEngine::flushAll() {
     Shown.push_back(&D);
   }
 
+  // DX-8: the first ErrorLimit errors, in the order printed; every warning.
+  size_t PrintedErrors = 0, OmittedErrors = 0;
+  {
+    std::vector<const Diag *> Kept;
+    for (const Diag *D : Shown) {
+      const bool IsError = D->Denied || !(D->IsWarning || isMessageWarning(D->Msg));
+      if (IsError && ErrorLimit && PrintedErrors == ErrorLimit) {
+        ++OmittedErrors;
+        continue;
+      }
+      PrintedErrors += IsError;
+      Kept.push_back(D);
+    }
+    Shown = std::move(Kept);
+  }
+
   // DX-2: one line of JSON per diagnostic, in the same order, instead of the
   // text (no file headers: every object names its file).
   if (DiagnosticsJson::Enabled) {
@@ -993,9 +1184,8 @@ void DiagnosticEngine::flushAll() {
         Counts += Plural(Errors, "error");
       if (Warnings)
         Counts += (Counts.empty() ? "" : ", ") + Plural(Warnings, "warning");
-      std::cerr << Colors::BOLD << Colors::BRIGHT_CYAN
-                << displayPath(Shown[Begin]->Filename) << Colors::RESET << " "
-                << Colors::BRIGHT_BLACK << "(" << Counts << ")" << Colors::RESET
+      std::cerr << Colors::BOLD << displayPath(Shown[Begin]->Filename) << Colors::RESET
+                << " " << Colors::palette().Gutter << "(" << Counts << ")" << Colors::RESET
                 << "\n\n";
     }
 
@@ -1003,6 +1193,11 @@ void DiagnosticEngine::flushAll() {
       printDiag(*Shown[I]);
     Begin = End;
   }
+
+  if (OmittedErrors)
+    std::cerr << "I stopped after " << PrintedErrors << " error" << (PrintedErrors == 1 ? "" : "s")
+              << "; " << OmittedErrors << " more " << (OmittedErrors == 1 ? "is" : "are")
+              << " not shown. Pass `--error-limit 0` to see every error.\n";
 
   Diagnostics.clear();
 }
@@ -1041,7 +1236,7 @@ void DiagnosticEngine::restoreDiagnostics(const std::vector<Diag> &Saved) {
   ErrorLines.clear();
   for (const auto &D : Diagnostics) {
     if (!D.IsWarning) {
-      ErrorLines.insert(D.Loc.Line);
+      ErrorLines.insert({D.Filename, D.Loc.Line});
     }
   }
 }
@@ -1261,6 +1456,11 @@ static int gettokScan(LexerState &L) {
         SourceLocation EscapeLoc{L.CurLine, L.CurCol, ""};
         L.LastChar = L.Source->get();
         L.CurCol++;
+        // A `\` at the end of the line does not continue the string: the
+        // literal is unclosed, and the newline stays unread so the line count
+        // stays right for the rest of the file.
+        if (L.LastChar == '\n' || L.LastChar == EOF)
+          break;
         if (L.LastChar == 'n') {
           L.StringVal += '\n';
         } else if (L.LastChar == 't') {
@@ -1391,6 +1591,14 @@ static int gettokScan(LexerState &L) {
       SourceLocation EscapeLoc{L.CurLine, L.CurCol, ""};
       L.LastChar = L.Source->get();
       L.CurCol++;
+      // `'\` at the end of the line: unclosed, as for a string above.
+      if (L.LastChar == EOF || L.LastChar == '\n') {
+        LogErrorAt(L.CurLoc, ErrCode::UnterminatedLiteral,
+                   std::string("I found a char literal that is never closed.") +
+                       "\n  Hint: Add a closing `'` after the character.",
+                   SLM::ErrorCategory::SYNTAX_ERROR);
+        return L.LastChar == EOF ? TOK_EOF : TOK_CHAR_LITERAL;
+      }
       if (L.LastChar == 'n') {
         L.CharVal = '\n';
       } else if (L.LastChar == 't') {

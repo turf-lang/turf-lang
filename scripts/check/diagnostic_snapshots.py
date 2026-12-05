@@ -50,7 +50,7 @@ REGISTRY = ROOT / "src/diagnostics/ErrorCodes.h"
 SNAPDIR = ROOT / "tests/snapshots/diagnostics"
 INDEX = SNAPDIR / "INDEX.txt"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-HEADER_CODE = re.compile(r"^── (?:error|warning)\b[^\[\n]*\[(E\d{3})", re.M)
+HEADER_CODE = re.compile(r"^  (?:error|warning) \[(E\d{3})\]", re.M)
 # Codes no correct compile produces, so no program can be their snapshot:
 # E121 is an internal compiler error, which a test exists to make disappear.
 EXEMPT = {"E121"}

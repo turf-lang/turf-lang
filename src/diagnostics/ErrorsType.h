@@ -78,7 +78,7 @@ inline const char *typeErrorDefaultHint(const std::string &Code) {
   if (Code == ErrCode::InvalidCast)
     return "`to` converts numbers, chars and text: `5 to double`, `3.9 to int`, "
            "`42 to string`, `65 to char`. To test a number for zero write "
-           "`n != 0`; `turf --explain E134` lists the rest.";
+           "`n != 0`; `turf explain E134` lists the rest.";
   if (Code == ErrCode::StringConversion)
     return "Convert an `int`, a `double`, a `bool` or an enum variant with "
            "`to string`, e.g. `n to string`.";

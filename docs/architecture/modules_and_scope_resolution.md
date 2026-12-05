@@ -341,7 +341,7 @@ class ScopeAccessExprAST : public ExprAST {
   SourceLocation LeftLoc, RightLoc, Loc;
   std::string    ModuleQualifier; // "" unless this is a 3-part Module::Name::Right chain
 public:
-  ScopeAccessKind ResolvedKind = ScopeAccessKind::Unresolved; // set by the Resolver
+  ScopeAccessKind resolvedKind() const; // the Resolver's decision, in the SemanticModel
   /* ... */
 };
 ```
@@ -350,7 +350,7 @@ public:
 `ModuleTypeRef`, `StaticMethodRef`, `ModuleConstantRef`, `ConstructorCall`,
 `DefaultConstruct`, plus the error-type kinds (`ErrorVariantRef` and
 `ErrorVariantConstruct`). The parser fills in only names and locations. It has no
-opinion on what kind of `::` this is; `ResolvedKind` is set by the Resolver once
+opinion on what kind of `::` this is; `resolvedKind()` is set by the Resolver once
 `LeftName`'s identity is known. `getEnumName()` and `getVariant()` alias
 `LeftName` and `RightName` for the enum-specific consumers.
 
@@ -383,7 +383,7 @@ class ModuleImportExprAST : public ExprAST {
 
 **Struct construction** (`StructName::new(...)`, `StructName::default()`) has no
 node of its own. It parses as an ordinary `ScopeAccessExprAST` callee with
-`RightName` `new` or `default`; the Resolver sets `ResolvedKind` to
+`RightName` `new` or `default`; the Resolver sets `resolvedKind()` to
 `ConstructorCall` or `DefaultConstruct` (2.8.2).
 
 **`NamedType` and `GenericType`** (`src/sema/Types.h`) each have a `Module`
@@ -590,7 +590,7 @@ Modules_[M].Variables  never a vector (constants do not overload). The symbol st
 
 `pub immut` constants are populated during pass 1 by
 `Resolver::hoistExportedConstant()` and consumed through
-`VariableExprAST::ResolvedConstant` and `ScopeAccessExprAST::ResolvedConstant`
+`VariableExprAST::resolvedConstant()` and `ScopeAccessExprAST::resolvedConstant()`
 (set by `visitVariable()` and `visitScopeAccess()`). Codegen reads them directly
 (`CodegenConstantValue()`, `CodegenCore.cpp`): an exported constant has no alloca
 and no `GlobalVariable`. `VarDeclExprAST::codegen()` is an explicit no-op for one
@@ -751,7 +751,7 @@ dispatches on what `LeftName` is, in order:
    specific "you meant `.`" diagnosis.
 6. Otherwise `UnknownScopeQualifierError`.
 
-The branches share the downstream arity-check and `ResolvedCandidates`
+The branches share the downstream arity-check and `callCandidates()`
 population. The shape-specific branching decides only where
 `ModuleMatches`/`CurrentFileMatches` come from.
 
@@ -850,20 +850,24 @@ hand, static or not (`ReservedConstructorNameError`): it is always synthesized.
 `self`. `static` on a function whose name has no `StructName.` prefix is
 `StaticOutsideStructError`.
 
-*Call resolution.* When `LeftName` is a known struct, `ResolvedKind` is
-`StaticMethodRef`, and the lookup mirrors `ModuleFunctionRef`:
-`getTypeOwningModule(LeftName)` gives the owning context (`""` is the main file),
-then either `lookupCurrentFileFunctions("StructName.method")` or
-`findInModules("StructName.method")` filtered to that module, passed through the
-`pub` filter. A miss is `StructMethodNotFoundError`, the same class the instance
-`x.method()` path raises. The call itself needs only that the type exists; it is
+*Call resolution.* When `LeftName` is a known struct, `resolvedKind()` is
+`StaticMethodRef`, and the lookup searches the same places the instance
+`x.method()` path does: `lookupCurrentFileFunctions("StructName.method")` and
+`findInModules("StructName.method")` from every module, not only the struct's
+owning one, because a file may add a static method to a struct it imports
+(issue #374: `static fn List.mine(...)` on `list::List`). The module matches go
+through the `pub` filter; when this file declares a match itself, another
+module's private one is dropped silently rather than reported. A miss is
+`StructMethodNotFoundError`, the same class the instance path raises; its hint
+names the bare spelling (`static fn List.m`, `List::m(...)`) and, when the bare
+name is not visible, the `import owner::List;` it needs. The call itself needs only that the type exists; it is
 not gated by bare type visibility, unlike construction (2.8.2). A leading
 `ModuleQualifier` in `Module::StructName::method(...)` is validated by
 `validateModuleQualifier()`.
 
 *Codegen needs nothing special.* `FuncCallExprAST::codegen()` does not
 distinguish `ModuleFunctionRef` from `StaticMethodRef`: it evaluates `Args`
-exactly as written and calls `ResolvedCallTarget->mangledName()`.
+exactly as written and calls `resolvedCallTarget()->mangledName()`.
 
 #### 2.8.2 Struct construction: `::new(...)` and `::default()`
 
@@ -871,7 +875,7 @@ Dispatched in `visitFuncCall()`'s known-struct branch, before the static-method
 lookup (the reserved names cannot be shadowed, 2.8.1).
 
 **`StructName::default()`** involves no user function. The Resolver sets
-`ResolvedKind = DefaultConstruct` and rejects any argument
+`resolvedKind()` to `DefaultConstruct` and rejects any argument
 (`DefaultConstructorArityError`). The TypeChecker's `visitFuncCall()` handles it
 at the top and types the node as the struct's `NamedType` directly, which keeps
 it compatible with a `GenericType` of the same base name on the other side of an
@@ -883,7 +887,7 @@ zero-fill, and loads it back.
 **self-stripped, return-type-overridden copy** of each matching `StructName.new`
 overload (`Params.erase(begin())`, `ReturnType = NamedType(StructName)`, because
 the declared return type is `void` and the call evaluates to the constructed
-struct) and pushes the copies into `Node.ResolvedCandidates` like an ordinary
+struct) and pushes the copies into `Node.mutCallCandidates()` like an ordinary
 call. The TypeChecker's existing arity, type-match and generic-substitution loop
 then handles overload resolution unmodified. No overload at all is
 `NoConstructorDefinedError`; none matching the arity is `WrongArityError`.
@@ -920,17 +924,17 @@ instance calling it would otherwise resolve normally. Then, in priority order:
 4. Neither: resolve normally, so `visitVariable()` reports the ordinary
    undeclared-name error.
 
-`VariableExprAST::ResolvedModuleName` and `IsStructName` still exist, with
+`VariableExprAST::resolvedModuleName()` and `isStructName()` still exist, with
 readers in the TypeChecker and Codegen, but nothing sets them in a real compile:
 `visitMethodCall()` always raises first. They are leftover defense in depth, not
 a live path.
 
 ### 2.9 TypeChecker layer
 
-`TypeChecker::visitScopeAccess()` assigns a type when `ResolvedKind` is an enum
+`TypeChecker::visitScopeAccess()` assigns a type when `resolvedKind()` is an enum
 variant, an error-type variant, or a module constant. A module-function-ref
 callee is visited but gets no standalone type: a qualified call's own type comes
-from `ResolvedCandidates`/`ResolvedCallTarget`, computed by `visitFuncCall()`
+from `callCandidates()`/`resolvedCallTarget()`, computed by `visitFuncCall()`
 independently of the callee node's shape. The TypeChecker also owns the
 visibility checks that need a receiver's type (2.8) in `TypeCheckerVisibility.cpp`,
 and `TypeChecker::CurrentModule_` is the module a piece of code was written in.
@@ -959,7 +963,7 @@ already non-opaque returns at once, instead of creating a second, renamed
 `Name.0` type and corrupting `LLVMTypeCache` for every reference already built.
 
 **`FuncCallExprAST::codegen()`** derives `CalleeName` from a `VariableExprAST` or
-a `ScopeAccessExprAST` callee. Everything downstream (the `ResolvedCallTarget`
+a `ScopeAccessExprAST` callee. Everything downstream (the `resolvedCallTarget()`
 lookup, argument marshaling) is callee-shape-agnostic. **`ScopeAccessExprAST::codegen()`**
 is reached only for an enum variant (and an error-variant or module constant
 reference): a module function reference in call position never calls
@@ -969,9 +973,9 @@ rejects any non-call use of a module reference before Codegen.
 **`getExprType()`** (`CodegenCore.cpp`) is Codegen's own type inference,
 independent of the TypeChecker's (`compiler_pipeline.md` section 4), and has to
 understand module-qualified calls too: it accepts a `ScopeAccessExprAST` callee
-and recovers the module prefix from `ResolvedCallTarget->SourceModule` while
+and recovers the module prefix from `resolvedCallTarget()->SourceModule` while
 keeping the call-site-argument mangling that generic instantiation needs.
-Using `ResolvedCallTarget->mangledName()` wholesale does not work, because that
+Using `resolvedCallTarget()->mangledName()` wholesale does not work, because that
 reflects the function's declared signature and not the call site's instantiation.
 
 ### 2.11 Diagnostics and SLM routing
@@ -1008,11 +1012,11 @@ first would route it away from `structs.txt`.
    `CurrentFileMatches` is empty. Self-reference contributes nothing
    (`currentModuleName()` is `""`). The on-demand lookup
    `lookupFlatFunctionImport("", "printline")` finds the entry from step 4 and
-   pulls the overloads through `filterToVisibleOverloads()`. `ResolvedCandidates`
-   is populated, and the TypeChecker later narrows it to the `string` overload by
+   pulls the overloads through `filterToVisibleOverloads()`. `callCandidates()`
+   is recorded, and the TypeChecker later narrows it to the `string` overload by
    argument type.
 6. **Codegen**: `FuncCallExprAST::codegen()` reads
-   `ResolvedCallTarget->mangledName()` (`turf_io_printline_string`) and calls the
+   `resolvedCallTarget()->mangledName()` (`turf_io_printline_string`) and calls the
    function, already compiled when `io.tr`'s own `ModuleImportExprAST::codegen()`
    ran.
 

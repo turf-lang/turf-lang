@@ -1,0 +1,8 @@
+// EXPECT-DIAG: E204
+// EXPECT-FIX: replace 'int x' with 'x: int'
+
+fn main(): int {
+    mut int x = 5;
+    x = x - 5;
+    return x;
+}

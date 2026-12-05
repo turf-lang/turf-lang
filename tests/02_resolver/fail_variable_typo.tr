@@ -1,6 +1,6 @@
 // EXPECT-DIAG: E040
 // EXPECT-FIX: replace 'myvvar' with 'myvar'
-// EXPECT-DIAG: Use a name from this file: `myvar`
+// EXPECT-DIAG: Write `myvar` instead.
 import test;
 
 fn main(): int {

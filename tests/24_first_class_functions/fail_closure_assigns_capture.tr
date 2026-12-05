@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E198
+// EXPECT-DIAG: I cannot change `count` in this lambda, because the lambda has its own copy of it
+// F-1 phase 2 (#368): the lambda reads its own copy of `count`, so an
+// assignment would change only that copy.
+
+fn main(): int {
+    mut count = 0;
+    immut bump = fn(): void { count = count + 1; };
+    bump();
+    return count;
+}

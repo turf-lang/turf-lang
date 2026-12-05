@@ -1,0 +1,19 @@
+TURF E206 -- `->` BEFORE A RETURN TYPE:
+
+CAUSE:
+  A function, method, operator or extern declaration writes `-> Type` after its
+  parameter list. Turf writes `: Type`.
+
+CORRECT:
+    fn twice(n: int): int {
+        return n * 2;
+    }
+
+    fn main(): int {
+        return twice(0);
+    }
+
+FIX:
+  `) -> int` -> `): int`.
+
+RELATED: E106 (no return type at all).

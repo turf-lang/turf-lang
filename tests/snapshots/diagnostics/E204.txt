@@ -1,0 +1,12 @@
+tests/01_syntax/fail_type_before_variable_name.tr (1 error)
+
+● I found the type `int` before the variable name `x`; Turf writes the name first.
+  error [E204] type written before the name · tests/01_syntax/fail_type_before_variable_name.tr:10:5
+
+  10 │     int x = 5;
+     │     ━━━ the type goes after the name
+
+  Hint: Write `mut x: int` if `x` is assigned again later, or `immut x: int` if it never is.
+
+  More: turf explain E204
+

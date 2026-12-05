@@ -14,6 +14,7 @@
  */
 
 #include "resolve/ResolverSymbolTable.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h" // FuncDefExprAST -- methodKey() reads a declaration's name/arity
 
@@ -24,7 +25,7 @@
 // key as a group (see mutatesSelfTransitively()).
 std::string ResolverSymbolTable::methodKey(const std::string &Module,
                                            const FuncDefExprAST *Decl) {
-  return Module + "::" + Decl->getName() + "/" + std::to_string(Decl->getParams().size());
+  return Module + "::" + Decl->getName() + "/" + std::to_string(sem::params(*Decl).size());
 }
 
 void ResolverSymbolTable::computeMutatingClosure() const {

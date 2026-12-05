@@ -6,12 +6,11 @@
 // Control Flow Misuse : break/continue/return in wrong context
 class ControlFlowError : public TurfError {
 public:
-  ControlFlowError(SourceLocation Loc, const std::string &Msg)
-      : TurfError(
-            Loc,
-            Msg,
-            "Move `break` and `continue` inside a loop, and `return` inside "
-            "a function.") {
+  ControlFlowError(SourceLocation Loc, const std::string &Msg,
+                   const std::string &Hint =
+                       "Move `break` and `continue` inside a loop, and `return` inside "
+                       "a function.")
+      : TurfError(Loc, Msg, Hint) {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };
@@ -45,15 +44,44 @@ public:
   }
 };
 class UnreachableBlockWarning : public TurfWarning {
+  // What the CFG block @p BlockName (`while.end`, `if.else`, ...) is in the
+  // user's terms. The block's own name is the analysis's, never shown.
+  static std::string describeBlock(const std::string &BlockName) {
+    const std::string Kind = BlockName.substr(0, BlockName.find('.'));
+    const std::string Part =
+        BlockName.find('.') == std::string::npos ? "" : BlockName.substr(BlockName.find('.') + 1);
+    std::string Stmt = Kind == "dowhile" ? "do ... while"
+                       : Kind == "elseif" ? "else if"
+                                          : Kind;
+    if (Part == "end")
+      return (Kind == "if" || Kind == "compare" || Kind == "recover")
+                 ? "the code after this `" + Stmt + "`"
+                 : "the code after this `" + Stmt + "` loop";
+    if (Part == "else")
+      return "the `else` branch of this `if`";
+    if (Part == "then")
+      return "the body of this `" + Stmt + "`";
+    if (Part == "body")
+      return "the body of this `" + Stmt + "` loop";
+    return "this code";
+  }
+  static bool isLoopEnd(const std::string &BlockName) {
+    return BlockName == "while.end" || BlockName == "for.end" ||
+           BlockName == "foreach.end" || BlockName == "dowhile.end";
+  }
+
 public:
   UnreachableBlockWarning(SourceLocation Loc, const std::string &FunctionName,
                           const std::string &BlockName)
       : TurfWarning(Loc,
-                    TurfWarning::WarningLabel() + "I can never reach the code in `" +
-                        BlockName + "` inside `" + FunctionName + "`." +
+                    TurfWarning::WarningLabel() + "I can never reach " +
+                        describeBlock(BlockName) + " in `" + FunctionName + "`." +
                         Colors::RESET,
-                    "Check whether an `if` condition can never be true, or "
-                    "whether a `return` comes before this block.") {
+                    isLoopEnd(BlockName)
+                        ? "The loop before it never ends: give it a `break` or a "
+                          "condition that can become false, or remove the code after it."
+                        : "Check whether an `if` condition can never be true, or "
+                          "whether a `return` comes before this code.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };
@@ -73,8 +101,8 @@ class StatementAfterTerminatorError : public TurfError {
 public:
   StatementAfterTerminatorError(SourceLocation Loc,
                                 const std::string &Terminator)
-      : TurfError(Loc, Colors::BRIGHT_RED + "This code comes after a " +
-                           Terminator + ", so I can never reach it." +
+      : TurfError(Loc, Colors::BRIGHT_RED + "This code comes after a `" +
+                           Terminator + "`, so I can never reach it." +
                            Colors::RESET,
                   "Delete this code or move it before the `" +
                   Terminator + "` statement.") {
@@ -325,10 +353,9 @@ public:
       : TurfWarning(
             Loc,
             TurfWarning::WarningLabel() +
-                "The loop variable `" + Colors::CYAN + VarName +
-                Colors::BRIGHT_YELLOW +
-                "` is never changed by this loop's `step` or its body, so " +
-                Outcome + Colors::RESET,
+                "Neither the `step` nor the body of this loop changes its variable `" +
+                Colors::CYAN + VarName + Colors::BRIGHT_YELLOW + "`, so " + Outcome +
+                Colors::RESET,
             "Make `step`, or something in the body, update `" +
                 VarName +
                 "`. If a different variable is meant to control when the "
@@ -403,7 +430,7 @@ public:
                         Colors::BRIGHT_YELLOW + "` is compared with itself, so the result is always " +
                         Colors::BRIGHT_CYAN + Result +
                         Colors::BRIGHT_YELLOW + "." + Colors::RESET,
-                    "Compare `" + Name + "` with a different variable.") {
+                    "Compare `" + Name + "` with a different value.") {
     Category_ = SLM::ErrorCategory::GENERAL;
   }
 };
@@ -413,21 +440,26 @@ public:
   DivisionByZeroLiteralWarning(SourceLocation Loc, const std::string &Op)
       : TurfWarning(Loc,
                     TurfWarning::WarningLabel() + "I found `" + Colors::CYAN + Op + Colors::BRIGHT_YELLOW +
-                        "` used with zero, which will crash at runtime." + Colors::RESET,
-                    "Change the right-hand side: division or modulo by zero "
-                    "is undefined behavior.") {
+                        "` with a zero on its right, so this panics every time it runs." + Colors::RESET,
+                    "Divide by a value that is not zero, or check the divisor first, as in "
+                    "`if d != 0 { ... }`.") {
     Category_ = SLM::ErrorCategory::ARITHMETIC;
   }
 };
-// Identical if/else branches
+// Identical if/else branches, or the two values of `c give a otherwise b`
+// (parsed as the same node, with expressions for bodies).
 class IdenticalBranchesWarning : public TurfWarning {
 public:
-  IdenticalBranchesWarning(SourceLocation Loc)
+  IdenticalBranchesWarning(SourceLocation Loc, bool Give = false)
       : TurfWarning(Loc,
-                    TurfWarning::WarningLabel() + "Both branches of this `if` do the same thing." +
+                    TurfWarning::WarningLabel() +
+                        (Give ? "Both values of this `give ... otherwise` are the same."
+                              : "Both branches of this `if` do the same thing.") +
                         Colors::RESET,
-                    "Remove the `if` and `else` and keep one body, or change "
-                    "one of the branches if they were meant to differ.") {
+                    Give ? "Write the value once, without `give` and `otherwise`, or change "
+                           "one of the values if they were meant to differ."
+                         : "Remove the `if` and `else` and keep one body, or change "
+                           "one of the branches if they were meant to differ.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };
@@ -477,14 +509,16 @@ public:
 // permits it to.
 class NeverReturnsErrorWarning : public TurfWarning {
 public:
-  NeverReturnsErrorWarning(SourceLocation Loc, const std::string &FuncName)
+  /// @p Success spells the `T` of the declared `!T`.
+  NeverReturnsErrorWarning(SourceLocation Loc, const std::string &FuncName,
+                           const std::string &Success)
       : TurfWarning(Loc,
                     TurfWarning::WarningLabel() + "`" + FuncName +
-                        "` is declared to return a fallible type (`!T`) but "
-                        "never actually returns an error." + Colors::RESET,
-                    "Drop the `!` from the return type and return `T` "
-                    "directly if the function can never fail, or pass "
-                    "`--allow E169` to silence this.") {
+                        "` is declared to return `!" + Success +
+                        "` but never returns an error." + Colors::RESET,
+                    "Declare the return type as `" + Success +
+                        "` if the function can never fail, or pass "
+                        "`--allow E169` to silence this.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };

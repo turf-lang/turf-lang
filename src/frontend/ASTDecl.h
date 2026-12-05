@@ -4,7 +4,6 @@
 #include "frontend/AST.h"
 #include "frontend/Annotation.h"
 
-
 // Which of the four `import` forms this statement used. Bare is the
 // original, only-ever-supported form (`import io;`) -- qualified-access
 // only, nothing pasted flat. The other three are on-demand: they each pull
@@ -78,7 +77,7 @@ public:
 
 class VarDeclExprAST : public ExprAST {
   std::string Name;
-  TurfTypePtr Type;
+  TurfTypePtr WrittenType;
   std::unique_ptr<ExprAST> InitVal;
   SourceLocation Loc;      ///< location of the 'mutable'/'immutable' keyword
   SourceLocation NameLoc;  ///< location of the variable's own name token -- see issue #230
@@ -101,6 +100,10 @@ class VarDeclExprAST : public ExprAST {
   // IsImmutable), not resolve-time state, so unlike ResolvedSymbol it IS
   // copied by clone().
   bool IsExported = false;
+  // DX-8: the parser built this declaration in place of a `mut`/`immut`
+  // statement that failed to parse after its name. It declares the name and
+  // nothing else; the passes give it the undecided type and check nothing.
+  bool ParseFailed = false;
   // SY-5: a module constant (IsExported) is private unless written
   // `pub immut` (or the older `export immut`).
   bool IsPublicConstant = false;
@@ -110,7 +113,7 @@ public:
                  TurfTypePtr Type, std::unique_ptr<ExprAST> InitVal,
                  bool IsImmutable, bool HasExplicitInit = true,
                  SourceLocation TypeLoc = {})
-      : Name(std::move(Name)), Type(std::move(Type)),
+      : Name(std::move(Name)), WrittenType(std::move(Type)),
         InitVal(std::move(InitVal)), Loc(Loc), NameLoc(NameLoc), TypeLoc(TypeLoc),
         IsImmutable(IsImmutable), HasExplicitInit(HasExplicitInit) {}
 
@@ -118,33 +121,32 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const SourceLocation &getTypeLoc() const { return TypeLoc; }
   const std::string &getName() const { return Name; }
-  const TurfType *getType() const { return Type.get(); }
-  TurfTypePtr getTypePtr() const { return Type; }
-  void setTypePtr(TurfTypePtr NewType) { Type = std::move(NewType); }
+  /// The type as written (`guess` when inferred). What it resolved to:
+  /// sem::declaredTypePtr() (sema/Decisions.h).
+  const TurfTypePtr &getWrittenTypePtr() const { return WrittenType; }
+  /// The Monomorphizer's, while it builds a clone: the clone's own type.
+  void setWrittenType(TurfTypePtr T) { WrittenType = std::move(T); }
   const ExprAST *getInitializer() const { return InitVal.get(); }
   bool isImmutable() const { return IsImmutable; }
+  bool parseFailed() const { return ParseFailed; }
+  void setParseFailed() { ParseFailed = true; }
   bool hasExplicitInit() const { return HasExplicitInit; }
   bool isExported() const { return IsExported; }
   void setExported(bool V) { IsExported = V; }
   bool isPublicConstant() const { return IsPublicConstant; }
   void setPublicConstant(bool V) { IsPublicConstant = V; }
 
-  /// Populated by the Resolver after a successful declareVariable().
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
 
   llvm::Value *codegen() override;
   /// `-g` only: the DW_TAG_variable for this local, at @p Alloca (CodegenVar.cpp).
   void emitLocalDebugVariable(llvm::AllocaInst *Alloca) const;
   void accept(ASTVisitor &V) override { V.visitVarDecl(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    auto Cloned = std::make_unique<VarDeclExprAST>(Loc, Name, NameLoc, Type,
+    auto Cloned = std::make_unique<VarDeclExprAST>(Loc, Name, NameLoc, WrittenType,
                                             CloneExprAST(InitVal.get()), IsImmutable, HasExplicitInit, TypeLoc);
     Cloned->IsExported = IsExported;
     Cloned->IsPublicConstant = IsPublicConstant;
     return Cloned;
-    // Note: ResolvedSymbol intentionally NOT copied. ✓
   }
   // Kept private access for codegen
   const ExprAST *getInitVal() const { return InitVal.get(); }
@@ -175,7 +177,6 @@ struct ParamDecl {
   SourceLocation TypeLoc;
 };
 
-
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
  *        (LEC-002, FREEZE.md §6.15): function/method, extern fn, struct,
@@ -201,8 +202,8 @@ public:
 class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name;
   std::string SourceName; ///< see getSourceName()
-  TurfTypePtr ReturnType;
-  std::vector<ParamDecl> Params;
+  TurfTypePtr WrittenReturnType;
+  std::vector<ParamDecl> WrittenParams;
   std::unique_ptr<ExprAST> Body;
   std::vector<std::string> TypeParams;
   SourceLocation Loc;      ///< location of the 'fn'/'operator' keyword
@@ -237,8 +238,8 @@ public:
                  std::vector<std::string> TypeParams = {},
                  bool IsStaticDecl = false,
                  bool HasCallerLocation = false)
-      : Loc(Loc), NameLoc(NameLoc), Name(std::move(Name)), ReturnType(std::move(ReturnType)),
-        Params(std::move(Params)), Body(std::move(Body)),
+      : Loc(Loc), NameLoc(NameLoc), Name(std::move(Name)), WrittenReturnType(std::move(ReturnType)),
+        WrittenParams(std::move(Params)), Body(std::move(Body)),
         TypeParams(std::move(TypeParams)), IsStaticDecl(IsStaticDecl),
         HasCallerLocation(HasCallerLocation) {}
 
@@ -270,6 +271,12 @@ public:
   /// sees every `try`) records it rather than a later scan trying to find one.
   bool UsesTry = false;
 
+  /// F-1 phase 1: this function was written as a lambda, `fn(x: int): int
+  /// { ... }` in an expression, and hoisted to the top level by the Parser
+  /// (Parser.h, LambdaName()). Its name is LambdaName()'s, which no program
+  /// can write, and it is private.
+  bool IsLambda = false;
+
   /// TDP-2-006 (TestRegistry.h): where the first token after the body's `}`
   /// is, set by ParseFuncDef(). A diagnostic from the `fn` up to here is
   /// "inside the test", which is what a compile_error test's outcome is
@@ -278,32 +285,24 @@ public:
   // DX-5: the declared return type as written (`int` in `): int {`), for the
   // span a `return` of the wrong type points back at. Line 0 when unknown.
   SourceLocation RetTypeLoc{0, 0, ""};
-  /// Set by the Resolver or the TypeChecker when an error was reported inside
-  /// a compile_error test's body and taken as the test's (TestRegistry.h):
-  /// every later pass skips this declaration, as a compile stops after the
-  /// pass that rejected a program.
-  bool TestBodyFailed = false;
+  /// Where each of getTypeParams() is written in `<...>` (empty for a lambda,
+  /// whose type parameters are its enclosing function's).
+  std::vector<SourceLocation> TypeParamLocs;
 
   const SourceLocation &getLoc() const { return Loc; }
   const SourceLocation &getNameLoc() const { return NameLoc; }
-  const TurfType *getReturnType() const { return ReturnType.get(); }
-  TurfTypePtr getReturnTypePtr() const { return ReturnType; }
   ExprAST *getBodyMut() const { return Body.get(); }
   const ExprAST *getBody() const { return Body.get(); }
-  const std::vector<ParamDecl> &getParams() const { return Params; }
-  /// Mutable access used only by Resolver::visitFuncDef() to rewrite a
-  /// parameter's NamedType("T") into a real TurfGenericParamType("T") when
-  /// "T" names one of this function's own TypeParams -- ParseType() has no
-  /// way to know that at parse time (see substituteTypeParams()'s doc
-  /// comment in Resolver.cpp). Codegen and TypeChecker read Params directly
-  /// from this same shared AST node, so mutating it here is what makes the
-  /// substitution visible to every later pass without each one having to
-  /// redo the same TypeParams lookup independently.
-  std::vector<ParamDecl> &getParamsMut() { return Params; }
+  /// The parameters and return type as written. With a generic function's
+  /// `T` resolved to its open parameter: sem::params(), sem::returnTypePtr()
+  /// (sema/Decisions.h).
+  const std::vector<ParamDecl> &getWrittenParams() const { return WrittenParams; }
+  const TurfTypePtr &getWrittenReturnTypePtr() const { return WrittenReturnType; }
+  /// The Monomorphizer's, while it builds a clone: the clone's own
+  /// parameters and return type.
+  std::vector<ParamDecl> &mutWrittenParams() { return WrittenParams; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
-  /// Mutable return-type setter, used alongside getParamsMut() for the same
-  /// generic-parameter substitution.
-  void setReturnType(TurfTypePtr T) { ReturnType = std::move(T); }
+  void setWrittenReturnType(TurfTypePtr T) { WrittenReturnType = std::move(T); }
   /// TYPE-002 (S12a): once drainFreeFunctionRequests() has substituted
   /// every TurfGenericParamType in this clone's Params/ReturnType/body
   /// with a concrete type, this is no longer generic -- clearing
@@ -336,24 +335,20 @@ public:
     return Out;
   }
 
-  /// Populated by the Resolver after registering the function symbol.
-  /// clone() returns a fresh node, so this is nullptr in cloned trees.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedDef;
-  const ResolverFunctionSymbol *getResolvedDef() const {
-    return ResolvedDef.get();
-  }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFuncDef(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<FuncDefExprAST>(
-        Loc, Name, NameLoc, ReturnType, Params, CloneExprAST(Body.get()), TypeParams,
+        Loc, Name, NameLoc, WrittenReturnType, WrittenParams, CloneExprAST(Body.get()), TypeParams,
         IsStaticDecl, HasCallerLocation);
     Cloned->setVisibility(getVisibility());
     Cloned->setAnnotations(getAnnotations());
     Cloned->UsesTry = UsesTry;
+    Cloned->IsLambda = IsLambda;
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
+    Cloned->TypeParamLocs = TypeParamLocs;
     Cloned->SizeParams = SizeParams;
     Cloned->SourceName = SourceName;
     return Cloned;
@@ -392,6 +387,10 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc_; }
   bool               isVarArg()    const { return IsVarArg_; }
   const std::string &getLibName()  const { return LibName_; }
+  /// Where each parameter's type and the return type are written, for a
+  /// diagnostic about one of them (parallel to getParams()).
+  std::vector<SourceLocation> ParamTypeLocs;
+  SourceLocation RetTypeLoc;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitExternFuncDecl(*this); }
@@ -399,6 +398,8 @@ public:
     auto Cloned = std::make_unique<ExternFuncDeclExprAST>(
         Loc_, Name_, NameLoc_, Params_, ReturnType_, IsVarArg_, LibName_);
     Cloned->setVisibility(getVisibility());
+    Cloned->ParamTypeLocs = ParamTypeLocs;
+    Cloned->RetTypeLoc = RetTypeLoc;
     Cloned->setAnnotations(getAnnotations());
     return Cloned;
   }
@@ -418,12 +419,16 @@ public:
     const std::string&              getName()     const { return Name; }
     const std::vector<std::string>& getVariants() const { return Variants; }
     const SourceLocation&           getLoc()      const { return Loc; }
+    /// The enum's name token; a diagnostic about the enum points there.
+    SourceLocation                  NameLoc;
+    const SourceLocation&           getNameLoc()  const { return NameLoc; }
     TurfTypePtr                     getUnderlyingType() const { return UnderlyingType; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitEnumDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<EnumDeclExprAST>(Loc, Name, Variants, UnderlyingType);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
@@ -459,11 +464,15 @@ public:
     const std::vector<std::string>& getStates() const { return States; }
     const std::vector<MachineEdge>& getEdges()  const { return Edges; }
     const SourceLocation&           getLoc()    const { return Loc; }
+    /// The machine's name token; a diagnostic about the machine points there.
+    SourceLocation                  NameLoc;
+    const SourceLocation&           getNameLoc() const { return NameLoc; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitMachineDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<MachineDeclExprAST>(Loc, Name, States, Edges);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
@@ -499,6 +508,9 @@ public:
     std::vector<ErrorVariantInfo>&  getVariantInfosMut() { return VariantInfos; }
     bool                             isBareForm()     const { return IsBareForm; }
     const SourceLocation&            getLoc()         const { return Loc; }
+    /// Where the error type's name is written.
+    SourceLocation                   NameLoc;
+    const SourceLocation&            getNameLoc()     const { return NameLoc; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitErrorDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
@@ -506,10 +518,10 @@ public:
         // ErrorPayloadField): a clone keeps the resolution its original got.
         auto Cloned = std::make_unique<ErrorDeclExprAST>(Loc, Name, VariantInfos, IsBareForm);
         Cloned->setVisibility(getVisibility());
+        Cloned->NameLoc = NameLoc;
         return Cloned;
     }
 };
-
 
 // Array declaration: int[5] arr   or   int[3] arr = [1, 2, 3]
 class ArrayDeclExprAST : public ExprAST {
@@ -534,11 +546,12 @@ public:
   const std::string &getName() const { return Name; }
   const TurfType *getElementType() const { return ElementType.get(); }
   TurfTypePtr getElementTypePtr() const { return ElementType; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite a generic function
-  /// body's own `T[N] arr;` declaration to a concrete element type on a
-  /// clone -- mirrors VarDeclExprAST::setTypePtr()'s existing contract.
+  /// The Monomorphizer's, while it builds a clone: the clone's own element
+  /// type (a generic body's `T[N] arr;` becomes `int[N] arr;`).
   void setElementTypePtr(TurfTypePtr T) { ElementType = std::move(T); }
   int getSize() const { return Size; }
+  /// Where the written type `T[N]` is; for a diagnostic about the type.
+  SourceLocation TypeLoc;
   /// `mut r: T[N];` in a `fn<T, N: size>`: the size is the size parameter
   /// N (Size is ArrayType::kSymbolicSize) until the monomorphizer sets it.
   std::string SizeParam;
@@ -552,21 +565,17 @@ public:
   const std::unique_ptr<ExprAST> &getInitExpr() const { return InitExpr; }
   bool isImmutable() const { return IsImmutable; }
 
-  /// Populated by the Resolver after a successful declareVariable().
-  /// Nulled by clone() semantics (fresh node, default nullptr). Cloned ASTs must be re-resolved.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitArrayDecl(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<ArrayDeclExprAST>(Loc, Name, ElementType, Size,
                                               CloneExprList(InitList), 
-                                              InitExpr ? InitExpr->clone() : nullptr,
+                                              CloneExprAST(InitExpr.get()),
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
+    Cloned->TypeLoc = TypeLoc;
     return Cloned;
-    // Note: ResolvedSymbol intentionally NOT copied. ✓
   }
 };
 
@@ -588,10 +597,11 @@ public:
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const std::string &getName() const { return Name; }
   const std::vector<StructField> &getFields() const { return Fields; }
-  /// Mutable access used only by Resolver::visitStructDecl() to rewrite a
-  /// field's NamedType("T") into a real TurfGenericParamType("T") -- see the
-  /// identical rationale on FuncDefExprAST::getParamsMut().
-  std::vector<StructField> &getFieldsMut() { return Fields; }
+  /// The fields as written. A generic struct's with their types resolved
+  /// (its `T` an open parameter) are its registered TurfStructType's:
+  /// resolvedFieldsOf() (SymbolTable.h, F-S3).
+  /// The Monomorphizer's, while it builds a clone: the clone's own fields.
+  std::vector<StructField> &mutWrittenFields() { return Fields; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
 
   /// TYPE-002 (S13a): rename a monomorphized clone to its unique mangled

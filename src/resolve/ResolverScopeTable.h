@@ -100,6 +100,12 @@ public:
    */
   std::vector<std::string> getAllVisibleNames() const;
 
+  /// The symbols getAllVisibleNames() names, without the global scope's: the
+  /// locals and parameters of the function being resolved, each name mapped
+  /// to its innermost declaration.
+  std::unordered_map<std::string, std::shared_ptr<VariableSymbol>>
+  getLocalVisibleSymbols() const;
+
   /// Emits the "Variable Scopes" section of ResolverSymbolTable::dump().
   void dumpScopes(std::ostream &OS) const;
 

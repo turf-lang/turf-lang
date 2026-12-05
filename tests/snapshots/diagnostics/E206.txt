@@ -1,0 +1,15 @@
+tests/01_syntax/fail_arrow_return_type.tr (1 error)
+
+● Turf writes a function's return type after `:`, not `->`.
+  error [E206] `->` before a return type · tests/01_syntax/fail_arrow_return_type.tr:6:18
+
+  6 │ fn twice(n: int) -> int {
+    │                  ━━ write `:` here
+
+  Hint: Write `): int` instead of `) -> int`.
+  Fix: replace '->' with ':'
+  6 │ fn twice(n: int): int {
+    │                 ━
+
+  More: turf explain E206
+

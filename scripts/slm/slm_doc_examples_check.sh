@@ -257,10 +257,10 @@ for f in "${FILES[@]}"; do
             # and the generated line it points at, so the page's author sees
             # what was compiled without opening the program.
             plain=$(sed -E 's/\x1b\[[0-9;]*m//g' <<<"$out")
-            head=$(grep -m1 -E '^── error' <<<"$plain")
+            head=$(grep -m1 -E '^  error( |$)' <<<"$plain")
             code=$(grep -oE '\[E[0-9]{3}' <<<"$head" | head -1)
-            at=$(grep -oE 'line [0-9]+' <<<"$head" | head -1)
-            msg=$(grep -A3 -m1 -E '^── error' <<<"$plain" | grep -v -E '^── error|^\s*$' | head -1 | sed -E 's/^ +//')
+            at=$(grep -oE ':[0-9]+:[0-9]+$' <<<"$head" | cut -d: -f2 | sed 's/^/line /')
+            msg=$(grep -B4 -m1 -E '^  error( |$)' <<<"$plain" | grep -E '^● ' | tail -1 | sed -E 's/^● //')
             src=$(grep -m1 -E '^ +[0-9]+ │' <<<"$plain" | sed -E 's/^ +//')
             echo "FAIL $f:$line (block starting at that line) ${code:-[no code]}${at:+, $at of $(basename "$prog")}"
             echo "     ${msg:-$(grep -v '^$' <<<"$plain" | head -2 | tr '\n' ' ')}"

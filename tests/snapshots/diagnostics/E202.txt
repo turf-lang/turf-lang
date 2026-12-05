@@ -1,0 +1,12 @@
+tests/01_syntax/fail_foreign_let_declaration.tr (1 error)
+
+● Turf does not declare variables with `let`.
+  error [E202] declaration written in another language's way · tests/01_syntax/fail_foreign_let_declaration.tr:11:5
+
+  11 │     let y: int = 3;
+     │     ━━━ write `mut` or `immut` here instead
+
+  Hint: Write `mut` for a variable that is assigned again later, or `immut` for one that never is, as in `mut count = 0;` or `immut limit: int = 3;`.
+
+  More: turf explain E202
+

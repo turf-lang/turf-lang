@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: A test takes no parameters
+// EXPECT-DIAG: I cannot call a test that takes parameters: `turf test` calls it with none.
 // TDP-2-006: `turf test` calls a test with nothing. (So a generic test, whose
 // type would come from an argument, is impossible too.)
 @test

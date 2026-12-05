@@ -153,8 +153,8 @@ expect_out "the good files were still formatted" batch "Reformatted 2 files"
 same "a, formatted despite the failure before it" "$B/a.tr" "$D/want.tr"
 same "z, formatted despite the failures before it" "$B/z.tr" "$D/want.tr"
 same "a file that cannot be formatted is left byte for byte" "$B/lexbad.tr" "$B/lexbad.orig"
-expect_no_out "no compiler diagnostics are printed for a lexical error" batch "── error"
-if strip "$WORK/_batch.err" | grep -q "── error"; then fail "a lexical error must not print the compiler's diagnostic, only the formatter's message"; fi
+expect_no_out "no compiler diagnostics are printed for a lexical error" batch "  error ["
+if strip "$WORK/_batch.err" | grep -qF "  error ["; then fail "a lexical error must not print the compiler's diagnostic, only the formatter's message"; fi
 c single_bad "$B" --format lexbad.tr
 expect_rc "--format on a file with a lexical error" single_bad 1
 [ ! -s "$WORK/_single_bad.out" ] || fail "--format printed text for a file it could not format"

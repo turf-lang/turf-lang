@@ -1,0 +1,19 @@
+TURF E203 -- `=` WHERE A CONDITION COMPARES:
+
+CAUSE:
+  The condition of `if` or `while` is an assignment, `x = 5`. `=` stores a value and
+  is not a `bool`, so the condition is not one. The intent is almost always `==`.
+
+CORRECT:
+    fn main(): int {
+        mut x: int = 5;
+        if x == 5 {
+            return 1;
+        }
+        return 0;
+    }
+
+FIX:
+  Replace the `=` in the condition with `==`.
+
+RELATED: E066 (a condition that is not a `bool`).

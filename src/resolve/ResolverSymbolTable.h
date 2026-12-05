@@ -93,6 +93,10 @@ public:
     return ScopeTable_.isDeclaredInCurrentScope(Name);
   }
 
+  std::unordered_map<std::string, std::shared_ptr<VariableSymbol>>
+  getLocalVisibleSymbols() const {
+    return ScopeTable_.getLocalVisibleSymbols();
+  }
   std::vector<std::string> getAllVisibleNames() const {
     return ScopeTable_.getAllVisibleNames();
   }

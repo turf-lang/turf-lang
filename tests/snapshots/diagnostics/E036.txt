@@ -1,24 +1,22 @@
 tests/26_state_machines/fail_machine_transition_wrong_type.tr (1 error, 1 warning)
 
-── warning at line 7, col 1 [E153 · machine state with no incoming transition]
+● Machine `ConnectionState` declares state `Idle` with no incoming transitions.
+  warning [E153] machine state with no incoming transition · tests/26_state_machines/fail_machine_transition_wrong_type.tr:7:1
 
-  Machine `ConnectionState` declares state `Idle` with no incoming transitions.
+  7 │ machine ConnectionState {
+    │ ━━━━━━━ no transition leads to this state
 
   Hint: Add a `-> Idle` edge if the machine can reach `Idle` after it starts. If `Idle` is the starting state of `ConnectionState`, pass `--allow E153` to silence this.
 
-  7 │ machine ConnectionState {
-    │ ^~~~~~~ no transition leads to this state
+  More: turf explain E153
 
-  Run `turf --explain E153` for more details.
+● I cannot `transition` to `TrafficLight`, which is not a state of `ConnectionState`.
+  error [E036] invalid transition target · tests/26_state_machines/fail_machine_transition_wrong_type.tr:20:10
 
-── error at line 20, col 9 [E036 · invalid transition target]
-
-  I cannot `transition` to `TrafficLight`, which is not a state of `ConnectionState`.
+  20 │     conn.transition(TrafficLight::Red);
+     │          ━━━━━━━━━━ this is not a state of the machine
 
   Hint: Pass a state of `ConnectionState`, such as `ConnectionState::SomeState`, to `transition()`.
 
-  20 │     conn.transition(TrafficLight::Red);
-     │         ^ this is not a state of the machine
-
-  Worth reading in full -- run `turf --explain E036` before you patch this one.
+  Read this one in full before you patch it: turf explain E036
 

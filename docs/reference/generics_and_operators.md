@@ -139,11 +139,42 @@ exactly like ordinary overloads.
 
 **Calls to a generic function infer the type arguments from the arguments.**
 `identity(42)` binds `T` to `int` because the argument is an `int`; `first(arr)`
-binds `T` to `int` because `arr` is `int[3]`. Every type parameter must appear
-in the parameter list, since that is the only place it can be inferred from
-(`fn<T> make(): T` is E129 at the declaration). A [size
-parameter](#size-parameters) is the exception: a call takes it from an array
-argument, or else from the type the result is stored into.
+binds `T` to `int` because `arr` is `int[3]`.
+
+**A type parameter that only the return type mentions comes from where the
+result goes.** `fn<T> make(): T` and `fn<T> parse(s: string): !T` are
+ordinary generic functions. A call takes `T` from its written type arguments
+(`make::<int>()`), or else from the type its result goes into: a declaration's
+type (`mut n: int = make();`), the left side of an assignment, the return type
+of the function a `return` is in, or the parameter it is passed to when the
+callee is a single function with known parameter types. A call under `try` or
+`recover` takes the type of that whole expression, so
+`mut n: int = try parse(s);` makes `T` an `int`. The order is fixed: written
+type arguments first, then the arguments, then the place, and the place only
+fills what is still open. It never chooses between overloads. With none of
+them (`mut x = make();`, `make() + 1`, `make();`) the call is E129, and its hint
+shows both spellings. A method's own type parameter follows the same rule
+(`immut s: string = p.make();`), but a method takes no written type arguments.
+A type parameter that neither a parameter nor the return type mentions
+(`fn<T> f(): int`) could never be bound, and is E129 at the declaration. A
+[size parameter](#size-parameters) follows the same order: a call takes it from
+an array argument, or else from the type the result is stored into.
+
+```turflang
+fn<T> zero(): T {
+    mut a: T[1];
+    return a[0];
+}
+
+fn main(): int {
+    mut n: int = zero();
+    immut s: string = zero();
+    immut d = zero::<double>();
+    printline(s == "");   // true
+    printline(d);         // 0
+    return n;
+}
+```
 
 **Every argument that mentions a type parameter must agree on it.** Inference
 never widens: with `fn<T> pair(a: T, b: T): T`, `pair(1, 2.5)` and
@@ -284,6 +315,20 @@ fn main(): int {
     return 0;
 }
 ```
+
+**A constructor's own arguments give the type arguments when nothing else
+does.** `mut b = Box::new(42);` is a `Box<int>`, and `Pair::new("a", 1)` a
+`Pair<string, int>`: with no written type arguments and no type the value goes
+into, `::new(...)` is inferred exactly as a generic function call is. Literals
+take their `guess` default (`42` is `int`), and two arguments that give one
+type parameter two types are E056 (`Two::new(1, 2.0)` for `fn<T> Two.new(a: T,
+b: T)`). A declared or expected type still wins: `mut b: Box<double> =
+Box::new(4);` stores `4.0`. A type parameter no argument mentions
+(`fn<T> Cell.new(n: int)`) leaves nothing to infer, and `mut c = Cell::new(4);`
+is E129 like `List::default()` above. The collections have constructors that
+carry the element type for this: `List::from([1, 2, 3])` is a `List<int>` and
+`Set::from(["a", "b"])` a `Set<string>`. The argument binds `T` first, so
+`mut d: List<double> = List::from([1, 2]);` is E066; write `[1.0, 2.0]`.
 
 Write the type on the declaration, `mut l: List<int> = List::default();`, or
 where the value is built, `mut l = List<int>::default();`. The second spelling
@@ -691,19 +736,18 @@ fn main(): int {
 ```text
 main.tr (1 error)
 
-── error at line 12, col 6 [E124 · values can't be compared]
-
-  In this instantiation: I cannot compare two `Big` structs with `==`: a struct has no built-in comparison.
+● In this instantiation: I cannot compare two `Big` structs with `==`: a struct has no built-in comparison.
   Note: `Set<Big>.add` needs `Set<Big>.contains` here (lib/std/collections/set.tr, ...)
   Note: `Set<Big>.contains` needs `Set<Big>.index_of` here (lib/std/collections/set.tr, ...)
   Note: `Set<Big>.index_of` needs `Set<Big>.bucket_find` here (lib/std/collections/set.tr, ...)
   Note: the error itself, inside `Set<Big>.bucket_find` (lib/std/collections/set.tr, ...)
   Note: in the generic declaration `set::Set.bucket_find` (lib/std/collections/set.tr, ...)
-
-  Hint: Compare the fields you care about, e.g. `a.x == b.x`, or declare `operator ==` for the type.
+  error [E124] values can't be compared · main.tr:12:6
 
   12 │     s.add(b);
-     │      ^ these values cannot be compared
+     │      ━ these values cannot be compared
+
+  Hint: Compare the fields you care about, e.g. `a.x == b.x`, or declare `operator ==` for the type.
 ```
 
 Read the notes from top to bottom: `add` needed `contains`, which needed

@@ -1,0 +1,16 @@
+// EXPECT-DIAG: E199
+// EXPECT-DIAG: I cannot let this lambda capture `r`, because it refers to this function's own local storage
+// The environment is on the GC heap and the closure is returned, so `&p`
+// would dangle once make() returns.
+
+struct Point { x: int }
+
+fn make(): fn(): int {
+    mut p = Point::default();
+    immut r: &Point = &p;
+    return fn(): int { return r.x; };
+}
+
+fn main(): int {
+    return make()();
+}

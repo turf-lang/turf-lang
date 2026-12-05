@@ -256,7 +256,7 @@ public:
   // into every program via prelude.tr) was misread as the module, producing
   // an out-of-bounds std::vector crash once the Resolver started correctly
   // treating such a variable as a variable. The fix (see
-  // MethodCallExprAST::codegen()) was to check Var->ResolvedModuleName
+  // MethodCallExprAST::codegen()) was to check Var->resolvedModuleName()
   // instead -- the Resolver's own verdict, which already knows about
   // variable shadowing -- which removed HasModule()'s only remaining caller;
   // it was removed too, once confirmed via grep.
@@ -286,6 +286,13 @@ public:
 // Null outside any compilation, so a stray read outside one is a visible
 // null rather than a stale table.
 SymbolTable *Symbols();
+
+class StructDeclExprAST;
+// A struct declaration's fields with their types resolved: a generic struct's
+// are its registered TurfStructType's, where each of its own type parameters
+// is an open TurfGenericParamType (Resolver::visitStructDecl()); the
+// declaration keeps them as written (F-S3). Any other struct's are its own.
+const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl);
 
 // Makes `Table` the current symbol table (Symbols()) for this scope's
 // lifetime and puts the previous one back after, the way ParserScope does for

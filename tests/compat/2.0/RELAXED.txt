@@ -6,6 +6,10 @@
 #
 #     <path under tests/compat/2.0/>  # <commit>: <why, and where it was decided>
 #
+# A line with codes after the path (`<path> E108  # ...`) relaxes only that
+# part: the program must still be rejected with the other codes its
+# EXPECT-DIAG lines name, and no longer with these.
+#
 # scripts/check/compat_corpus_check.py skips the program in the `turfc --test`
 # pass and fails if the compiler still rejects it, so a line cannot outlive
 # the change that justified it. Only a fail_* program can be listed here; a
@@ -17,3 +21,6 @@
 01_syntax/fail_parse_error_generic_call_expression_hint.tr  # 090aff61: `List<int>::default()` is a type-argument list (LG-1), ROADMAP_v3.0.0.md 6.10, docs/development/changes/TDP-2-005.md (2.2.0)
 07_functions_modules/visibility/fail_pub_not_a_declaration.tr  # 21808223: `pub immut` declares a public module constant, SY-5, TDP-2-025 (ROADMAP_v3.0.0.md 6.14, issue #329, owner's 2.3.0 plan) (2.3.0)
 39_nullable_references/fail_generic_nullable_narrowing.tr  # ad0b585e: a `&?T` variable proven non-null is a `&T` argument, AN-4, TDP-2-007 (issue #351), INV-NREF-2 amended, owner decision 2026-11-08 (2.3.0)
+01_syntax/fail_parse_error_in_body_no_cascade.tr  # 35954032: `fn(a: int): int { ... }` in an expression is a lambda, its one error in 2.0.0 (E108), F-FN-1, FREEZE.md 6.31, issue #367 (2.4.0); tests/01_syntax keeps the recovery test with `fn<T>(`
+01_syntax/fail_parse_error_resync_reports_next_function.tr  E108  # 35954032: same decision; the lambda on line 15 is accepted, and the missing `;` in second() is still E102 (2.4.0)
+38_monomorphization/fail_generic_param_only_in_return_type.tr  E129  # 2bb4943e: a type parameter only the return type mentions is checked at each call, not at the declaration, LG-4, D-17, FREEZE.md 6.3 amended, docs/development/changes/TDP-2-010.md, issue #369 (2.4.0); the program is still rejected for its `T::default()` (E031), and tests/38_monomorphization keeps the declaration-time E129 for a type parameter mentioned nowhere

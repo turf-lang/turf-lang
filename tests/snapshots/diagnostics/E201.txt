@@ -1,0 +1,12 @@
+tests/01_syntax/fail_declaration_without_mut.tr (1 error)
+
+● I found a declaration of `x` without `mut` or `immut`.
+  error [E201] declaration without `mut` or `immut` · tests/01_syntax/fail_declaration_without_mut.tr:9:5
+
+  9 │     x: int = 5;
+    │     ━ `mut` or `immut` goes before this
+
+  Hint: Write `mut x` if `x` is assigned again later, or `immut x` if it never is.
+
+  More: turf explain E201
+

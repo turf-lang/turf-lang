@@ -16,6 +16,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 
 #include "frontend/AST.h"
@@ -98,13 +99,18 @@ bool TypeChecker::checkUnsizedArrayPlacement(const TurfType *T, bool AllowAtTop,
   if (Bad != T)
     Msg += " (inside `" + T->getName() + "`)";
   Msg += ".";
+  // `{E}` in a caller's hint is the element type, `int` for an `int[]`.
+  std::string Shown = Hint;
+  const std::string Elem = Bad->getElementType()->getName();
+  for (size_t At = Shown.find("{E}"); At != std::string::npos; At = Shown.find("{E}", At))
+    Shown.replace(At, 3, Elem), At += Elem.size();
   reportError(Loc, ErrCode::UnsizedArrayPlacement, Msg, {},
               Hint.empty()
                   ? "Give the array its size, e.g. `" +
                     Bad->getElementType()->getName() + "[5]`: `" + Bad->getName() +
                     "` is only a parameter's type, where it takes an array of "
                     "any length."
-                  : Hint,
+                  : Shown,
               "");
   return true;
 }
@@ -248,15 +254,16 @@ bool TypeChecker::checkMutableViewSource(const ExprAST *Source,
   if (!Root)
     return false;
   const bool Immutable =
-      (Root->getResolvedSymbol() && Root->getResolvedSymbol()->IsImmutable) ||
-      Root->ResolvedConstant;
+      (sem::getResolvedSymbol(*Root) && sem::getResolvedSymbol(*Root)->IsImmutable) ||
+      sem::resolvedConstant(*Root);
   if (!Immutable)
     return false;
   std::vector<RelatedLocation> Related;
-  if (Root->getResolvedSymbol())
-    Related.push_back({toSourceLocation(Root->getResolvedSymbol()->DeclLoc),
+  if (sem::getResolvedSymbol(*Root))
+    Related.push_back({toSourceLocation(sem::getResolvedSymbol(*Root)->DeclLoc),
                        "declared immutable here"});
-  reportError(Loc, ErrCode::MutableViewOfImmutableArray,
+  // The immutable array is underlined: it is what the view would change.
+  reportError(SpanLabels::spanOf(Root, Loc), ErrCode::MutableViewOfImmutableArray,
               "`" + ViewName + "` is a `mut` view of `" + Root->getName() +
                   "`, which is immutable. A slice shares its array, so writing "
                   "through `" + ViewName + "` would change `" + Root->getName() + "`.",
@@ -277,7 +284,7 @@ using ViewSet = std::unordered_set<const VariableSymbol *>;
 
 static bool inViews(const ExprAST *E, const ViewSet &Views) {
   const VariableExprAST *Root = rootVariable(E);
-  return Root && Views.count(Root->getResolvedSymbol());
+  return Root && Views.count(sem::getResolvedSymbol(*Root));
 }
 
 
@@ -288,10 +295,10 @@ static bool isSliceElementPlace(const ExprAST *E, const ViewSet &Views) {
   bool SawIndex = false;
   while (E) {
     if (const auto *V = dynamic_cast<const VariableExprAST *>(E))
-      return SawIndex && Views.count(V->getResolvedSymbol());
+      return SawIndex && Views.count(sem::getResolvedSymbol(*V));
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
       // An `operator[]` read is a copy (E098 covers writes to it), not a slot.
-      if (AA->ResolvedIndexGetTarget)
+      if (sem::indexGetTarget(*AA))
         return false;
       SawIndex = true;
       E = AA->getBase();
@@ -317,21 +324,21 @@ public:
   bool Grew = false;
 
   void visitVarDecl(VarDeclExprAST &Node) override {
-    if (isUnsized(Node.getResolvedSymbol()) && Node.getInitializer() &&
+    if (isUnsized(sem::getResolvedSymbol(Node)) && Node.getInitializer() &&
         inViews(Node.getInitializer(), Views))
-      add(Node.getResolvedSymbol());
+      add(sem::getResolvedSymbol(Node));
     ASTChildWalker::visitVarDecl(Node);
   }
   void visitArrayDecl(ArrayDeclExprAST &Node) override {
-    if (isUnsized(Node.getResolvedSymbol()) && Node.getInitExpr() &&
+    if (isUnsized(sem::getResolvedSymbol(Node)) && Node.getInitExpr() &&
         inViews(Node.getInitExpr().get(), Views))
-      add(Node.getResolvedSymbol());
+      add(sem::getResolvedSymbol(Node));
     ASTChildWalker::visitArrayDecl(Node);
   }
   void visitAssignment(AssignmentExprAST &Node) override {
     const auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS());
-    if (L && isUnsized(L->getResolvedSymbol()) && inViews(Node.getRHS(), Views))
-      add(L->getResolvedSymbol());
+    if (L && isUnsized(sem::getResolvedSymbol(*L)) && inViews(Node.getRHS(), Views))
+      add(sem::getResolvedSymbol(*L));
     ASTChildWalker::visitAssignment(Node);
   }
 
@@ -376,18 +383,18 @@ public:
   }
 
   void visitFuncCall(FuncCallExprAST &Node) override {
-    if (const auto *Target = Node.getResolvedCallTarget())
+    if (const auto *Target = sem::getResolvedCallTarget(Node))
       checkHandOff(Node.getArgs(), nullptr, *Target, 0);
     ASTChildWalker::visitFuncCall(Node);
   }
 
   void visitMethodCall(MethodCallExprAST &Node) override {
-    if (const auto *Target = Node.getResolvedCallTarget()) {
-      if (Node.ResolvedViaUFCS) {
+    if (const auto *Target = sem::getResolvedCallTarget(Node)) {
+      if (sem::resolvedViaUFCS(Node)) {
         checkHandOff(Node.getArgs(), Node.getBase(), *Target, 1);
       } else {
         const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
-        const bool IsStatic = BaseVar && BaseVar->IsStructName;
+        const bool IsStatic = BaseVar && sem::isStructName(*BaseVar);
         checkHandOff(Node.getArgs(), nullptr, *Target, IsStatic ? 0 : 1);
         // `p[i].bump()`, where bump() changes its receiver: the receiver is
         // the element itself (methods take `self` by address).
@@ -441,7 +448,7 @@ bool TypeChecker::targetWritesThroughSlice(const ResolverFunctionSymbol &Target,
   const FuncDefExprAST *Decl = Target.Decl;
   if (!Decl)
     return false; // an extern fn cannot take a `T[]` (E140)
-  const auto &DeclParams = Decl->getParams();
+  const auto &DeclParams = sem::params(*Decl);
   size_t Offset = 0;
   if (!DeclParams.empty() && DeclParams[0].Name == "self" &&
       (Target.Params.empty() || Target.Params[0].Name != "self"))
@@ -457,7 +464,7 @@ bool TypeChecker::writesThroughSliceParam(const FuncDefExprAST *Decl,
   if (It != SliceWriteMemo_.end())
     return It->second == 2;
 
-  const auto &Params = Decl->getParams();
+  const auto &Params = sem::params(*Decl);
   if (ParamIdx >= Params.size() || !Decl->getBody()) {
     SliceWriteMemo_[Key] = 1;
     return false;
@@ -474,9 +481,9 @@ bool TypeChecker::writesThroughSliceParam(const FuncDefExprAST *Decl,
       const VariableSymbol *Sym = nullptr;
       explicit FindParam(const std::string &Name) : Name(Name) {}
       void visitVariable(VariableExprAST &Node) override {
-        if (!Sym && Node.getName() == Name && Node.getResolvedSymbol() &&
-            Node.getResolvedSymbol()->IsParameter)
-          Sym = Node.getResolvedSymbol();
+        if (!Sym && Node.getName() == Name && sem::getResolvedSymbol(Node) &&
+            sem::getResolvedSymbol(Node)->IsParameter)
+          Sym = sem::getResolvedSymbol(Node);
       }
     } Finder(Params[ParamIdx].Name);
     Finder.visitChild(Decl->getBody());
@@ -514,9 +521,9 @@ void TypeChecker::noteSliceArguments(
     if (!PT || PT->getSize() != -1)
       return;
     const VariableExprAST *Root = rootVariable(Arg);
-    if (!Root || !Root->getResolvedSymbol() || !Root->getResolvedSymbol()->IsImmutable)
+    if (!Root || !sem::getResolvedSymbol(*Root) || !sem::getResolvedSymbol(*Root)->IsImmutable)
       return;
-    PendingSliceWrites_.push_back({Loc, Root->getResolvedSymbol(),
+    PendingSliceWrites_.push_back({Loc, sem::getResolvedSymbol(*Root),
                                    Root->getName(), Target, ParamIdx});
   };
   if (Receiver)
@@ -537,7 +544,7 @@ void TypeChecker::checkSliceWrites() {
     // a view to a writing `T[]` parameter. Direct `self.x = v` writes were
     // already refused through MutatesSelf.
     const FuncDefExprAST *Decl = P.Callee->Decl;
-    if (!Decl || Decl->getParams().empty() || Decl->getParams()[0].Name != "self" ||
+    if (!Decl || sem::params(*Decl).empty() || sem::params(*Decl)[0].Name != "self" ||
         !writesThroughSliceParam(Decl, 0))
       continue;
     ImmutableAssignmentError(P.Loc, P.ArrayName)

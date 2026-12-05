@@ -1744,11 +1744,13 @@ AISuggestion fetchSuggestion(const std::string &errorMessage, int errorLine,
     // Hard fallback: inline minimal reference
     docContent =
         "Turf is a statically-typed language with types: int, double, bool, "
-        "string.\n"
-        "Declarations: type name = value. Explicit casts: int(), double(), "
-        "string().\n"
-        "Control flow: if/else, while, break, continue, return.\n"
-        "Functions: fn name(type param) -> type { return val }\n";
+        "char, string.\n"
+        "Declarations: mut name: int = 5; immut name: int = 5;\n"
+        "Conversions: x to double, 3.9 to int, 42 to string.\n"
+        "Control flow: if (c) { } else { }, while (c) { }, for i in 0..n { }, "
+        "break, continue, return.\n"
+        "Functions: fn name(a: int, b: int): int { return a + b; }\n"
+        "Function values: fn(x: int): int { return x + 1; } has type fn(int): int.\n";
   }
 
   // The page for this exact error code (docs/slm/codes/Exxx.txt), ahead of

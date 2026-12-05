@@ -1,13 +1,12 @@
 tests/55_compiler_fixes/fail_fix_none_when_ambiguous.tr (1 error)
 
-── error at line 8, col 12 [E040 · unknown name]
-
-  I cannot find anything named `cax`.
-
-  Hint: Use a name from this file: `car`, `cat`
+● I cannot find anything named `cax`.
+  error [E040] unknown name · tests/55_compiler_fixes/fail_fix_none_when_ambiguous.tr:8:12
 
   8 │     return cax - 1;
-    │            ^~~ nothing of this name is in scope
+    │            ━━━ nothing of this name is in scope
 
-  Run `turf --explain E040` for more details.
+  Hint: Write one of these instead: `car`, `cat`.
+
+  More: turf explain E040
 

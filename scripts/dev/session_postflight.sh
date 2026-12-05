@@ -90,10 +90,10 @@ else
   while IFS= read -r f; do
     out=$(./build/turfc --resolve "$f" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
     # The expected "I found no entry point" is matched by its CODE (E119,
-    # MissingEntryPoint): the header `── error [E119 · no main function]` and the
+    # MissingEntryPoint): the code line `error [E119] no main function` and the
     # message are on separate lines, so filtering on the message text alone
     # (as this once did) let every library file through as a failure.
-    errs=$(echo "$out" | grep -E '^── error|^Error:' | grep -v -e 'I found no entry point' -e '\[E119[] ·]')
+    errs=$(echo "$out" | grep -E '^  error( |$)|^Error:' | grep -v -e 'I found no entry point' -e '\[E119\]')
     [ -z "$errs" ] && continue
     fail "$f does not resolve:"
     echo "$errs" | head -3 | sed 's/^/       /'
@@ -119,7 +119,7 @@ else
   while IFS= read -r f; do
     if ! ./build/turfc "$f" -o /tmp/turf_postflight_showcase.out > /tmp/turf_postflight_showcase.log 2>&1; then
       fail "$f does not compile:"
-      sed 's/\x1b\[[0-9;]*m//g' /tmp/turf_postflight_showcase.log | grep -E '^── error|^Error:' | head -3 | sed 's/^/       /'
+      sed 's/\x1b\[[0-9;]*m//g' /tmp/turf_postflight_showcase.log | grep -E '^● |^Error:' | head -3 | sed 's/^/       /'
       SHOW_BAD=$((SHOW_BAD + 1))
     fi
   done < <(find showcase -name '*.tr' | sort)

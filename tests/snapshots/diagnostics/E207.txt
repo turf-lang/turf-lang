@@ -1,0 +1,15 @@
+tests/01_syntax/fail_word_not_operator.tr (1 error)
+
+● Turf writes `!` for `not`.
+  error [E207] word written for a logical operator · tests/01_syntax/fail_word_not_operator.tr:7:8
+
+  7 │     if not ok {
+    │        ━━━ write `!` here
+
+  Hint: Write `!` instead of `not`, with no space before the value: `!done`.
+  Fix: replace 'not' with '!'
+  7 │     if !ok {
+    │        ━
+
+  More: turf explain E207
+

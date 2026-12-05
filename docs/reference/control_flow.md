@@ -268,7 +268,7 @@ The default step counts up, so `for i in 5..1 { ... }` never reaches its end and
 A `step` need not mention the loop variable, but one that never changes it, in a body that does not change it either, is almost certainly a mistake. The compiler warns:
 
 ```text
-The loop variable `i` is never changed by this loop's `step` or its body, so the loop runs forever, because `i` starts below the end value and never changes.
+Neither the `step` nor the body of this loop changes its variable `i`, so the loop never ends: `i` stays below the end value.
 ```
 
 If a different variable controls when the loop ends, use `while`.

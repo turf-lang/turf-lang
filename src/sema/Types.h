@@ -148,8 +148,8 @@ public:
 
   /// True for the `guess` placeholder (SEM-003) -- the type ParseType()
   /// produces for `: guess` or an omitted annotation, before the
-  /// TypeChecker replaces it with the initializer's real type
-  /// (VarDeclExprAST::setTypePtr()). A `guess`-typed node reaching Codegen
+  /// TypeChecker records the initializer's real type as the declaration's
+  /// (VarDeclExprAST::setResolvedType(), in the SemanticModel). A `guess`-typed node reaching Codegen
   /// would mean the TypeChecker skipped inference (a compiler bug); unlike
   /// F-GEN-2's TurfGenericParamType, this has no dedicated Codegen assert
   /// because a `guess` that failed to resolve always already raised a hard
@@ -157,6 +157,10 @@ public:
   /// any errored program (see main.cpp's own comment above its TypeChecker
   /// pass, "Codegen must never run on" an errored compile).
   virtual bool isGuess()  const { return false; }
+
+  /// True for the undecided type (DX-8): an expression or variable whose
+  /// type an earlier error left undecided. See `UndecidedType`.
+  virtual bool isUndecided() const { return false; }
 
   /// True for any numeric type (int, int32, double).
   virtual bool isNumeric() const { return isInt() || isDouble(); }
@@ -372,8 +376,9 @@ public:
  * identical AST shape (§11.2). It is a pure placeholder, never a real type
  * for anything downstream of the TypeChecker: `TypeChecker::visitVarDecl`
  * infers the real type from the (already-checked) initializer and
- * overwrites both `VarDeclExprAST::Type` (via `setTypePtr()`) and the
- * declaration's own `VariableSymbol::Type` in place -- the same
+ * records it as the declaration's type (`setResolvedType()`, in the
+ * SemanticModel) and overwrites the declaration's own
+ * `VariableSymbol::Type` in place -- the same
  * "placeholder now, refine later" contract `ForEachExprAST`'s loop
  * variable and a plain-variable-declaration's `NamedType` already use
  * (see `Resolver::visitForEach`'s and `TypeChecker::visitVarDecl`'s own
@@ -385,6 +390,24 @@ class GuessType : public TurfType {
 public:
   std::string getName() const override { return "guess"; }
   bool isGuess() const override { return true; }
+};
+
+// ─── UndecidedType (DX-8) ───────────────────────────────────────────────────
+
+/**
+ * @brief The type of a variable whose declaration stopped at an error
+ * (`immut a = missing;`), so one mistake is reported once.
+ *
+ * Compatible with every type (typesCompatible()), and a diagnostic that would
+ * name it is a consequence of the first error: DiagnosticEngine::add() drops
+ * every diagnostic whose text contains kSpelling. Never reaches Codegen, which
+ * does not run after an error.
+ */
+class UndecidedType : public TurfType {
+public:
+  static constexpr const char *kSpelling = "{undecided}";
+  std::string getName() const override { return kSpelling; }
+  bool isUndecided() const override { return true; }
 };
 
 // ─── Null type ────────────────────────────────────────────────────────────────
@@ -957,6 +980,7 @@ struct ErrorPayloadField {
     std::string    Name;
     TurfTypePtr    Type;
     SourceLocation Loc;
+    SourceLocation TypeLoc; ///< where the field's type is written
 };
 
 /// One variant of an error type, with its (possibly empty) payload fields.
@@ -1142,6 +1166,8 @@ TurfTypePtr TurfPtr();
 TurfTypePtr TurfAnyError();
 /// The `guess` placeholder singleton (SEM-003) -- see `GuessType`'s doc comment.
 TurfTypePtr TurfGuess();
+/// The undecided type singleton (DX-8) -- see `UndecidedType`'s doc comment.
+TurfTypePtr TurfUndecided();
 /** @} */
 
 // ─── Array helper functions ───────────────────────────────────────────────────

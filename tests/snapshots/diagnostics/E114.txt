@@ -1,12 +1,12 @@
 tests/06_structs/fail_duplicate_struct_field.tr (1 error)
 
-── error at line 11, col 5 [E114 · duplicate member]
-
-  Struct `User` already has a field named `name`.
-  Hint: Rename one of the two fields, because field names must be unique within a struct.
+● Struct `User` already has a field named `name`.
+  error [E114] duplicate member · tests/06_structs/fail_duplicate_struct_field.tr:11:5
 
   11 │     name: int
-     │     ^~~~ this member is declared twice
+     │     ━━━━ this member is declared twice
 
-  Run `turf --explain E114` for more details.
+  Hint: Rename one of the two fields, because field names must be unique within a struct.
+
+  More: turf explain E114
 

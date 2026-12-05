@@ -17,6 +17,7 @@
  */
 
 #include "codegen/Codegen.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
 #include "sema/Builtins.h"
@@ -314,7 +315,9 @@ Value *DeferExprAST::codegen() {
     // its own children codegen (immediately above). Kept as a defensive
     // diagnostic rather than a crash, mirroring BreakExprAST/
     // ContinueExprAST's identical "used outside of a loop" shape below.
-    ControlFlowError(Loc, "'defer' used outside of any block").raise();
+    ControlFlowError(Loc, "I cannot use `defer` outside of a block.",
+                     "Move the `defer` into the function body whose exit it should run at.")
+        .raise();
     return nullptr;
   }
   PendingDeferFrames.back().push_back(Stmt.get());
@@ -874,7 +877,7 @@ Value *CompareExprAST::codegen() {
   }
 
   // ─── String subject: strcmp chain ────────────────────────────────────────
-  if (SubjectIsString) {
+  if (sem::fact(*this, SemanticModel::Fact::SubjectIsString)) {
     // Look up (or declare) strcmp
     FunctionType *StrcmpTy = FunctionType::get(
         Type::getInt32Ty(*TheContext),
@@ -1043,7 +1046,9 @@ Value *CompareExprAST::codegen() {
 
 Value *BreakExprAST::codegen() {
   if (LoopBlocks.empty()) {
-    ControlFlowError(Loc, "'break' used outside of a loop").raise();
+    ControlFlowError(Loc, "I cannot use `break` outside of a loop.",
+                     "Move the `break` into the loop it should leave, or remove it.")
+        .raise();
     return nullptr;
   }
 
@@ -1067,7 +1072,10 @@ Value *BreakExprAST::codegen() {
 
 Value *ContinueExprAST::codegen() {
   if (LoopBlocks.empty()) {
-    ControlFlowError(Loc, "'continue' used outside of a loop").raise();
+    ControlFlowError(Loc, "I cannot use `continue` outside of a loop.",
+                     "Move the `continue` into the loop whose next round it should start, "
+                     "or remove it.")
+        .raise();
     return nullptr;
   }
 
@@ -1091,7 +1099,9 @@ Value *ContinueExprAST::codegen() {
 // ReturnExprAST::codegen
 Value *ReturnExprAST::codegen() {
   if (CurrentFunction == nullptr) {
-    ControlFlowError(Loc, "'return' used outside of a function").raise();
+    ControlFlowError(Loc, "I cannot use `return` outside of a function.",
+                     "Move the `return` into a function body.")
+        .raise();
     return nullptr;
   }
 
@@ -1139,7 +1149,7 @@ Value *ReturnExprAST::codegen() {
 
     // Type validation and compatibility are handled by the TypeChecker.
 
-    if (IsFallibleReturn && PassesThroughFallible) {
+    if (IsFallibleReturn && sem::fact(*this, SemanticModel::Fact::PassesThroughFallible)) {
       // LEC-004, `return f();` where `f` returns the `!T` this function
       // returns: RetVal already IS a FallibleValue, success or error, so it is
       // handed back as it is -- wrapping it again would box a whole
@@ -1157,7 +1167,7 @@ Value *ReturnExprAST::codegen() {
       // fix (TypeCheckerStmt.cpp) allows it to type-check in the first
       // place). IsErrorTagExpr() (CodegenCore.cpp) already recognizes
       // BOTH shapes -- a bare ErrorType::Variant reference AND a
-      // VariableExprAST whose ResolvedSymbol type is AnyErrorType/
+      // VariableExprAST whose resolvedSymbol() type is AnyErrorType/
       // TurfUserErrorType (exactly `err`'s type, see
       // Resolver::visitRecoverExpr) -- and RetVal is already the correct
       // i8* tag pointer either way (a plain variable load for `err`), so
@@ -1205,7 +1215,9 @@ Value *TryExprAST::codegen() {
   if (!FV)
     return nullptr;
 
-  TurfTypePtr SuccessTy = ResolvedSuccessType ? ResolvedSuccessType : TurfVoid();
+  TurfTypePtr SuccessTy = sem::typeFor(*this, SemanticModel::TypeRole::Success);
+  if (!SuccessTy)
+    SuccessTy = TurfVoid();
 
   Function *TheFunction = Builder->GetInsertBlock()->getParent();
   Value *IsOk = Builder->CreateExtractValue(FV, 0, "try.isok");

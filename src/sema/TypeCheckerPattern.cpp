@@ -17,6 +17,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 
 #include "frontend/AST.h"
@@ -28,7 +29,24 @@
 
 #include <algorithm>
 
+// `path, ` for the first @p Listed fields: the part of a pattern already
+// written, before the `..` a hint adds.
+template <typename Fields>
+static std::string listedFields(const Fields &F, size_t Listed) {
+  std::string S;
+  for (size_t I = 0; I < Listed && I < F.size(); ++I)
+    S += F[I].Name + ", ";
+  return S;
+}
+
 namespace {
+
+// An error-variant pattern is underlined on its `Type::Variant` path.
+SourceLocation patternAt(const ErrorVariantPatternExprAST *EV) {
+  if (const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead()))
+    return Head->getPathSpan();
+  return SpanLabels::spanOf(EV, EV->getLoc());
+}
 
 // `5` or `-5`: the only shapes an integer literal pattern takes. Unary minus
 // is checked structurally because a negative literal is a unary node until
@@ -51,7 +69,7 @@ bool isValuePatternShape(const ExprAST *E) {
       dynamic_cast<const BoolExprAST *>(E))
     return true;
   if (const auto *S = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return S->ResolvedKind == ScopeAccessKind::EnumVariant;
+    return sem::resolvedKind(*S) == ScopeAccessKind::EnumVariant;
   return false;
 }
 
@@ -107,8 +125,8 @@ bool TypeChecker::checkPattern(
           .raise();
       return true;
     }
-    if (B->ResolvedVar)
-      B->ResolvedVar->Type = BoundTy;
+    if (sem::resolvedVar(*B))
+      sem::resolvedVar(*B)->Type = BoundTy;
     ArmBindingTypes[B->getName()] = BoundTy;
     return true;
   }
@@ -124,7 +142,7 @@ bool TypeChecker::checkPattern(
     if (const auto *PT = dynamic_cast<const TurfPointerType *>(ValueTy.get())) {
       if (PT->isNullableReference()) {
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "I cannot destructure `" + ValueTy->getName() +
                 "`: the reference may be `null`.",
             "Test it first (`if r != null { ... }`) and match the narrowed "
@@ -135,7 +153,7 @@ bool TypeChecker::checkPattern(
       }
       if (!PT->isReference() && !SelfSubject) {
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "I cannot destructure the raw pointer `" + ValueTy->getName() +
                 "`: a pattern only looks through a safe reference, `&T`.",
             "Take a `&T` to it, or read its fields with `.field`.")
@@ -159,7 +177,7 @@ bool TypeChecker::checkPattern(
     const auto *STy = dynamic_cast<const TurfStructType *>(Resolved.get());
     if (!STy) {
       InvalidPatternError(
-          S->getLoc(),
+          SpanLabels::spanOf(S, S->getLoc()),
           "This is a struct pattern, and what it matches is " +
               (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) +
               ", not a struct.",
@@ -175,7 +193,7 @@ bool TypeChecker::checkPattern(
     // another module is a different type, as it is everywhere else.
     if (S->getTypeSpelling() && S->getTypeSpelling()->getName() != STy->getName()) {
       InvalidPatternError(
-          S->getLoc(),
+          SpanLabels::spanOf(S, S->getLoc()),
           "This pattern destructures " + SpanLabels::aType(S->getTypeSpelling()) +
               ", and what it matches is " + SpanLabels::aType(STy) + ".",
           "Name the value's own struct: `" + TypeIdentity::bareName(STy->getName()) +
@@ -205,10 +223,13 @@ bool TypeChecker::checkPattern(
       }
     }
 
-    S->MatchedType = Ty;
+    sem::setTypeFor(*S, SemanticModel::TypeRole::Matched, Ty);
 
     bool Irrefutable = true;
-    for (auto &F : S->getFieldsMut()) {
+    auto &FieldTys = sem::mutFieldTypes(*S);
+    FieldTys.assign(S->getFields().size(), nullptr);
+    for (size_t FI = 0; FI < S->getFields().size(); ++FI) {
+      auto &F = S->getFieldsMut()[FI];
       const StructField *Field = nullptr;
       for (const auto &SF : STy->getFields())
         if (SF.Name == F.Name) {
@@ -232,8 +253,8 @@ bool TypeChecker::checkPattern(
         return false;
       }
 
-      F.FieldType = instantiatedFieldType(*STy, GenericArgs, Field->Type);
-      if (!checkPattern(F.Sub.get(), F.FieldType, F.Loc, ArmBindingTypes))
+      FieldTys[FI] = instantiatedFieldType(*STy, GenericArgs, Field->Type);
+      if (!checkPattern(F.Sub.get(), FieldTys[FI], F.Loc, ArmBindingTypes))
         Irrefutable = false;
     }
 
@@ -262,7 +283,7 @@ bool TypeChecker::checkPattern(
                                     : S->getFields().front().Name + ", ") +
             ".. }";
         InvalidPatternError(
-            S->getLoc(),
+            SpanLabels::spanOf(S, S->getLoc()),
             "This pattern does not mention the field" +
                 std::string(Missing.size() > 1 ? "s " : " ") + List + " of `" +
                 STy->getName() + "`.",
@@ -280,7 +301,7 @@ bool TypeChecker::checkPattern(
     TurfTypePtr Subject = resolveNamed(Ty);
     if (!Subject || !(Subject->isAnyError() || Subject->isUserError())) {
       InvalidPatternError(
-          EV->getLoc(),
+          patternAt(EV),
           "This is an error-variant pattern, and what it matches is " +
               (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) +
               ", not an error.",
@@ -309,7 +330,7 @@ bool TypeChecker::checkPattern(
     // match. (An open `AnyErrorType` subject can hold anything.)
     if (Subject->isUserError() && Subject->getName() != ET->getName()) {
       InvalidPatternError(
-          EV->getLoc(),
+          patternAt(EV),
           "This pattern is over `" + Full + "`, and what it matches is " +
               SpanLabels::aType(Subject) + ".",
           "Name one of the variants of `" + Subject->getName() +
@@ -327,7 +348,7 @@ bool TypeChecker::checkPattern(
       // keep compiling, meaning something different, after a field is added.
       if (N > 0) {
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "`" + Full + "` has " + std::to_string(N) + " field" +
                 (N == 1 ? "" : "s") + ", so a pattern for it says what to "
                 "do with " + (N == 1 ? "it" : "them") + ".",
@@ -339,7 +360,7 @@ bool TypeChecker::checkPattern(
     } else {
       if (Listed == 0 && !EV->hasRest()) {
         InvalidPatternError(
-            EV->getLoc(), "`" + Full + "` has empty parentheses.",
+            patternAt(EV), "`" + Full + "` has empty parentheses.",
             N == 0 ? "Write it without parentheses, `" + Full +
                          ":`: it has no fields."
                    : "List the fields (`" + Full + "(" + Info->Fields[0].Name +
@@ -350,7 +371,7 @@ bool TypeChecker::checkPattern(
       }
       if (Listed > N) {
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "This pattern lists " + std::to_string(Listed) + " field" +
                 (Listed == 1 ? "" : "s") + ", and `" + Full + "` declares " +
                 std::to_string(N) + ".",
@@ -364,27 +385,28 @@ bool TypeChecker::checkPattern(
         for (size_t I = Listed; I < N; ++I)
           Missing += (I > Listed ? ", `" : "`") + Info->Fields[I].Name + "`";
         InvalidPatternError(
-            EV->getLoc(),
+            patternAt(EV),
             "This pattern does not mention the field" +
                 std::string(N - Listed > 1 ? "s " : " ") + Missing + " of `" + Full +
                 "`.",
             "List every field, or end the pattern with `..` to ignore the ones "
-            "you do not need: `" + Full + "(" + (Listed ? "... , " : "") + "..)`.")
+            "you do not need: `" + Full + "(" + listedFields(Info->Fields, Listed) + "..)`.")
             .raise();
         return false;
       }
     }
 
-    EV->FieldTypes.clear();
+    auto &PayloadTys = sem::mutFieldTypes(*EV);
+    PayloadTys.clear();
     bool AllIrrefutable = true;
     for (size_t I = 0; I < Listed; ++I) {
-      EV->FieldTypes.push_back(Info->Fields[I].Type);
+      PayloadTys.push_back(Info->Fields[I].Type);
       if (!checkPattern(EV->getSubsMut()[I].get(), Info->Fields[I].Type, EV->getLoc(),
                         ArmBindingTypes))
         AllIrrefutable = false;
     }
     // Fields a trailing `..` ignores are irrefutable by construction.
-    EV->FieldsIrrefutable = AllIrrefutable;
+    sem::setFact(*EV, SemanticModel::Fact::FieldsIrrefutable, AllIrrefutable);
 
     // Never a catch-all: it covers one variant, and an error value is an open
     // union. Coverage of a declared error type's variants is visitCompare()'s.

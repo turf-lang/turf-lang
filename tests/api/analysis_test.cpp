@@ -17,6 +17,8 @@
 #include "frontend/Parser.h"
 #include "resolve/SymbolTable.h"
 #include "sema/Types.h"
+#include "frontend/ASTChildWalker.h"
+#include "resolve/ResolverSymbolBase.h"
 #include "tooling/Formatter.h"
 #include "tooling/MigratePub.h"
 #include "tooling/UnsafeReport.h"
@@ -190,6 +192,141 @@ static void testCleanProgramQueries() {
   CHECK_EQ(R.program().size(), R.preludeImportCount() + 2);
 }
 
+// F-S3: what the Resolver decided about a node is in the result's
+// SemanticModel, and the facade reads it there, not through whatever
+// compilation is current -- so a result answers the same after another
+// analysis has run.
+static const char *ResolvedNames = R"(enum Color { Red, Green }
+
+struct Point {
+    x: int,
+}
+
+fn Point.sum(): int {
+    return self.x;
+}
+
+fn add(a: int, b: int): int {
+    return a + b;
+}
+
+fn main(): int {
+    mut total = add(1, 2);
+    mut p = Point::default();
+    p.x = 3;
+    total = total + p.sum();
+    immut c = Color::Green;
+    immut xs = [1, 2];
+    for (i, v) in xs {
+        total = total + v + i;
+    }
+    if c == Color::Red {
+        return 1;
+    }
+    return total;
+}
+)";
+
+namespace {
+struct NodeCollector : ASTChildWalker {
+  std::vector<const ExprAST *> Vars, Calls, Methods, Defs, Scopes, Loops, Decls;
+  void visitVariable(VariableExprAST &N) override {
+    Vars.push_back(&N);
+    ASTChildWalker::visitVariable(N);
+  }
+  void visitFuncCall(FuncCallExprAST &N) override {
+    Calls.push_back(&N);
+    ASTChildWalker::visitFuncCall(N);
+  }
+  void visitMethodCall(MethodCallExprAST &N) override {
+    Methods.push_back(&N);
+    ASTChildWalker::visitMethodCall(N);
+  }
+  void visitFuncDef(FuncDefExprAST &N) override {
+    Defs.push_back(&N);
+    visitChild(N.getBody()); // the walker leaves a body to the pass
+  }
+  void visitScopeAccess(ScopeAccessExprAST &N) override {
+    Scopes.push_back(&N);
+    ASTChildWalker::visitScopeAccess(N);
+  }
+  void visitForEach(ForEachExprAST &N) override {
+    Loops.push_back(&N);
+    ASTChildWalker::visitForEach(N);
+  }
+  void visitVarDecl(VarDeclExprAST &N) override {
+    Decls.push_back(&N);
+    ASTChildWalker::visitVarDecl(N);
+  }
+};
+} // namespace
+
+static void checkResolvedNames(const turf::AnalysisResult &R) {
+  NodeCollector C;
+  for (size_t I = R.preludeImportCount(); I < R.program().size(); ++I)
+    C.visitChild(R.program()[I].get());
+
+  bool SawTotal = false;
+  for (const auto *V : C.Vars)
+    if (static_cast<const VariableExprAST *>(V)->getName() == "total") {
+      const VariableSymbol *Sym = R.symbolOf(V);
+      CHECK(Sym != nullptr);
+      if (Sym)
+        CHECK_EQ(Sym->DeclLoc.Line, 16); // `mut total = add(1, 2);`
+      SawTotal = true;
+    }
+  CHECK(SawTotal);
+
+  // `add(1, 2)`, then `Point::default()`.
+  CHECK_EQ(C.Calls.size(), size_t(2));
+  if (!C.Calls.empty()) {
+    const ResolverFunctionSymbol *F = R.functionOf(C.Calls[0]);
+    CHECK(F != nullptr);
+    if (F)
+      CHECK_EQ(F->BaseName, std::string("add"));
+  }
+  CHECK_EQ(C.Methods.size(), size_t(1));
+  if (!C.Methods.empty()) {
+    const ResolverFunctionSymbol *F = R.functionOf(C.Methods[0]);
+    CHECK(F != nullptr);
+    if (F)
+      CHECK_EQ(F->DeclLoc.Line, 7);
+  }
+  for (const auto *D : C.Defs)
+    CHECK(R.functionOf(D) != nullptr);
+  // `Point::default`, `Color::Green`, `Color::Red`.
+  CHECK_EQ(C.Scopes.size(), size_t(3));
+  if (C.Scopes.size() == 3) {
+    CHECK(R.scopeKindOf(C.Scopes[0]) == ScopeAccessKind::DefaultConstruct);
+    CHECK(R.scopeKindOf(C.Scopes[1]) == ScopeAccessKind::EnumVariant);
+    CHECK(R.scopeKindOf(C.Scopes[2]) == ScopeAccessKind::EnumVariant);
+  }
+  CHECK_EQ(C.Loops.size(), size_t(1));
+  if (!C.Loops.empty()) {
+    const VariableSymbol *V = R.symbolOf(C.Loops[0]);
+    const VariableSymbol *I = R.indexSymbolOf(C.Loops[0]);
+    CHECK(V && V->Name == "v");
+    CHECK(I && I->Name == "i");
+  }
+  for (const auto *D : C.Decls)
+    CHECK(R.symbolOf(D) != nullptr);
+  // A node of a kind the query does not answer for.
+  if (!C.Calls.empty())
+    CHECK(R.symbolOf(C.Calls[0]) == nullptr);
+}
+
+static void testResolvedNameQueries() {
+  CurrentTest = "resolved name queries";
+  auto R = turf::analyze({{"names.tr", ResolvedNames}});
+  CHECK_EQ(render(R), std::string());
+  checkResolvedNames(R);
+  // Another analysis, with a model of its own, has run since: R's answers
+  // are R's.
+  auto Other = turf::analyze({{"clean.tr", CleanProgram}});
+  CHECK(Other.succeeded());
+  checkResolvedNames(R);
+}
+
 static void testErrorDiagnostic() {
   CurrentTest = "error diagnostic";
   auto R = turf::analyze({{"undef.tr", UndefinedVariable}});
@@ -240,8 +377,8 @@ static void testWarningSurvivesReanalysis() {
   CurrentTest = "warning survives re-analysis";
   auto R1 = turf::analyze({{"warn.tr", NeverReturnsError}});
   auto R2 = turf::analyze({{"warn.tr", NeverReturnsError}});
-  CHECK(hasDiagnostic(R1, "never actually returns an error"));
-  CHECK(hasDiagnostic(R2, "never actually returns an error"));
+  CHECK(hasDiagnostic(R1, "never returns an error"));
+  CHECK(hasDiagnostic(R2, "never returns an error"));
   CHECK(R1.succeeded());
 }
 
@@ -832,7 +969,7 @@ static void testWarningDedupeIsPerFile(const ScratchDir &Dir) {
        {Lib, "\n\nfn g(x: int): !int {\n    return x;\n}\n"}});
   int Warnings = 0;
   for (const auto &D : R.diagnostics())
-    if (D.Message.find("never actually returns an error") != std::string::npos)
+    if (D.Message.find("never returns an error") != std::string::npos)
       ++Warnings;
   CHECK_EQ(Warnings, 2);
 }
@@ -1342,14 +1479,14 @@ extern fn strlen(s: string): int;
       {"qualified call", "fn main(): int { return vislib::helper(); }",
        "`pub fn helper(...)`"},
       {"symbol import", "import vislib::helper;\nfn main(): int { return 0; }",
-       "in vislib.tr"},
+       "in `vislib.tr`"},
       {"list import", "import vislib::[api, helper];\nfn main(): int { return 0; }",
-       "public functions that `vislib` offers: api, pick"},
+       "public functions that `vislib` offers: `api`, `pick`"},
       {"type annotation",
        "fn main(): int { mut h: vislib::Hidden = vislib::Hidden::default(); return 0; }",
        "`pub struct Hidden`"},
       {"type import", "import vislib::Hidden;\nfn main(): int { return 0; }",
-       "public types that `vislib` offers: Guarded, Shown"},
+       "public types that `vislib` offers: `Guarded`, `Shown`"},
       {"enum variant",
        "fn main(): int { immut x: int = vislib::HiddenColor::A to int; return x; }",
        "`pub enum HiddenColor`"},
@@ -1359,7 +1496,7 @@ extern fn strlen(s: string): int;
       // (the way to get at the data), a private method's names its siblings.
       {"field read",
        "fn main(): int { mut s: vislib::Shown = vislib::Shown::default(); return s.secret; }",
-       "`pub secret: ...` inside `struct Shown`, if other modules are meant to use it. Otherwise, use one of the public methods that `Shown` offers: get, make"},
+       "`pub secret: ...` inside `struct Shown`, if other modules are meant to use it. Otherwise, use one of the public methods that `Shown` offers: `get`, `make`"},
       {"field write",
        "fn main(): int { mut s: vislib::Shown = vislib::Shown::default(); s.secret = 1; return 0; }",
        "`pub secret: ...`"},
@@ -1436,23 +1573,23 @@ static void testPrivateInPublic(const ScratchDir &Dir) {
   const Case Cases[] = {
       {"return type",
        "struct Hidden { pub n: int }\npub fn make(): Hidden { return Hidden::default(); }",
-       "public function `make`", "`pub struct Hidden` in pipmod.tr"},
+       "public function `make`", "`pub struct Hidden` in `pipmod.tr`"},
       {"parameter",
        "enum Mode { A }\npub fn start(m: Mode): int { return 1; }",
-       "public function `start`", "`pub enum Mode` in pipmod.tr"},
+       "public function `start`", "`pub enum Mode` in `pipmod.tr`"},
       {"field",
        "struct Inner { pub n: int }\npub struct Outer { pub inner: Inner }",
        "public field `Outer.inner`", "keep the field internal by removing its `pub`"},
       {"generic argument",
        "import list::List;\nstruct H { pub n: int }\npub fn all(): List<H> { return List::default(); }",
-       "public function `all`", "`pub struct H` in pipmod.tr"},
+       "public function `all`", "`pub struct H` in `pipmod.tr`"},
       {"method",
        "struct Token { pub id: int }\npub struct Lexer { pub pos: int }\n"
        "pub fn Lexer.accept(t: Token): int { return t.id; }",
        "public method `Lexer.accept`", "keep the method internal"},
       {"error union",
        "struct R { pub n: int }\npub fn try_make(): !R { return R::default(); }",
-       "public function `try_make`", "`pub struct R` in pipmod.tr"},
+       "public function `try_make`", "`pub struct R` in `pipmod.tr`"},
   };
   for (const auto &C : Cases) {
     Dir.write("pipmod.tr", C.Module);
@@ -1772,6 +1909,93 @@ static void testCompileErrorTests() {
     std::cerr << render(Other);
 }
 
+// DX-7 (issue #371): a mistake recognized for what it means has its own code,
+// its message names it, and its hint says what to write. Also: an unclosed
+// `(` is reported at the `(`, and `func f()` is read as a function, so a
+// call of `f` is no E041.
+static void testRecognizedIntent() {
+  CurrentTest = "recognized intent (DX-7)";
+  struct Case {
+    const char *Label;
+    const char *Source;
+    const char *Code;
+    const char *MessageFragment;
+    const char *HintFragment;
+    int Line, Col;
+  };
+  const Case Cases[] = {
+      {"no mut/immut", "fn main(): int {\n    x: int = 5;\n    return x;\n}\n",
+       "E201", "without `mut` or `immut`", "Write `mut x`", 2, 5},
+      {"let", "fn main(): int {\n    let x: int = 5;\n    return x;\n}\n",
+       "E202", "with `let`", "Write `mut`", 2, 5},
+      {"walrus", "fn main(): int {\n    x := 5;\n    return x;\n}\n",
+       "E202", "with `:=`", "`immut x = ...`", 2, 5},
+      {"= in a condition", "fn main(): int {\n    mut x: int = 1;\n    if x = 2 {\n        return 1;\n    }\n    return 0;\n}\n",
+       "E203", "I found `=` in the condition of `if`", "Write `==`", 3, 10},
+      {"type before name", "fn main(): int {\n    int x = 5;\n    return x;\n}\n",
+       "E204", "before the variable name `x`", "`immut x: int`", 2, 5},
+      {"type before parameter", "fn f(int a): int {\n    return a;\n}\nfn main(): int { return f(1); }\n",
+       "E204", "before the parameter name `a`", "`a: int`", 1, 6},
+      {"unclosed paren where it opened", "fn main(): int {\n    mut x: int = (1 + 2;\n    return x;\n}\n",
+       "E104", "closes this `(`", "Add a `)`", 2, 18},
+      {"C cast", "fn main(): int {\n    immut d: double = 2.5;\n    return (int)d;\n}\n",
+       "E205", "with `to`", "`x to int`", 3, 12},
+      {"type called", "fn main(): int {\n    immut d: double = 2.5;\n    return int(d);\n}\n",
+       "E205", "calling the type `int`", "`x to int`", 3, 12},
+      {"arrow return type", "fn f() -> int {\n    return 0;\n}\nfn main(): int { return f(); }\n",
+       "E206", "after `:`, not `->`", "`): int`", 1, 8},
+      {"and", "fn main(): int {\n    immut a: int = 1;\n    if a > 0 and a < 2 {\n        return 0;\n    }\n    return 1;\n}\n",
+       "E207", "`&&` for `and`", "Write `&&`", 3, 14},
+      {"braces for an array", "fn main(): int {\n    immut xs: int[2] = {1, 2};\n    return xs[0];\n}\n",
+       "E208", "with `[` and `]`", "`[1, 2, 3]`", 2, 24},
+  };
+  for (const auto &C : Cases) {
+    auto R = turf::analyze({{"intent.tr", C.Source}});
+    CHECK(!R.succeeded());
+    bool Found = false;
+    for (const auto &D : R.diagnostics()) {
+      if (D.Code != C.Code)
+        continue;
+      Found = true;
+      CHECK(D.Message.find(C.MessageFragment) != std::string::npos);
+      CHECK(D.Hint.find(C.HintFragment) != std::string::npos);
+      CHECK(static_cast<int>(D.Where.Line) == C.Line && static_cast<int>(D.Where.Col) == C.Col);
+      break;
+    }
+    CHECK(Found);
+    if (!Found)
+      std::cerr << "    case '" << C.Label << "' produced:\n" << render(R);
+  }
+
+  // An unclosed `{` is reported at the block the indentation shows was left
+  // open, with the `}` that closed it instead as a related location. Here,
+  // not as a tests/ file: `turf fmt` reindents a file by its brackets, which
+  // erases exactly the indentation this reads, and CI formats tests/.
+  auto Brace = turf::analyze(
+      {{"brace.tr", "fn main(): int {\n    mut x: int = 1;\n    if x == 1 {\n        x = 2;\n"
+                    "    return x;\n}\n"}});
+  bool SawInner = false;
+  for (const auto &D : Brace.diagnostics())
+    if (D.Code == "E104" && D.Where.Line == 3 && D.Where.Col == 15)
+      for (const auto &R : D.Related)
+        SawInner = SawInner || (R.Where.Line == 6 && R.Where.Col == 1);
+  CHECK(SawInner);
+  if (!SawInner)
+    std::cerr << render(Brace);
+
+  auto Func = turf::analyze({{"func.tr", "func add(a: int, b: int): int {\n    return a + b;\n}\n"
+                                         "fn main(): int { return add(1, 2); }\n"}});
+  bool SawE014 = false, SawUnknown = false;
+  for (const auto &D : Func.diagnostics()) {
+    SawE014 = SawE014 || D.Code == "E014";
+    SawUnknown = SawUnknown || D.Code == "E041" || D.Code == "E103";
+  }
+  CHECK(SawE014);
+  CHECK(!SawUnknown);
+  if (!SawE014 || SawUnknown)
+    std::cerr << render(Func);
+}
+
 static void testAnnotationDiagnostics() {
   CurrentTest = "annotation diagnostics";
   struct Case {
@@ -1785,18 +2009,18 @@ static void testAnnotationDiagnostics() {
       {"unknown name", "@ownrship(acquires)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
        "E146", "I do not know an annotation named `@ownrship`", "Write `@ownership` instead"},
       {"argument does not fit", "@ownership(acquires)\nfn n(): int { return 0; }\nfn main(): int { return 0; }\n",
-       "E146", "does not return a pointer", "on a declaration it describes"},
+       "E146", "does not return a pointer", "on a function that returns a fresh allocation"},
       {"ffi on a function", "@ffi(macos: x)\nfn g(): int { return 0; }\nfn main(): int { return 0; }\n",
        "E146", "only sit on an `extern fn`", "on a declaration it describes"},
       {"keyword key reaches the owning pass", "@ownership(error: x)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
-       "E146", "the `@ownership` argument `error:`", "on a declaration it describes"},
+       "E146", "the `@ownership` argument `error:`", "`@ownership(releases: p)`"},
       {"malformed is still a syntax error", "@ownership(1 + 2)\nextern fn m(n: int): int*;\nfn main(): int { return 0; }\n",
        "E103", "I expected a word or a string", ""},
-      // TDP-2-006: `@test`'s own hint lists the outcomes.
+      // TDP-2-006: each `@test` problem has a hint of its own.
       {"test outcome", "@test(skipped)\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
-       "E146", "`skipped` is not an outcome of `@test`", "The outcomes are compile_error"},
+       "E146", "I do not know the `@test` outcome `skipped`", "Use one of the outcomes: `compile_error`"},
       {"test code kind", "@test(compile_error, E172, \"\")\nfn t(): void {\n}\nfn main(): int { return 0; }\n",
-       "E146", "`E172` is a warning's code", "The outcomes are"},
+       "E146", "`E172` is a warning's", "Write `@test(warning, E172"},
   };
   for (const auto &C : Cases) {
     auto R = turf::analyze({{"ann.tr", C.Source}});
@@ -1951,7 +2175,7 @@ static void testErrorPayloadDiagnostics() {
        "E096", "test for it in a `compare` with `matches IOError::NotFound(..):`"},
       {"field that is an error type",
        "error Outer { Wrapped(cause: IOError) }\nfn main(): int { return 0; }", "E096",
-       "not another failure"},
+       "does not hold another failure"},
       {"bare variant pattern over a fielded variant",
        "fn f(): int { immut v: int = open(\"x\") recover as err run { compare err { "
        "matches IOError::NotFound: return 1; done otherwise: return 2; } }; return v; }\n"
@@ -2023,7 +2247,7 @@ static void testErrorPayloadDiagnostics() {
   // that only returns a plain value still gets it.
   auto NeverReturns = [](const turf::AnalysisResult &R, const char *Fn) {
     for (const auto &D : R.diagnostics())
-      if (D.Message.find("never actually returns an error") != std::string::npos &&
+      if (D.Message.find("never returns an error") != std::string::npos &&
           D.Message.find(Fn) != std::string::npos)
         return true;
     return false;
@@ -2481,12 +2705,12 @@ static void testParseErrorRecoveryAndTypeNameHints() {
     auto R = turf::analyze({{"cascade.tr",
                              "fn main(): int {\n"
                              "    mut x: int = 1;\n"
-                             "    mut f = fn(a: int): int { return a; };\n"
+                             "    mut f = fn<T>(a: T): T { return a; };\n"
                              "    x = x + 1;\n"
                              "    return x;\n"
                              "}\n"}});
     CHECK(!R.succeeded());
-    CHECK(hasDiagnostic(R, "I expected a function name after `fn`"));
+    CHECK(hasDiagnostic(R, "I cannot give a lambda type parameters"));
     CHECK(!hasDiagnostic(R, "I found a statement outside a function"));
     if (R.diagnostics().size() != 1)
       std::cerr << "    expected exactly one diagnostic, got:\n" << render(R);
@@ -2501,7 +2725,7 @@ static void testParseErrorRecoveryAndTypeNameHints() {
                              "    mut i: int = 0;\n"
                              "    while (i < 3) {\n"
                              "        if (i == 1) {\n"
-                             "            mut f = fn(a: int): int { return a; };\n"
+                             "            mut f = fn<T>(a: T): T { return a; };\n"
                              "        }\n"
                              "        i = i + 1;\n"
                              "    }\n"
@@ -2513,7 +2737,7 @@ static void testParseErrorRecoveryAndTypeNameHints() {
                              "}\n"
                              "fn main(): int { return 0; }\n"}});
     CHECK(!R.succeeded());
-    CHECK(hasDiagnostic(R, "I expected a function name after `fn`"));
+    CHECK(hasDiagnostic(R, "I cannot give a lambda type parameters"));
     CHECK(hasDiagnostic(R, "I expected a `;` after this statement"));
     CHECK(!hasDiagnostic(R, "I found a statement outside a function"));
   }
@@ -2616,6 +2840,59 @@ static void testFormatterGuarantees() {
   FormatResult Crlf = formatChecked("fn main(): int {\r\nreturn 1;\r\n}\r\n");
   CHECK(Crlf.Ok);
   CHECK_EQ(Crlf.Text, std::string("fn main(): int {\r\n    return 1;\r\n}\r\n"));
+
+  // One level per line that left a bracket open, not per bracket: a lambda
+  // passed as an argument has its body one level in, and a line that starts
+  // with closers lines up with the line that opened them (#367).
+  const std::string Lambda =
+      "fn main(): int {\n"
+      "mut y: int = apply(fn(x: int): int {\n"
+      "return x + 1;\n"
+      "}, 2);\n"
+      "mut z: int = apply(\n"
+      "fn(x: int): int {\n"
+      "return x * 2;\n"
+      "},\n"
+      "3,\n"
+      ");\n"
+      "return 0;\n"
+      "}\n";
+  FormatResult L = formatChecked(Lambda);
+  CHECK(L.Ok);
+  CHECK_EQ(L.Text, std::string("fn main(): int {\n"
+                               "    mut y: int = apply(fn(x: int): int {\n"
+                               "        return x + 1;\n"
+                               "    }, 2);\n"
+                               "    mut z: int = apply(\n"
+                               "        fn(x: int): int {\n"
+                               "            return x * 2;\n"
+                               "        },\n"
+                               "        3,\n"
+                               "    );\n"
+                               "    return 0;\n"
+                               "}\n"));
+  CHECK_EQ(formatChecked(L.Text).Text, L.Text);
+}
+
+// DX-8: a variable whose declaration failed has the undecided type; its uses
+// are not reported again, and a tool shows its type as "unknown".
+static void testUndecidedVariable() {
+  CurrentTest = "undecided variable";
+  auto R = turf::analyze({{"undecided.tr", "fn main(): int {\n"
+                                           "    immut a = missing;\n"
+                                           "    immut b: int = a + 1;\n"
+                                           "    return b;\n"
+                                           "}\n"}});
+  int Errors = 0;
+  for (const auto &D : R.diagnostics())
+    Errors += D.Level == turf::Severity::Error;
+  CHECK_EQ(Errors, 1);
+  // `a` in `a + 1`: line 3, col 20.
+  const TurfType *A = R.typeAt("undecided.tr", 3, 20);
+  CHECK(A && A->isUndecided());
+  CHECK_EQ(turf::typeSpelling(A), std::string("unknown"));
+  CHECK_EQ(turf::typeSpelling(nullptr), std::string("unknown"));
+  CHECK_EQ(turf::typeSpelling(R.typeAt("undecided.tr", 4, 12)), std::string("int"));
 }
 
 int main() {
@@ -2623,6 +2900,7 @@ int main() {
   testFormatterGuarantees();
   testParseErrorRecoveryAndTypeNameHints();
   testCleanProgramQueries();
+  testResolvedNameQueries();
   testErrorDiagnostic();
   testTopLevelStatementIsADiagnostic();
   testBackToBackAnalysesAreIndependent();
@@ -2654,6 +2932,7 @@ int main() {
   testAmbiguousModuleImport(Dir);
   testModuleNotFoundHintsAtProject(Dir);
   testAnnotationDiagnostics();
+  testRecognizedIntent();
   testPatternDiagnostics();
   testErrorPayloadDiagnostics();
   testGenericOperatorDiagnostics();
@@ -2664,6 +2943,7 @@ int main() {
   testPrimaryLabels();
   testCompileErrorTests();
   testBuiltinDocRouting();
+  testUndecidedVariable();
 
   if (Failures) {
     std::cerr << Failures << " check(s) failed\n";

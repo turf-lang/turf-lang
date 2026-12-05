@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `timeout:` takes a whole number of milliseconds greater than 0
+// EXPECT-DIAG: I expected a whole number of milliseconds greater than 0 after `timeout:`.
 // TDP-2-026: Turf has no duration literal; the unit is milliseconds.
 @test(timeout: "2s")
 fn a(): void {

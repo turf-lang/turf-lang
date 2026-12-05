@@ -1,0 +1,30 @@
+// LG-6 (TDP-2-010, issue #369): `List::from` and `Set::from` take their
+// element type from the array, a literal or a slice.
+import test;
+import list::List;
+import set::Set;
+
+fn sum(l: List<int>): int {
+    mut s = 0;
+    for i in 0..l.length() {
+        s = s + l.get(i);
+    }
+    return s;
+}
+
+fn main(): int {
+    immut l = List::from([1, 2, 3]);
+    test::assert(l.length() == 3 && l.get(2) == 3, "List<int>");
+    immut w = List::from(["a", "b"]);
+    test::assert(w.get(1) == "b", "List<string>");
+    test::assert(sum(List::from([4, 5])) == 9, "an argument");
+    immut arr = [7, 8, 9];
+    immut tail = List::from(arr[1..]);
+    test::assert(tail.length() == 2 && tail.get(0) == 8, "a slice");
+    mut grown = List::from([1]);
+    grown.push(2);
+    test::assert(grown.length() == 2 && l.length() == 3, "a new list each time");
+    immut s = Set::from([3, 1, 3]);
+    test::assert(s.length() == 2 && s[0] == 3 && s[1] == 1, "Set: first-seen order, once each");
+    return 0;
+}

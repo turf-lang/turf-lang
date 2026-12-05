@@ -507,6 +507,18 @@ bool drainStructRequests(
     std::vector<std::unique_ptr<ExprAST>> &PrePassASTs,
     InstantiationCollector &Collector, Resolver &PreR);
 
+/// F-1 phase 2 (#368): the captured values' types where a generic lambda is
+/// written in an instantiation of its function, keyed by the lambda's
+/// template and its type arguments. The TypeChecker records them
+/// (typeCaptureReads()); the drain gives the lambda's clone these types,
+/// which substituting the template's cannot always rebuild (`self` in a
+/// generic struct's method is the bare struct there).
+void recordLambdaCaptureTypes(const FuncDefExprAST *Template,
+                              const std::vector<TurfTypePtr> &TypeArgs,
+                              std::vector<TurfTypePtr> Types);
+const std::vector<TurfTypePtr> *lambdaCaptureTypes(const FuncDefExprAST *Template,
+                                                   const std::vector<TurfTypePtr> &TypeArgs);
+
 } // namespace Monomorphize
 
 #endif // MONOMORPHIZE_H

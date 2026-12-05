@@ -148,7 +148,7 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E128", "this has no initial value"},
     {"E129", "nothing here gives a type"},
     {"E130", "this needs `unsafe`"},
-    {"E131", "this is not a struct"},
+    {"E131", "this type has no method of this name"},
     {"E132", "this `recover` is not valid"},
     {"E133", "this pattern is already matched"},
     {"E134", "this conversion is not allowed"},
@@ -215,6 +215,17 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E195", "this loop's body is empty"},
     {"E196", "this function's body is empty"},
     {"E197", "this `recover` block is empty"},
+    {"E198", "the lambda has its own copy of this"},
+    {"E199", "this lambda would keep a reference to local storage"},
+    {"E200", "this lambda captures values"},
+    {"E201", "`mut` or `immut` goes before this"},
+    {"E202", "write `mut` or `immut` here instead"},
+    {"E203", "this assigns; `==` compares"},
+    {"E204", "the type goes after the name"},
+    {"E205", "write `to` and the type after the value instead"},
+    {"E206", "write `:` here"},
+    {"E207", "write the operator symbol here"},
+    {"E208", "write `[` here, and `]` at the end"},
 };
 
 // The label for `Code`, or nullptr for a code with no row.
