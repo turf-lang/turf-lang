@@ -164,7 +164,9 @@ public:
     /// before them is known to hold.
     Deferred
   };
-  UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name, Use U)
+  /// @p DestName spells the non-null type (`&Node`) for the hint; empty when not known.
+  UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name, Use U,
+                              const std::string &DestName = "")
       : TurfError(Loc,
                   Colors::BRIGHT_RED + "I cannot use `" + Colors::CYAN + Name +
                       Colors::BRIGHT_RED + "` as a non-null reference " +
@@ -172,7 +174,8 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   U == Use::Deferred
                       ? "Check it inside the deferred statement and cast there: `defer if " +
-                            Name + " != null { ... " + Name + " to &T ... }`."
+                            Name + " != null { ... " + Name + " to " +
+                            (DestName.empty() ? std::string("&T") : DestName) + " ... }`."
                       : "Check it first, `if " + Name + " != null { ... }`, and use it inside." +
                             std::string(Name.find('.') != std::string::npos
                                             ? " A check on a field holds until the next call or "

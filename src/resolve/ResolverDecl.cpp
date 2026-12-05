@@ -566,7 +566,11 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
     std::string LocKey = WarnLoc.Filename + ":" + std::to_string(WarnLoc.Line) +
                          ":" + std::to_string(WarnLoc.Col);
     if (!ReturnsRealError && NeverReturnsErrorWarned.insert(LocKey).second)
-      NeverReturnsErrorWarning(WarnLoc, Node.getName()).emit();
+    {
+      const auto *EU = dynamic_cast<const TurfErrorUnionType *>(sem::returnType(Node));
+      const TurfType *Success = EU ? EU->getSuccessType() : nullptr;
+      NeverReturnsErrorWarning(WarnLoc, Node.getName(), Success ? Success->getName() : "T").emit();
+    }
   }
 
   SymTable_.exitScope();

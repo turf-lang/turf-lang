@@ -377,8 +377,8 @@ static void testWarningSurvivesReanalysis() {
   CurrentTest = "warning survives re-analysis";
   auto R1 = turf::analyze({{"warn.tr", NeverReturnsError}});
   auto R2 = turf::analyze({{"warn.tr", NeverReturnsError}});
-  CHECK(hasDiagnostic(R1, "never actually returns an error"));
-  CHECK(hasDiagnostic(R2, "never actually returns an error"));
+  CHECK(hasDiagnostic(R1, "never returns an error"));
+  CHECK(hasDiagnostic(R2, "never returns an error"));
   CHECK(R1.succeeded());
 }
 
@@ -969,7 +969,7 @@ static void testWarningDedupeIsPerFile(const ScratchDir &Dir) {
        {Lib, "\n\nfn g(x: int): !int {\n    return x;\n}\n"}});
   int Warnings = 0;
   for (const auto &D : R.diagnostics())
-    if (D.Message.find("never actually returns an error") != std::string::npos)
+    if (D.Message.find("never returns an error") != std::string::npos)
       ++Warnings;
   CHECK_EQ(Warnings, 2);
 }
@@ -2247,7 +2247,7 @@ static void testErrorPayloadDiagnostics() {
   // that only returns a plain value still gets it.
   auto NeverReturns = [](const turf::AnalysisResult &R, const char *Fn) {
     for (const auto &D : R.diagnostics())
-      if (D.Message.find("never actually returns an error") != std::string::npos &&
+      if (D.Message.find("never returns an error") != std::string::npos &&
           D.Message.find(Fn) != std::string::npos)
         return true;
     return false;

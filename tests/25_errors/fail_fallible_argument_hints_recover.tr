@@ -1,0 +1,15 @@
+// EXPECT-DIAG: E056
+// EXPECT-DIAG: Argument 1 can fail, and a `!int` is not an `int`
+// A `!int` passed where an `int` parameter is: the hint names `try` and `recover`.
+error Bad { Boom }
+
+fn f(n: int): !int {
+    if n < 0 {
+        return Bad::Boom;
+    }
+    return n;
+}
+
+fn takes(n: int): int { return n; }
+
+fn main(): int { return takes(f(1)); }

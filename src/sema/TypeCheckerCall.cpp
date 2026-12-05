@@ -737,6 +737,13 @@ std::string copyOutArgHint(const std::vector<CandPtr> &Cands,
                ArgTypes[I]->getName() + "`, which refers to the `" + Param->getName() +
                "` the parameter takes, and `x to " + Param->getName() +
                "` passes an independent copy.";
+      const auto *EU = dynamic_cast<const TurfErrorUnionType *>(ArgTypes[I].get());
+      if (EU && Param && !Param->isErrorUnion() && EU->getSuccessType() &&
+          typesCompatible(EU->getSuccessType(), Param))
+        return "Argument " + std::to_string(I + 1) + " can fail, and " +
+               SpanLabels::aType(ArgTypes[I].get()) + " is not " + SpanLabels::aType(Param) +
+               ": unwrap it first with `try` (`try ...`, in a function that returns `!`) "
+               "or `recover` (`... recover produce <value>`).";
     }
   }
   return "";

@@ -1328,7 +1328,7 @@ A few more warnings come from simpler checks that look at one expression or stat
 | E165 | `` The `then` branch is empty. `` | an `if` or `else` with no statements |
 | E168 | `` Both branches of this `if` do the same thing. `` | an `if` and `else` with identical bodies |
 | E154 | `` This `compare` has no `matches` arm and no `otherwise`, so it does nothing. `` | a `compare` with no arm |
-| E169 | `` `f` is declared to return a fallible type (`!T`) but never actually returns an error. `` | a `!T` function with no error path |
+| E169 | `` `f` is declared to return `!int` but never returns an error. `` | a `!T` function with no error path |
 | E153 | `` Machine `M` declares state `S` with no incoming transitions. `` | a state no edge leads into (expected for the initial state) |
 | E170, E171 | `` `p` may already have been freed on some path reaching this use. ``, `` `p` may already have been freed on some path reaching this call. `` | a pointer used or freed again after `mem::free` on some path |
 | E172 | `` `old_fn` is deprecated: use new_fn() instead `` | a call to an item marked `@deprecated("...")` |

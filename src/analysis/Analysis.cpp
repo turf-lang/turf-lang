@@ -1003,8 +1003,34 @@ public:
       return;
     const std::string Name = NullablePlace::spelling(&N);
     UnnarrowedNullableCastError(NullablePlace::location(&N), Name.empty() ? "this value" : Name,
-                                UnnarrowedNullableCastError::Use::Deferred)
+                                UnnarrowedNullableCastError::Use::Deferred, nonNullSpelling(&N))
         .raise();
+  }
+  // `&Node` for a `&?Node` variable or field path; empty when its type is not known here.
+  static std::string nonNullSpelling(const ExprAST *E) {
+    const TurfType *T = placeType(E);
+    if (!T || !T->isNullableReference())
+      return "";
+    const auto *P = dynamic_cast<const TurfPointerType *>(T);
+    const TurfType *Pointee = P ? P->getPointee().get() : nullptr;
+    if (!Pointee)
+      return "";
+    return Pointee->isArray() ? "&(" + Pointee->getName() + ")" : "&" + Pointee->getName();
+  }
+  static const TurfType *placeType(const ExprAST *E) {
+    if (const auto *V = dynamic_cast<const VariableExprAST *>(E)) {
+      const auto &Sym = sem::resolvedSymbol(*V);
+      return Sym ? Sym->Type.get() : nullptr;
+    }
+    if (const auto *FA = dynamic_cast<const FieldAccessExprAST *>(E)) {
+      const TurfType *Base = placeType(FA->getBase());
+      if (const auto *P = dynamic_cast<const TurfPointerType *>(Base))
+        Base = P->getPointee().get();
+      const TurfStructType *ST = escapeStructOf(Base);
+      TurfTypePtr FieldTy = ST ? ST->getFieldType(FA->getFieldName()) : nullptr;
+      return FieldTy.get();
+    }
+    return nullptr;
   }
   void visitVariable(VariableExprAST &N) override { check(N); }
   void visitFieldAccess(FieldAccessExprAST &N) override {

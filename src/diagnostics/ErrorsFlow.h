@@ -509,14 +509,16 @@ public:
 // permits it to.
 class NeverReturnsErrorWarning : public TurfWarning {
 public:
-  NeverReturnsErrorWarning(SourceLocation Loc, const std::string &FuncName)
+  /// @p Success spells the `T` of the declared `!T`.
+  NeverReturnsErrorWarning(SourceLocation Loc, const std::string &FuncName,
+                           const std::string &Success)
       : TurfWarning(Loc,
                     TurfWarning::WarningLabel() + "`" + FuncName +
-                        "` is declared to return a fallible type (`!T`) but "
-                        "never actually returns an error." + Colors::RESET,
-                    "Drop the `!` from the return type and return `T` "
-                    "directly if the function can never fail, or pass "
-                    "`--allow E169` to silence this.") {
+                        "` is declared to return `!" + Success +
+                        "` but never returns an error." + Colors::RESET,
+                    "Declare the return type as `" + Success +
+                        "` if the function can never fail, or pass "
+                        "`--allow E169` to silence this.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };

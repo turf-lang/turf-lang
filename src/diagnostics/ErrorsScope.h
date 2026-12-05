@@ -15,7 +15,7 @@ inline std::string typeUsedAsValueHint(const std::string &Name,
                                        const std::string &TypeKind,
                                        bool Called) {
   const std::string Is = "`" + Name + "` is " +
-                         (TypeKind == "enum" ? "an " : "a ") + TypeKind;
+                         (TypeKind == "enum" || TypeKind == "error type" ? "an " : "a ") + TypeKind;
   if (TypeKind == "struct")
     return "Build one with `" + Name + "::default()`, or `" + Name +
            "::new(...)` if it declares a `.new` method, for example `mut v: " +

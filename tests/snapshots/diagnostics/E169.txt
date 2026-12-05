@@ -1,12 +1,12 @@
 tests/41_gc/09_boxed_fallible_success_survives_collection.tr (1 warning)
 
-● `makeRec` is declared to return a fallible type (`!T`) but never actually returns an error.
+● `makeRec` is declared to return `!Rec` but never returns an error.
   warning [E169] fallible function that never fails · tests/41_gc/09_boxed_fallible_success_survives_collection.tr:37:1
 
   37 │ fn makeRec(): !Rec {
      │ ━━ this function never fails
 
-  Hint: Drop the `!` from the return type and return `T` directly if the function can never fail, or pass `--allow E169` to silence this.
+  Hint: Declare the return type as `Rec` if the function can never fail, or pass `--allow E169` to silence this.
 
   More: turf explain E169
 

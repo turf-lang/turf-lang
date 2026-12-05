@@ -244,10 +244,27 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
 
 std::string TypeChecker::hintForMismatch(const TurfType *A, const TurfType *B,
                                          const std::string &Default,
-                                         const TurfType *Dest) {
+                                         const TurfType *Dest) const {
   if ((A && A->isVoid()) || (B && B->isVoid()))
     return "Call the function as a statement of its own, or give it a return "
            "type and a `return`: a function declared `: void` gives back nothing.";
+  // A `!T` where a `T` is wanted: `to` cannot unwrap it, `recover` or `try` can.
+  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(A);
+      EU && Dest && !Dest->isErrorUnion() && EU->getSuccessType() &&
+      typesCompatible(EU->getSuccessType(), Dest)) {
+    const FuncDefExprAST *Fn = FuncStack_.empty() ? nullptr : FuncStack_.back();
+    const TurfType *Ret = Fn ? sem::returnType(*Fn) : nullptr;
+    const std::string Resolve = "resolve it with `recover`, e.g. `... recover produce " +
+                                (exampleValueOf(Dest).empty() ? std::string("<value>")
+                                                              : exampleValueOf(Dest)) +
+                                "`";
+    if (Ret && Ret->isErrorUnion())
+      return "This value can fail, and " + SpanLabels::aType(A) + " is not " +
+             SpanLabels::aType(Dest) + ": pass the error on with `try` (`try ...`), or " +
+             Resolve + ".";
+    return "This value can fail, and " + SpanLabels::aType(A) + " is not " +
+           SpanLabels::aType(Dest) + ": " + Resolve + ".";
+  }
   if (isCopyOut(A, Dest))
     return "Copy it out with `to`: " + SpanLabels::aType(A) + " refers to " +
            SpanLabels::aType(Dest) + " and is not one, and `x to " + Dest->getName() +

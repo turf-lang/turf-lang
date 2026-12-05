@@ -440,10 +440,11 @@ private:
   static std::string turfSignature(const ResolverFunctionSymbol &F);
   /// The hint for a value of type @p A where another type is needed. @p Dest,
   /// when given, is that type: a reference to a @p Dest (`&P` where a `P`
-  /// belongs) gets the explicit copy, `x to P`.
-  static std::string hintForMismatch(const TurfType *A, const TurfType *B,
-                                     const std::string &Default,
-                                     const TurfType *Dest = nullptr);
+  /// belongs) gets the explicit copy, `x to P`; a `!T` where a `T` belongs
+  /// gets `try` (when the function returns `!V`) and `recover`.
+  std::string hintForMismatch(const TurfType *A, const TurfType *B,
+                              const std::string &Default,
+                              const TurfType *Dest = nullptr) const;
 
 
   // ── `unsafe { }` gate ───────────────────────────────────────────────────

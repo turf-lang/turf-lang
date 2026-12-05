@@ -1046,7 +1046,11 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
 
 void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
   if (Node.getElements().empty()) {
-    TypeError(Node.getLoc(), ErrCode::NothingToInfer, "Cannot infer type of empty array literal").raise();
+    TypeError(Node.getLoc(), ErrCode::NothingToInfer,
+              "I cannot tell what this empty array `[]` holds, and an array needs at least one element.",
+              "Write at least one element, e.g. `[0]`, or use a `List<T>` for a collection that "
+              "starts empty: `mut xs: List<int> = List::default();`.")
+        .raise();
     return;
   }
 
