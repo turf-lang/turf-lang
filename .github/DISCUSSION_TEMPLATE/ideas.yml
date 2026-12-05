@@ -1,0 +1,67 @@
+title: "[Idea] "
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        An idea for the language, the standard library or the tools, before it is a proposal. Ideas that change the language become a [Turf Design Proposal (TDP)](https://turflang.org/tdp/proposals/) once there is a design to write down; this thread is where that starts.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or impossible today, and who runs into it?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: What could change? Example code helps, even if the syntax is rough.
+      render: turf
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Language
+        - Standard library
+        - Diagnostics
+        - Tooling (turf, LSP, editors)
+        - Interop with other languages
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: principles
+    attributes:
+      label: Constitution principles it touches
+      description: Every TDP checks itself against the [Constitution](https://turflang.org/tdp/). Pick the ones you think this affects, if you know.
+      multiple: true
+      options:
+        - I. Safe by default, unsafe by declaration
+        - II. Native performance, with costs you can read
+        - III. The compiler is the authority
+        - IV. Nothing crosses a boundary implicitly
+        - V. A few general mechanisms, not many special cases
+        - VI. It works when you install it
+        - VII. Stability is a promise
+        - VIII. A claim is not true until it is demonstrated
+        - Not sure
+    validations:
+      required: false
+  - type: textarea
+    id: existing
+    attributes:
+      label: Related TDPs or issues
+      description: Links to TDPs or issues this builds on or conflicts with, if any.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I searched the existing TDPs and discussions and found no duplicate.
+          required: true

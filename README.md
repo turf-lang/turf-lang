@@ -525,5 +525,6 @@ The binaries are `build/turf` and `build/turfc`. A `--no-smart` build is the sam
 - [`docs/MIGRATING_TO_2.md`](docs/MIGRATING_TO_2.md): what changed from 1.x and what to do about it.
 - [`docs/architecture/`](docs/architecture/): how the compiler and runtime work, for contributors.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): building, testing and sending changes.
+- [Discussions](https://github.com/turf-lang/turf-lang/discussions): questions, ideas, and the thread for each [design proposal](https://turflang.org/tdp/proposals/).
 - `turf explain <code>`: every error code has a written explanation.
 - [`LICENSE`](LICENSE): Apache License 2.0.

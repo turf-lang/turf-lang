@@ -1,0 +1,37 @@
+title: "[Q&A] "
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask how to do something in Turf. A compiler crash, an internal compiler error or a wrong diagnostic is a bug: [open an issue](https://github.com/turf-lang/turf-lang/issues/new/choose) instead.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest program that shows it, and what you tried.
+      render: turf
+    validations:
+      required: false
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The diagnostic or output you got, with its error code if there is one. `turf explain <code>` may already answer it.
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `turf version`.
+    validations:
+      required: false
