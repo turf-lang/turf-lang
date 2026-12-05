@@ -361,8 +361,9 @@ checkStructLayoutAcyclicity();      // by-value containment cycles
 
 Pass 1 looks only at top-level declarations, never inside a function body.
 It registers each type under its identity (the modules document, section 2.6),
-resolves the type spellings written in struct fields and signatures, and
-registers every function signature (`registerFunctionSignature()`), every
+resolves the type spellings written in struct fields and signatures (into new
+types it registers or records, never into the parsed ones: section 4,
+*Written types and what they mean*), and registers every function signature (`registerFunctionSignature()`), every
 `pub immut` constant, and every import. Pass 2 then visits everything
 through the `ASTVisitor` interface. With `RecoverPerDeclaration` set (the
 analysis facade does this) each top-level node gets its own recovery point.
@@ -409,14 +410,14 @@ Monomorphizer all see a real parameter type and never re-derive "is this name
 a type parameter".
 
 The declaration itself keeps the type as written. Pass 2 records the
-substituted types in the `SemanticModel` (`setResolvedSignature()` for a
-generic function's parameters and return type, `setResolvedType()` for a
-variable declared in its body), and `getParams()`, `getReturnTypePtr()` and
-`getTypePtr()` answer from there. A generic struct's substituted field types are
-the `TurfStructType` that `visitStructDecl()` registers, read with
+resolved, substituted types in the `SemanticModel` (`setResolvedSignature()`
+for a function's parameters and return type, `setResolvedWritten()` for a
+variable declared in its body), and `sem::params()`, `sem::returnTypePtr()` and
+`sem::declaredTypePtr()` answer from there. A struct's resolved field types are
+the `TurfStructType` that pass 1b and `visitStructDecl()` register, read with
 `resolvedFieldsOf()`; its declaration's fields stay as written. A monomorphized
-clone copies the written types, and the Monomorphizer writes the clone's own
-concrete ones.
+clone copies the written types, and the Monomorphizer records the clone's own
+concrete ones, substituted from what the template's resolved to.
 
 `buildFunctionSymbol()` also computes the summaries later passes consult:
 `MutatesSelf` (whether an instance method writes into `self`'s own storage),
@@ -468,8 +469,8 @@ tree with new ids) and a nested analysis never share an entry:
   function a call or operator chose and the overloads it chose from, a
   `Left::Right`'s kind, a lambda's captures;
 - a generic call's substitution and a construction call's instantiated type;
-- what a written type resolved to (a generic function's `T` as its open
-  parameter, a `guess` as its inferred type);
+- what a written type resolved to (every spelling as its identity, a generic
+  function's `T` as its open parameter, a `guess` as its inferred type);
 - facts such as a `compare`'s exhaustiveness or a pass-through `return`, and
   the types a `recover` or a pattern unboxes.
 
@@ -482,10 +483,40 @@ reached it or stopped at an error there. A tool asks the facade
 flow-analysis passes need (a node to prove non-null, a `recover` block the CFG
 holds) are in `AnalysisFacts` (`src/analysis/AnalysisFacts.h`), the same way.
 
-A generic struct's resolved field types are the one copy in its registered
+A struct's resolved field types are the one copy in its registered
 `TurfStructType` (`resolvedFieldsOf()`). A clone records the id of the node it
 was copied from (`ExprAST::getClonedFrom()`) and copies none of its decisions;
 the Monomorphizer, which builds it, asks what was decided about the original.
+
+### Written types and what they mean
+
+A type object the parser builds is never modified (F-S3b, INV-TYPE-4,
+`docs/development/changes/F-S3b.md`). Resolution does not rewrite a parsed
+`NamedType("Node")` into `json::Node`: it builds a new type
+(`NamedType::resolvedAs()`, `GenericType::withResolvedBase()`, through
+`TypeWalk::mapNamed()`, which returns the same object when nothing in it
+changed) and records it where the type is written:
+
+| Written at | Resolved type is | Read with |
+|---|---|---|
+| a variable, array, cast, `sizeof`, struct pattern | the node's slot in the model | `sem::declaredTypePtr()`, `sem::elementType()`, `sem::destType()`, `sem::typeArg()`, `sem::patternType()` |
+| `::<A, B>` type arguments, `List<int>::` | the node's listed and left slots | `sem::resolvedWrittenList()`, `sem::leftType()` |
+| a function's or an extern's signature | the model, and the function symbol built from it | `sem::params()`, `sem::returnTypePtr()`, `sem::externParams()` |
+| a struct's fields, an error's payloads | the registered `TurfStructType`/`TurfUserErrorType`, replaced by a new one | `resolvedFieldsOf()`, `resolvedVariantsOf()` |
+
+A reader that wants what a type means asks these; one that wants what the
+source wrote (the formatter, `ASTDiff`, a tool's spans and hover text) reads
+the node, which keeps the spelling. Resolution is incremental: pass 1b resolves
+silently, pass 2 validates the type resolved so far and records the result,
+which is the same chain the in-place rewrite used to be, without a second
+holder of the object ever being needed to see the change.
+
+A monomorphized clone is resolved in its template's module with bare
+spellings taken as the call site's (`resolveMonomorphizedClone()`), so a
+spelling the template wrote must reach it already resolved. A clone with no
+entry of its own answers its original's (`sem::resolvedWritten()` falls back
+through `getClonedFrom()`), and the Monomorphizer records the substituted ones
+under the clone's ids.
 
 ### One type-inference engine
 
