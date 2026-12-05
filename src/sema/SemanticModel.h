@@ -201,6 +201,7 @@ public:
     Exhaustive = 32,            ///< a `compare` whose arms cover every value
     FieldsIrrefutable = 64,     ///< an error-variant pattern whose fields all match anything
     TestBodyFailed = 128,       ///< a compile_error test's error was reported in this `fn`
+    ResolutionFailed = 256,     ///< a top-level declaration whose resolution stopped at an error (DX-8)
   };
   bool fact(uint64_t NodeId, Fact F) const {
     auto It = Facts_.find(NodeId);

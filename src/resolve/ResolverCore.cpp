@@ -132,6 +132,9 @@ void Resolver::resolveAll(
       // between an enterScope()/exitScope() pair or a nesting-depth
       // increment and its decrement, which are not RAII.
       resetForRecovery();
+      // DX-8: the TypeChecker skips it; its nodes are partly resolved, and
+      // checking them would report what this error already explains.
+      sem::setFact(*Node, SemanticModel::Fact::ResolutionFailed);
     }
     g_recoverActive = SavedRecoverActive;
   }

@@ -114,9 +114,15 @@ TypeChecker::TypeChecker(const ResolverSymbolTable &RST, ErrorHandler Handler)
 
 void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
                            bool RecoverPerDeclaration) {
+  // DX-8: a declaration whose resolution failed is not checked (see
+  // Resolver::resolveAll()).
+  auto Failed = [](const ExprAST *N) {
+    return N && sem::fact(*N, SemanticModel::Fact::ResolutionFailed);
+  };
   if (!RecoverPerDeclaration) {
     for (const auto &Node : Nodes)
-      check(Node.get());
+      if (!Failed(Node.get()))
+        check(Node.get());
     checkSliceWrites(); // needs every body checked first -- see its comment
     return;
   }
@@ -125,6 +131,8 @@ void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
   // identical fix in Resolver::resolveAll() (ResolverCore.cpp); see that
   // function's own doc comment for the full save/restore rationale.
   for (const auto &Node : Nodes) {
+    if (Failed(Node.get()))
+      continue;
     const bool SavedRecoverActive = g_recoverActive;
     g_recoverActive = true;
     try {

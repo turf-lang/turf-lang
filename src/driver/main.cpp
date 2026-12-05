@@ -2015,11 +2015,9 @@ static int runCompilerMain(int argc, char **argv) {
       // ClaimEntryFileImportSlot()'s own doc comment (ParserModule.cpp) for
       // the full rationale and why this call must sit exactly here (after
       // prelude injection, before this loop).
-      // Set when sub-pass 1 steps over a token that starts no declaration
-      // (`immut K = 3;`, `function f() {}` at the top level). Only the main
-      // pass reports those, so a pre-pass resolver failure must not end the
-      // compile before the main pass has parsed them (issue #321).
-      bool PrePassSkippedTopLevel = false;
+      // Sub-pass 1 steps over a token that starts no declaration (`immut K
+      // = 3;`, `function f() {}` at the top level); only the main pass
+      // reports those (issue #321).
       if (!ClaimEntryFileImportSlot(SourceFilename)) {
       while (Parser().CurTok != TOK_EOF) {
         if (Parser().CurTok == ';') { getNextToken(); continue; }
@@ -2086,7 +2084,6 @@ static int runCompilerMain(int argc, char **argv) {
           }
           g_recoverActive = false;
         } else {
-          PrePassSkippedTopLevel = true;
           getNextToken();
         }
       }
@@ -2098,8 +2095,8 @@ static int runCompilerMain(int argc, char **argv) {
       // This populates callCandidates() on every FuncCallExprAST and sets
       // ResolvedCallTarget for unambiguous single-overload calls.
       Resolver PreR;
-      // The rest of the pre-pass is skipped and the main pass reports
-      // everything; see PrePassSkippedTopLevel.
+      // After a resolution error the rest of the pre-pass is skipped and the
+      // main pass reports everything.
       bool PrePassAbandoned = false;
       {
         bool PreResolverClean = true;
@@ -2110,13 +2107,11 @@ static int runCompilerMain(int argc, char **argv) {
           PreResolverClean = false;
         }
         g_recoverActive = false;
-        if (!PreResolverClean) {
-          if (!PrePassSkippedTopLevel) {
-            DiagnosticEngine::flushAll();
-            return 1;
-          }
+        // DX-8: the main pass resolves and checks every declaration and
+        // reports each independent error, so a pre-pass failure only stops
+        // the pre-pass.
+        if (!PreResolverClean)
           PrePassAbandoned = true;
-        }
       }
 
       // ── Pre-pass sub-pass 2b: TypeCheck ───────────────────────────────────
@@ -2619,25 +2614,27 @@ static int runCompilerMain(int argc, char **argv) {
   // targets so that Codegen can read them blindly without re-doing any name
   // lookup or arity checking.
   //
-  // If resolution fails the process aborts here — Codegen must never run on
-  // an unresolved AST.
+  // Each top-level declaration recovers on its own (DX-8), so one
+  // declaration's error leaves every other one resolved and type-checked; a
+  // hoisting (Pass 1) failure still ends the run here. Codegen never runs
+  // after an error.
   Resolver R;
   // `--check --module`: the entry file is a module some other file imports, so
   // its `pub` signatures are a public surface (E089) like any imported module's.
   if (opts.Check && opts.CheckAsModule)
     R.setEntryModuleFile(opts.InputFile);
   {
-    bool ResolverClean = true;
+    bool HoistingClean = true;
     g_recoverActive = true;
     try {
-      R.resolveAll(FnASTs);
-      R.resolveAll(TopLevelASTs);
+      R.resolveAll(FnASTs, /*RecoverPerDeclaration=*/true);
+      R.resolveAll(TopLevelASTs, /*RecoverPerDeclaration=*/true);
     } catch (const RecoverUnwind &) {
-      ResolverClean = false;
+      HoistingClean = false;
     }
     g_recoverActive = false;
 
-    if (!ResolverClean) {
+    if (!HoistingClean) {
       DiagnosticEngine::flushAll();
       return 1;
     }
@@ -2690,15 +2687,16 @@ static int runCompilerMain(int argc, char **argv) {
   // annotated-AST dump, but the TC pass itself is not optional.
   TypeChecker TC(R.symbolTable());
   {
-    bool TCClean = true;
     g_recoverActive = true;
     try {
-      TC.checkAll(FnASTs);
-      TC.checkAll(TopLevelASTs);
+      TC.checkAll(FnASTs, /*RecoverPerDeclaration=*/true);
+      TC.checkAll(TopLevelASTs, /*RecoverPerDeclaration=*/true);
     } catch (const RecoverUnwind &) {
-      TCClean = false;
     }
     g_recoverActive = false;
+    // Resolution and type checking both recover per declaration (DX-8): the
+    // phases are clean when nothing reported an error.
+    const bool TCClean = !DiagnosticEngine::hasErrors();
 
     // AN-7 (UnusedDecls.h): dead code, once the whole program has checked.
     if (TCClean && !DiagnosticEngine::hasErrors()) {

@@ -1,0 +1,11 @@
+// EXPECT-DIAG: (1 error)
+// EXPECT-DIAG: I cannot find anything named `missing`.
+// DX-8: the function whose resolution failed is not type-checked, so its
+// `bool` from an `int` is not reported on top of the unknown name.
+fn c(): int {
+    immut n: int = missing;
+    immut flag: bool = 3;
+    return n;
+}
+
+fn main(): int { return 0; }

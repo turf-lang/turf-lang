@@ -1,0 +1,15 @@
+// EXPECT-DIAG: (2 errors)
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: I cannot store an `int` in `b`, which is a `bool`.
+// DX-8: a syntax error in one function leaves the next one checked.
+fn helper(n: int): int {
+    immut a: int = n +;
+    return a;
+}
+
+fn other(): int {
+    immut b: bool = 3;
+    return 0;
+}
+
+fn main(): int { return 0; }

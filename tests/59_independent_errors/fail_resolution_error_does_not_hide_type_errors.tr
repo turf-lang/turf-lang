@@ -1,0 +1,15 @@
+// EXPECT-DIAG: (2 errors)
+// EXPECT-DIAG: I cannot find anything named `undefined_name`.
+// EXPECT-DIAG: I cannot store an `int` in `y`, which is a `bool`.
+// DX-8: a name that does not resolve in one function leaves the others
+// resolved and type-checked.
+fn c(): int {
+    return undefined_name;
+}
+
+fn b(): int {
+    immut y: bool = 3;
+    return 0;
+}
+
+fn main(): int { return 0; }
