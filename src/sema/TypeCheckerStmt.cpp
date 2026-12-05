@@ -144,11 +144,55 @@ void TypeChecker::rejectDeferredNullableUse(const BlockExprAST &Block) {
   }
 }
 
+TypeChecker::StatementState TypeChecker::saveStatementState() const {
+  return {ReturnTypeStack_, FuncStack_.size(), MachineNarrowStack_.size(), LoopVarTypes_,
+          UnsafeDepth_, UnsafeUsed_.size(), InCallerLocationFunc_, CurrentFuncName_,
+          CurrentModule_};
+}
+
+void TypeChecker::restoreStatementState(const StatementState &S) {
+  ReturnTypeStack_ = S.Returns;
+  FuncStack_.resize(S.Funcs);
+  MachineNarrowStack_.resize(S.Narrow);
+  LoopVarTypes_ = S.LoopVars;
+  UnsafeDepth_ = S.Unsafe;
+  UnsafeUsed_.resize(S.UnsafeUsed);
+  InCallerLocationFunc_ = S.CallerLocation;
+  CurrentFuncName_ = S.FuncName;
+  CurrentModule_ = S.Module;
+}
+
 void TypeChecker::visitBlock(BlockExprAST &Node) {
   TurfTypePtr LastTy;
   for (const auto &Expr : Node.getExpressions()) {
-    Expr->accept(*this);
-    LastTy = getType(Expr.get());
+    // DX-8: a statement the Resolver could not finish is not checked; its
+    // error already explains it.
+    if (Expr && sem::fact(*Expr, SemanticModel::Fact::ResolutionFailed)) {
+      LastTy = nullptr;
+      continue;
+    }
+    if (!RecoverStatements_) {
+      Expr->accept(*this);
+      LastTy = getType(Expr.get());
+      continue;
+    }
+    // DX-8: each statement recovers on its own.
+    const StatementState Saved = saveStatementState();
+    const bool SavedRecoverActive = g_recoverActive;
+    g_recoverActive = true;
+    try {
+      Expr->accept(*this);
+      LastTy = getType(Expr.get());
+    } catch (const RecoverUnwind &) {
+      restoreStatementState(Saved);
+      LastTy = nullptr;
+      // A variable whose type was to come from the failed initializer is
+      // undecided, so its uses are not reported again.
+      if (auto *VD = dynamic_cast<VarDeclExprAST *>(Expr.get()))
+        if (const auto &Sym = sem::resolvedSymbol(*VD); Sym && (!Sym->Type || Sym->Type->isGuess()))
+          Sym->Type = TurfUndecided();
+    }
+    g_recoverActive = SavedRecoverActive;
   }
   rejectDeferredNullableUse(Node);
   // The block's type is its last expression's type (or void if empty)

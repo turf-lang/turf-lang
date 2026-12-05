@@ -406,6 +406,41 @@ private:
   ScopeSnapshotCallback ScopeSnapshotCB_;
   ResolverSymbolTable SymTable_;
   int FunctionNestingDepth_ = 0;
+  /// DX-8: set by resolveAll(..., RecoverPerDeclaration=true). A statement in
+  /// a body then recovers on its own (visitBlock()): its error is reported,
+  /// the statement is marked ResolutionFailed, and the next one is resolved.
+  bool RecoverStatements_ = false;
+  /// The walk state a statement's recovery restores (see visitBlock()).
+  struct StatementState {
+    size_t Depth;
+    int FunctionNestingDepth;
+    int DeferDepth;
+    size_t ModuleStackSize;
+    std::vector<std::string> FuncTypeParams;
+    std::vector<std::string> SizeParams;
+    const FuncDefExprAST *CurrentFuncDef;
+    const FuncDefExprAST *EnclosingFuncDef;
+    bool ReturnPassesFallible;
+  };
+  StatementState saveStatementState() const {
+    return {SymTable_.currentDepth(), FunctionNestingDepth_, DeferDepth_, ModuleStack_.size(),
+            CurrentFuncTypeParams_, CurrentSizeParams_, CurrentFuncDef_, EnclosingFuncDef_,
+            ReturnPassesFallible_};
+  }
+  void restoreStatementState(const StatementState &S) {
+    SymTable_.resetToDepth(S.Depth);
+    FunctionNestingDepth_ = S.FunctionNestingDepth;
+    DeferDepth_ = S.DeferDepth;
+    ModuleStack_.resize(S.ModuleStackSize);
+    CurrentFuncTypeParams_ = S.FuncTypeParams;
+    CurrentSizeParams_ = S.SizeParams;
+    CurrentFuncDef_ = S.CurrentFuncDef;
+    EnclosingFuncDef_ = S.EnclosingFuncDef;
+    ReturnPassesFallible_ = S.ReturnPassesFallible;
+  }
+  /// After a statement's recovery: a variable it declares is still declared,
+  /// with the undecided type, so a later use is not reported again.
+  void declareAfterFailedStatement(ExprAST *Stmt);
   // The instance method whose body is being visited, or null (a free function,
   // a static method, outside any function). Lets visitMethodCall() attribute a
   // `self.m()` call to its caller -- ResolverSymbolTable::noteSelfCall().

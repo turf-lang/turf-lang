@@ -121,6 +121,10 @@ void Resolver::resolveAll(
   // g_recoverActive is saved and restored around each node so this doesn't
   // change whatever OUTER recovery scope the caller already has active
   // around this whole resolveAll() call.
+  //
+  // DX-8: statements in a body recover on their own too (visitBlock()).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = true;
   for (const auto &Node : Nodes) {
     const bool SavedRecoverActive = g_recoverActive;
     g_recoverActive = true;
@@ -138,6 +142,7 @@ void Resolver::resolveAll(
     }
     g_recoverActive = SavedRecoverActive;
   }
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 

@@ -1,3 +1,5 @@
+// EXPECT-DIAG: E040
+// EXPECT-DIAG: E066
 // EXPECT-DIAG: (2 errors)
 // EXPECT-DIAG: I cannot find anything named `undefined_name`.
 // EXPECT-DIAG: I cannot store an `int` in `y`, which is a `bool`.

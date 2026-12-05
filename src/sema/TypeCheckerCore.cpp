@@ -127,6 +127,9 @@ void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
     return;
   }
 
+  // DX-8: statements in a body recover on their own too (visitBlock()).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = true;
   // Per-top-level-node recovery (issue #246, opt-in) -- mirrors the
   // identical fix in Resolver::resolveAll() (ResolverCore.cpp); see that
   // function's own doc comment for the full save/restore rationale.
@@ -155,6 +158,7 @@ void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
     resetForRecovery();
   }
   g_recoverActive = SavedRecoverActive;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 

@@ -226,6 +226,24 @@ public:
    * recorded types or HadError_ -- those are meant to accumulate across the
    * whole checkAll() call, not reset per-declaration.
    */
+  /// DX-8: set by checkAll(..., RecoverPerDeclaration=true). A statement in a
+  /// body then recovers on its own (visitBlock()).
+  bool RecoverStatements_ = false;
+  /// The walk state a statement's recovery restores.
+  struct StatementState {
+    std::vector<TurfTypePtr> Returns;
+    size_t Funcs;
+    size_t Narrow;
+    std::unordered_map<std::string, TurfTypePtr> LoopVars;
+    int Unsafe;
+    size_t UnsafeUsed;
+    bool CallerLocation;
+    std::string FuncName;
+    std::string Module;
+  };
+  StatementState saveStatementState() const;
+  void restoreStatementState(const StatementState &S);
+
   void resetForRecovery() {
     ReturnTypeStack_.clear();
     FuncStack_.clear();

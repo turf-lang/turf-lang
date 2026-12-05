@@ -166,11 +166,16 @@ void Resolver::visitFuncDef(FuncDefExprAST &Node) {
   const auto SavedSizeParams = CurrentSizeParams_;
   const FuncDefExprAST *SavedFunc = CurrentFuncDef_, *SavedEnclosing = EnclosingFuncDef_;
   const bool SavedRecover = g_recoverActive;
+  // A compile_error test's first error ends its body here, where the test
+  // registry sees it: its statements do not recover on their own (DX-8).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = false;
   g_recoverActive = true;
   try {
     resolveFuncDef(Node);
   } catch (const RecoverUnwind &) {
     g_recoverActive = SavedRecover;
+    RecoverStatements_ = SavedRecoverStatements;
     if (!TestRegistry::lastErrorCaptured())
       throw;
     FunctionNestingDepth_ = SavedNesting;
@@ -185,6 +190,7 @@ void Resolver::visitFuncDef(FuncDefExprAST &Node) {
     return;
   }
   g_recoverActive = SavedRecover;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 void Resolver::checkTestFunction(const FuncDefExprAST &Node) {

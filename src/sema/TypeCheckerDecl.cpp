@@ -627,11 +627,16 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   const std::string SavedFuncName = CurrentFuncName_;
   const std::string SavedModule = CurrentModule_;
   const bool SavedRecover = g_recoverActive;
+  // A compile_error test's first error ends its body here (DX-8: no
+  // statement recovery inside it).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = false;
   g_recoverActive = true;
   try {
     checkFuncDef(Node);
   } catch (const RecoverUnwind &) {
     g_recoverActive = SavedRecover;
+    RecoverStatements_ = SavedRecoverStatements;
     if (!TestRegistry::lastErrorCaptured())
       throw;
     ReturnTypeStack_ = SavedReturns;
@@ -646,6 +651,7 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
     return;
   }
   g_recoverActive = SavedRecover;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {

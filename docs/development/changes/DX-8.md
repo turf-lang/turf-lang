@@ -49,10 +49,21 @@ again, and meets the next one.
 - **A declaration whose resolution failed is not type-checked.** Its nodes are
   partly resolved, and checking them would report what the resolution error
   already explains. Every other declaration is checked.
-- **The error type is an entry in the model** (F-S3: "DX-8 adds the error type
-  as an entry of its own"). An expression whose type cannot be decided gets
-  it; it is compatible with every type, and a check whose operand has it
-  reports nothing. One mistake, one diagnostic.
+- **Statements recover on their own.** In a body, a statement whose resolution
+  or check raises is abandoned and the next one is processed. A statement the
+  Resolver abandoned is marked `ResolutionFailed` in the model and the
+  TypeChecker skips it. A failed local `struct`, `enum`, `error`, `machine` or
+  `fn` declaration leaves the rest of its block unresolved, since every use of
+  its name would be reported.
+- **The undecided type.** A variable whose declaration failed stays declared,
+  with `UndecidedType` (`src/sema/Types.h`), even when a type is written: the
+  written type may be what failed (`immut b: mod::Box = ...` with `mod` not
+  imported). It is compatible with every type, and
+  `DiagnosticEngine::add()` drops any diagnostic whose text names it, so the
+  operator, call, field and comparison checks need no case of their own. It
+  is a type, not a model entry: what is undecided is the variable's type, and
+  every check already reads a variable's type from its symbol. One mistake,
+  one diagnostic.
 - **Codegen never runs after an error** (unchanged): every phase that recovers
   only reports.
 - **The exit status is unchanged** (F-CLI-1): 1 when there is an error.
@@ -67,10 +78,12 @@ again, and meets the next one.
    Hoisting (Pass 1) failures still end the phase. **Landed**: the four-function
    file above prints `(4 errors)`; a parse error in one function no longer
    hides a type error in another (`tests/59_independent_errors/`).
-2. **The error type.** `SemanticModel` records it; `typesCompatible()` and the
-   operator, call and assignment checks accept it silently. Resolver errors
-   inside a body recover per statement, and an unknown name gets the error
-   type, so the rest of the function is resolved and checked.
+2. **Per statement, and the undecided type.** Resolver and TypeChecker
+   recover per statement in a body (not inside a `compile_error` test, whose
+   first error ends it); a variable whose declaration failed is declared with
+   `UndecidedType`. **Landed**: errors inside loops,
+   lambdas and `if` bodies are each reported, and the uses of a failed
+   variable are not (`tests/59_independent_errors/`).
 3. **The parser resynchronizes at the next statement** inside a body, not only
    at the next top-level declaration.
 4. **`--error-limit`.** Driver interface minor bump; `turf` passes it through;

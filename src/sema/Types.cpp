@@ -90,6 +90,11 @@ TurfTypePtr TurfGuess() {
   return T;
 }
 
+TurfTypePtr TurfUndecided() {
+  static TurfTypePtr T = std::make_shared<UndecidedType>();
+  return T;
+}
+
 // ─── Array helpers ────────────────────────────────────────────────────────────
 
 bool isArrayType(const TurfType *T) {
@@ -165,6 +170,9 @@ static bool referencePointeeGenericMatch(const TurfType *A, const TurfType *B) {
 bool typesCompatible(const TurfType *From, const TurfType *To) {
   if (!From || !To)
     return false;
+  // DX-8: a type an earlier error left undecided fits anything.
+  if (From->isUndecided() || To->isUndecided())
+    return true;
 
   // Rule 1 (§9.6, ARCHITECTURE_OVERHAUL.md): an unresolved generic type
   // parameter is compatible with anything.

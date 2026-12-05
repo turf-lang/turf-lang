@@ -126,9 +126,55 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
 // Walk Block nodes: bracket child traversal with enterScope/exitScope.
 void Resolver::visitBlock(BlockExprAST &Node) {
   SymTable_.enterScope();
-  for (const auto &Expr : Node.getExpressions())
-    visitChild(Expr.get());
+  bool SkipRest = false;
+  for (const auto &Expr : Node.getExpressions()) {
+    // A failed local type or function declaration leaves its name undeclared,
+    // and the statements after it would report every use of that name: they
+    // are left unresolved (and unchecked) instead.
+    if (SkipRest) {
+      if (Expr)
+        sem::setFact(*Expr, SemanticModel::Fact::ResolutionFailed);
+      continue;
+    }
+    if (!RecoverStatements_) {
+      visitChild(Expr.get());
+      continue;
+    }
+    // DX-8: each statement recovers on its own, so one mistake leaves the
+    // rest of the body resolved.
+    const StatementState Saved = saveStatementState();
+    const bool SavedRecoverActive = g_recoverActive;
+    g_recoverActive = true;
+    try {
+      visitChild(Expr.get());
+    } catch (const RecoverUnwind &) {
+      restoreStatementState(Saved);
+      if (Expr)
+        sem::setFact(*Expr, SemanticModel::Fact::ResolutionFailed);
+      declareAfterFailedStatement(Expr.get());
+      const ExprAST *E = Expr.get();
+      SkipRest = dynamic_cast<const StructDeclExprAST *>(E) || dynamic_cast<const EnumDeclExprAST *>(E) ||
+                 dynamic_cast<const ErrorDeclExprAST *>(E) || dynamic_cast<const MachineDeclExprAST *>(E) ||
+                 dynamic_cast<const FuncDefExprAST *>(E) || dynamic_cast<const ExternFuncDeclExprAST *>(E);
+    }
+    g_recoverActive = SavedRecoverActive;
+  }
   SymTable_.exitScope();
+}
+
+void Resolver::declareAfterFailedStatement(ExprAST *Stmt) {
+  auto *VD = dynamic_cast<VarDeclExprAST *>(Stmt);
+  if (!VD || VD->isExported() || sem::resolvedSymbol(*VD))
+    return;
+  const SourceLocation &NameAt = VD->getNameLoc().Line > 0 ? VD->getNameLoc() : VD->getLoc();
+  // Undecided even when a type is written: the written type may be what
+  // failed (`immut b: mod::Box = ...` where `mod` is not imported).
+  try {
+    sem::setResolvedSymbol(*VD, SymTable_.declareVariable(VD->getName(), TurfUndecided(),
+                                                          ResolverSourceLocation{NameAt.Line, NameAt.Col},
+                                                          VD->isImmutable()));
+  } catch (const std::runtime_error &) {
+  }
 }
 
 // `unsafe { }` (issue #238): a pure lexical gate, not a Resolver concern --

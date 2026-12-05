@@ -158,6 +158,10 @@ public:
   /// pass, "Codegen must never run on" an errored compile).
   virtual bool isGuess()  const { return false; }
 
+  /// True for the undecided type (DX-8): an expression or variable whose
+  /// type an earlier error left undecided. See `UndecidedType`.
+  virtual bool isUndecided() const { return false; }
+
   /// True for any numeric type (int, int32, double).
   virtual bool isNumeric() const { return isInt() || isDouble(); }
 
@@ -386,6 +390,24 @@ class GuessType : public TurfType {
 public:
   std::string getName() const override { return "guess"; }
   bool isGuess() const override { return true; }
+};
+
+// ─── UndecidedType (DX-8) ───────────────────────────────────────────────────
+
+/**
+ * @brief The type of a variable whose declaration stopped at an error
+ * (`immut a = missing;`), so one mistake is reported once.
+ *
+ * Compatible with every type (typesCompatible()), and a diagnostic that would
+ * name it is a consequence of the first error: DiagnosticEngine::add() drops
+ * every diagnostic whose text contains kSpelling. Never reaches Codegen, which
+ * does not run after an error.
+ */
+class UndecidedType : public TurfType {
+public:
+  static constexpr const char *kSpelling = "{undecided}";
+  std::string getName() const override { return kSpelling; }
+  bool isUndecided() const override { return true; }
 };
 
 // ─── Null type ────────────────────────────────────────────────────────────────
@@ -1144,6 +1166,8 @@ TurfTypePtr TurfPtr();
 TurfTypePtr TurfAnyError();
 /// The `guess` placeholder singleton (SEM-003) -- see `GuessType`'s doc comment.
 TurfTypePtr TurfGuess();
+/// The undecided type singleton (DX-8) -- see `UndecidedType`'s doc comment.
+TurfTypePtr TurfUndecided();
 /** @} */
 
 // ─── Array helper functions ───────────────────────────────────────────────────

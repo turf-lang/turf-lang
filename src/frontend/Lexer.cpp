@@ -842,6 +842,17 @@ void DiagnosticEngine::add(SourceLocation Loc, const std::string &Msg,
                            SLM::ErrorCategory Category,
                            const std::string &Code,
                            const SLM::DiagnosticHints &Hints) {
+  // DX-8: a diagnostic that names the undecided type (UndecidedType, Types.h)
+  // is about a value an earlier error already explains.
+  {
+    constexpr const char *Undecided = "{undecided}";
+    bool Cascade = Msg.find(Undecided) != std::string::npos ||
+                   Hint.find(Undecided) != std::string::npos;
+    for (const auto &R : Related)
+      Cascade = Cascade || R.Description.find(Undecided) != std::string::npos;
+    if (Cascade)
+      return;
+  }
   {
     bool Lambda = Msg.find("lambda@") != std::string::npos ||
                   Hint.find("lambda@") != std::string::npos;
