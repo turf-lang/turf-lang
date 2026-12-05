@@ -2930,8 +2930,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // methods a struct has are written outside it, but its fields are
           // what a method body may use, and the model cannot see them if the
           // struct is declared outside its code window.
-          StructMethodNotFoundError(Node.getNameLoc(), StructName, MethodName,
-                                    Suggestions)
+          StructMethodNotFoundError(
+              Node.getNameLoc(), StructName, MethodName, Suggestions,
+              RST_.isTypeVisibleUnqualified(CurrentModule_, StructName))
               .withReceiverDecl(describeStruct(BaseTy.get()))
               .raise();
         } else if (!IsStaticMethod && [&] {

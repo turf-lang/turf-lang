@@ -26,20 +26,32 @@
  */
 class StructMethodNotFoundError : public TurfError {
 public:
+  /// @p StructName is the struct's identity (`list::List`), which the
+  /// message names. The hint must name only spellings that resolve (issue
+  /// #374): a method is declared on the BARE name (`static fn
+  /// list::List.m` is E113), and a bare name resolves only where it is
+  /// visible, so @p BareNameVisible false adds the import that makes it so.
   StructMethodNotFoundError(SourceLocation Loc, const std::string &StructName,
                             const std::string &MethodName,
-                            const RankedSuggestions &Suggestions)
+                            const RankedSuggestions &Suggestions,
+                            bool BareNameVisible)
       : TurfError(Loc, Colors::BRIGHT_RED + "I cannot find a method named `" +
                            Colors::CYAN + MethodName + Colors::BRIGHT_RED +
                            "` on the struct `" + Colors::CYAN + StructName +
                            Colors::BRIGHT_RED + "`." + Colors::RESET) {
     Category_ = SLM::ErrorCategory::UNDECLARED_VAR;
+    const std::string Bare = TypeIdentity::bareName(StructName);
+    const std::string Owner = TypeIdentity::owningModule(StructName);
+    const std::string Import =
+        BareNameVisible || Owner.empty()
+            ? ""
+            : " (after `import " + Owner + "::" + Bare + ";`)";
     Hint_ = suggestionsOrFallback(Suggestions,
-      "Check the spelling, or declare `fn " + StructName + "." + MethodName +
+      "Check the spelling, or declare `fn " + Bare + "." + MethodName +
       "(...): ReturnType` for an instance method, called as `x." + MethodName +
-      "(...)`, or `static fn " + StructName + "." + MethodName +
-      "(...): ReturnType` for a static method, called as `" + StructName +
-      "::" + MethodName + "(...)`.");
+      "(...)`, or `static fn " + Bare + "." + MethodName +
+      "(...): ReturnType` for a static method, called as `" + Bare +
+      "::" + MethodName + "(...)`" + Import + ".");
     trySetDeterministicRename(MethodName, Suggestions);
   }
 };

@@ -485,18 +485,30 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
                                    qualifierLoc(ScopeCallee->getLeftLoc(),
                                                 ScopeCallee->getModuleQualifier())))
         return;
-      const std::string OwningModule = SymTable_.getTypeOwningModule(LeftName);
+      // A method may be declared outside the struct's owning module: a
+      // file can add `static fn List.mine(...)` to a struct it imports
+      // (issue #374). So search the same places the instance-call path
+      // (`x.method()`, TypeChecker's MethodCallExprAST visit) searches --
+      // this file's own functions and every module's -- not only the
+      // owning module. Searching only the owning module left such a
+      // method declared but uncallable: `List::mine(...)` was E054 while
+      // `l.second()` on the same file's instance method worked.
       const std::string MethodKey = LeftName + "." + CalleeName;
-      if (OwningModule.empty()) {
-        CurrentFileMatches = SymTable_.lookupCurrentFileFunctions(MethodKey);
-      } else {
-        for (const auto &Match : SymTable_.findInModules(MethodKey))
-          if (Match.ModuleName == OwningModule)
-            ModuleMatches.push_back(Match);
+      CurrentFileMatches = SymTable_.lookupCurrentFileFunctions(MethodKey);
+      ModuleMatches = SymTable_.findInModules(MethodKey);
+      if (!CurrentFileMatches.empty()) {
+        // This file's own method is callable here, so a private one of
+        // another module with the same name is simply not a candidate,
+        // never a visibility error.
+        const std::string From = currentModuleName();
+        std::erase_if(ModuleMatches, [&](const auto &Match) {
+          return Match.ModuleName != From && !Match.Symbol->IsPublic;
+        });
+      } else if (!filterToVisibleOverloads(ModuleMatches,
+                                           ScopeCallee->getRightLoc(),
+                                           MethodKey)) {
         // LEC-002: `T::method(...)` on a method its module did not mark `pub`.
-        if (!filterToVisibleOverloads(ModuleMatches, ScopeCallee->getRightLoc(),
-                                      MethodKey))
-          return;
+        return;
       }
     } else if (!SymTable_.hasModule(LeftName)) {
       // Not an enum, struct, or module -- but if it's a real, declared
@@ -600,7 +612,10 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
           BareMethodNames.push_back(N.substr(Prefix.size()));
       RankedSuggestions Suggestions;
       Suggestions.Local = SuggestionIndex::suggestVisible(CalleeName, BareMethodNames);
-      StructMethodNotFoundError(Node.getLoc(), LeftName, CalleeName, Suggestions).raise();
+      StructMethodNotFoundError(
+          Node.getLoc(), LeftName, CalleeName, Suggestions,
+          SymTable_.isTypeVisibleUnqualified(currentModuleName(), LeftName))
+          .raise();
       return;
     }
 
