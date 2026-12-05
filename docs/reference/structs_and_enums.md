@@ -293,6 +293,29 @@ Static methods are reachable from other modules both fully qualified
 (`module::Type::method()`) and, after an on-demand import, bare
 (`Type::method()`).
 
+A file may add a static method to a struct it imports, the same way it adds an
+instance method, and calls it with either spelling. A method another module
+adds this way is callable only if that module marks it `pub`:
+
+```turflang
+import list;
+import list::List;
+
+static fn<T> List.mine(items: T[]): List<T> {
+    mut out: List<T> = List<T>::default();
+    for x in items {
+        out.push(x);
+    }
+    return out;
+}
+
+fn main(): int {
+    immut a = List::mine([1, 2, 3]);
+    immut b = list::List::mine([4, 5]);
+    return 0;
+}
+```
+
 ### Methods on generic structs
 
 A struct can take type parameters:

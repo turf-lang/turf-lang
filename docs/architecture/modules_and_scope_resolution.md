@@ -851,12 +851,16 @@ hand, static or not (`ReservedConstructorNameError`): it is always synthesized.
 `StaticOutsideStructError`.
 
 *Call resolution.* When `LeftName` is a known struct, `resolvedKind()` is
-`StaticMethodRef`, and the lookup mirrors `ModuleFunctionRef`:
-`getTypeOwningModule(LeftName)` gives the owning context (`""` is the main file),
-then either `lookupCurrentFileFunctions("StructName.method")` or
-`findInModules("StructName.method")` filtered to that module, passed through the
-`pub` filter. A miss is `StructMethodNotFoundError`, the same class the instance
-`x.method()` path raises. The call itself needs only that the type exists; it is
+`StaticMethodRef`, and the lookup searches the same places the instance
+`x.method()` path does: `lookupCurrentFileFunctions("StructName.method")` and
+`findInModules("StructName.method")` from every module, not only the struct's
+owning one, because a file may add a static method to a struct it imports
+(issue #374: `static fn List.mine(...)` on `list::List`). The module matches go
+through the `pub` filter; when this file declares a match itself, another
+module's private one is dropped silently rather than reported. A miss is
+`StructMethodNotFoundError`, the same class the instance path raises; its hint
+names the bare spelling (`static fn List.m`, `List::m(...)`) and, when the bare
+name is not visible, the `import owner::List;` it needs. The call itself needs only that the type exists; it is
 not gated by bare type visibility, unlike construction (2.8.2). A leading
 `ModuleQualifier` in `Module::StructName::method(...)` is validated by
 `validateModuleQualifier()`.
