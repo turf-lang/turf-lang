@@ -1,0 +1,23 @@
+title: "[Show and tell] "
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you made
+      description: A program, library, tool or write-up in or about Turf.
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: Repository, post or demo, if there is one.
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: What worked and what got in the way
+      description: Rough edges you hit are useful to hear about.
+    validations:
+      required: false
