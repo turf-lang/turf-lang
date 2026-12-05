@@ -2438,6 +2438,11 @@ static int runCompilerMain(int argc, char **argv) {
   // from scratch, and this call must re-check/re-claim against THIS pass's
   // fresh cache. See ClaimEntryFileImportSlot()'s own doc comment
   // (ParserModule.cpp).
+  //
+  // DX-8: this pass's AST is never compiled after an error (the pre-pass
+  // compiles the bodies), so a statement that fails to parse is skipped and
+  // the block goes on (ParserState::RecoverStatements).
+  Parser().RecoverStatements = true;
   if (!ClaimEntryFileImportSlot(SourceFilename)) {
   while (true) {
     if (Parser().CurTok == TOK_EOF)
@@ -2581,6 +2586,7 @@ static int runCompilerMain(int argc, char **argv) {
     g_recoverActive = false;
   }
   } // OVH-011: end of "if (!ClaimEntryFileImportSlot(...))"
+  Parser().RecoverStatements = false;
 
   // Phase Separation: Lint All
   // Only TopLevelASTs (non-fn statements) are linted here. FnASTs are

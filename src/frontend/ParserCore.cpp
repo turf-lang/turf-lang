@@ -306,6 +306,42 @@ void SkipToNextTopLevelBoundary() {
   Parser().CurlyDepth = 0;
 }
 
+void SkipToNextStatement(int BlockDepth, const SourceLocation &StmtStart) {
+  auto StartsStatement = [](int Tok) {
+    return Tok == TOK_MUTABLE || Tok == TOK_IMMUTABLE || Tok == TOK_IF || Tok == TOK_WHILE ||
+           Tok == TOK_FOR || Tok == TOK_DO || Tok == TOK_RETURN || Tok == TOK_COMPARE;
+  };
+  // At least one token is consumed unless the failed statement already
+  // did, so a statement that fails on its first token cannot stop here again.
+  bool Moved = Lex().CurLoc.Line != StmtStart.Line || Lex().CurLoc.Col != StmtStart.Col;
+  // A lexer error in the skipped text is reported and skipped, never fatal.
+  struct RecoverScope {
+    bool Saved = g_recoverActive;
+    RecoverScope() { g_recoverActive = true; }
+    ~RecoverScope() { g_recoverActive = Saved; }
+  } Scope;
+  while (Parser().CurTok != TOK_EOF && Parser().CurlyDepth >= BlockDepth) {
+    if (Parser().CurlyDepth == BlockDepth) {
+      if (Parser().CurTok == '}')
+        return; // the block's own `}`: ParseBlock() consumes it
+      if (Parser().CurTok == ';') {
+        try {
+          getNextToken();
+        } catch (const RecoverUnwind &) {
+        }
+        return;
+      }
+      if (Moved && StartsStatement(Parser().CurTok) && Lex().CurLoc.Line > StmtStart.Line)
+        return;
+    }
+    try {
+      getNextToken();
+    } catch (const RecoverUnwind &) {
+    }
+    Moved = true;
+  }
+}
+
 // Returns the priority of the current operator. If it's not an operator (like a
 // number), returns -1.
 static int GetTokPrecedence() {

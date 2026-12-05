@@ -89,7 +89,13 @@ again, and meets the next one.
    lambdas and `if` bodies are each reported, and the uses of a failed
    variable are not (`tests/59_independent_errors/`).
 3. **The parser resynchronizes at the next statement** inside a body, not only
-   at the next top-level declaration.
+   at the next top-level declaration. With `ParserState::RecoverStatements`
+   (set by the driver's main pass and the query facade, never by the pre-pass,
+   which compiles bodies), `ParseBlock()` reports a statement that fails and
+   skips to the next one (`SkipToNextStatement()`: past its `;`, to the
+   block's `}`, or to a statement keyword on a later line). A `mut`/`immut`
+   that fails after its name leaves a parse-failed `VarDeclExprAST`, which the
+   Resolver declares with `UndecidedType`, so its uses are not reported.
 4. **`--error-limit`.** Driver interface minor bump; `turf` passes it through;
    the JSON stream (`--diagnostics=json`) is bounded the same way.
 5. **Corpus and docs.** Tests with several independent errors per phase; every

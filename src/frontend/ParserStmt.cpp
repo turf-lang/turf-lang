@@ -459,18 +459,16 @@ std::unique_ptr<ExprAST> ParseBlock() {
   SourceLocation OpenBraceLoc = Lex().CurLoc;
   getNextToken();
   std::vector<std::unique_ptr<ExprAST>> Exprs;
+  // The block's own `{` depth: SkipToNextStatement() stays at it.
+  const int BlockDepth = Parser().CurlyDepth;
 
-  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
-    if (Parser().CurTok == ';') {
-      getNextToken();
-      continue;
-    }
-
+  // One statement; false when it failed to parse (the error is reported).
+  auto ParseStatement = [&]() -> bool {
     if (Parser().CurTok == TOK_MUTABLE || Parser().CurTok == TOK_IMMUTABLE) {
       auto Expr = ParseLetStatement(Parser().CurTok == TOK_IMMUTABLE);
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_EXPORT) {
       // `export` grammatically parses in any statement position (the
@@ -484,9 +482,9 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // fallback's OWN `if (CurTok != ';') error` check would immediately
       // misfire against the token that follows (already past the ';').
       auto Expr = ParseExportDecl();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_EXTERN) {
       // LANG-004 item 3: `extern fn` may now appear inside a function body,
@@ -499,9 +497,9 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // the following statement instead of anywhere near the real
       // `extern fn` line.
       auto Expr = ParseExternDecl();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_IF || Parser().CurTok == TOK_WHILE || Parser().CurTok == TOK_DO || Parser().CurTok == TOK_FOR ||
         Parser().CurTok == TOK_FN || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM || Parser().CurTok == TOK_MACHINE ||
@@ -511,17 +509,17 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // `pub`, it ends in a declaration that has already consumed its own
       // ';' (an extern) or needs none (a fn), so no ';' is expected here.
       auto Expr = ParseExpression();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       if (Parser().CurTok == ';') {
         LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken, "I did not expect a `;` here.", SLM::ErrorCategory::SYNTAX_ERROR);
-        return nullptr;
+        return false;
       }
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
 
     if (ReportDeclarationMistake())
-      return nullptr;
+      return false;
 
     std::string PossibleKeyword = "";
     // A name followed by `::`, `.`, `[` or `=` is used as one
@@ -535,7 +533,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
     }
 
     auto Expr = ParseExpression();
-    if (!Expr) return nullptr;
+    if (!Expr) return false;
     if (Parser().CurTok != ';') {
       std::string Hint = "";
       if (!PossibleKeyword.empty() && !UsedAsName) {
@@ -558,10 +556,48 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // unresolved name once the ';' is in, and the sandbox rejects that.
       LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement." + Hint, SLM::ErrorCategory::SYNTAX_ERROR,
                  MissingSemicolonHints());
-      return nullptr;
+      return false;
     }
     getNextToken(); // eat ';'
     Exprs.push_back(std::move(Expr));
+    return true;
+  };
+
+  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
+    if (Parser().CurTok == ';') {
+      getNextToken();
+      continue;
+    }
+    if (!Parser().RecoverStatements) {
+      if (!ParseStatement())
+        return nullptr;
+      continue;
+    }
+    // DX-8: a statement that fails to parse is reported and skipped, and the
+    // block goes on at the next one.
+    const SourceLocation StmtStart = Lex().CurLoc;
+    Parser().LetNameSet = false;
+    bool Ok = false;
+    const bool SavedRecoverActive = g_recoverActive;
+    g_recoverActive = true;
+    try {
+      Ok = ParseStatement();
+    } catch (const RecoverUnwind &) {
+      Ok = false;
+    }
+    g_recoverActive = SavedRecoverActive;
+    if (Ok)
+      continue;
+    // A `mut`/`immut` that failed after its name still declares it.
+    if (Parser().LetNameSet) {
+      auto Placeholder = std::make_unique<VarDeclExprAST>(
+          Parser().LetLoc, Parser().LetName, Parser().LetNameLoc, TurfGuess(), nullptr,
+          Parser().LetImmutable, /*HasExplicitInit=*/false);
+      Placeholder->setParseFailed();
+      Exprs.push_back(std::move(Placeholder));
+    }
+    Parser().LetNameSet = false;
+    SkipToNextStatement(BlockDepth, StmtStart);
   }
 
   if (Parser().CurTok != '}') {
@@ -1403,6 +1439,12 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   std::string Name = Lex().IdentifierStr;
   SourceLocation NameLoc = Lex().CurLoc;
   getNextToken();
+  // DX-8: if the rest fails, ParseBlock() still declares the name.
+  Parser().LetNameSet = true;
+  Parser().LetName = Name;
+  Parser().LetLoc = Loc;
+  Parser().LetNameLoc = NameLoc;
+  Parser().LetImmutable = IsImmutable;
 
   // SEM-003 (§11.2, FREEZE.md §6.3): omitting the ': Type' annotation
   // entirely is defined as EXACTLY 'mut x: guess = 5;', not a separate

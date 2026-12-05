@@ -375,6 +375,13 @@ std::vector<std::unique_ptr<ExprAST>> parseEntryFile(std::size_t &PreludeCount,
   if (ClaimEntryFileImportSlot(SourceFilename))
     return Program;
 
+  // DX-8: a statement that fails to parse is skipped and its block goes on,
+  // so the rest of the body is analysed (and queryable) too.
+  struct StatementRecovery {
+    StatementRecovery() { Parser().RecoverStatements = true; }
+    ~StatementRecovery() { Parser().RecoverStatements = false; }
+  } Recovery;
+
   while (Parser().CurTok != TOK_EOF) {
     const int StartTok = Parser().CurTok;
     const bool StartsForeignFunction = AtForeignFunctionKeyword();

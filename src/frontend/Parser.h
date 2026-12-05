@@ -54,6 +54,21 @@ struct ParserState {
   // unwinds through every one, which decrements it.
   int RecursionDepth = 0;
 
+  // DX-8: when set, a statement in a block that fails to parse is reported
+  // and skipped, and the block goes on at the next statement
+  // (SkipToNextStatement()). Set only by a parse whose AST is never
+  // compiled after an error: the driver's main pass and the query facade.
+  bool RecoverStatements = false;
+  // The variable a `mut`/`immut` statement declares, set by
+  // ParseLetStatement() once it has read the name: a declaration that fails
+  // after its name still declares it (a parse-failed VarDeclExprAST), so a
+  // later use is not reported as an unknown name.
+  bool LetNameSet = false;
+  std::string LetName;
+  SourceLocation LetLoc;
+  SourceLocation LetNameLoc;
+  bool LetImmutable = false;
+
   // True only while the local-variable declaration parse reads its type
   // annotation: the one place `guess` may appear (F-GUESS-3). See ParseType().
   bool AllowGuessType = false;
@@ -207,6 +222,13 @@ bool IsTopLevelBoundaryToken(int Tok);
 // (see issue #228) so both share one resync implementation instead of two
 // that can drift apart.
 void SkipToNextTopLevelBoundary();
+
+// DX-8: after a statement in a block failed to parse, skips to where the next
+// one starts: past the `;` that ends it, or to the block's own `}`, or to a
+// statement keyword (`mut`, `immut`, `if`, `while`, `for`, `do`, `return`,
+// `compare`) on a later line than @p StmtStart, all at the block's own brace
+// depth @p BlockDepth. A lexer error in the skipped text is skipped too.
+void SkipToNextStatement(int BlockDepth, const SourceLocation &StmtStart);
 
 // FDN-003: the module whose file is currently being parsed ("" for the main
 // program file) -- the owning module every struct/enum/machine/error

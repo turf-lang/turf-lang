@@ -36,6 +36,13 @@
 // see the variable being declared, matching Turf's semantics), then add the
 // name to the current scope.
 void Resolver::visitVarDecl(VarDeclExprAST &Node) {
+  // DX-8: the parser's stand-in for a declaration that failed to parse
+  // after its name. Its error is reported; it only declares the name.
+  if (Node.parseFailed()) {
+    sem::setFact(Node, SemanticModel::Fact::ResolutionFailed);
+    declareAfterFailedStatement(&Node);
+    return;
+  }
   if (Node.isExported()) {
     // `export` is only legal at the top level (FunctionNestingDepth_ is
     // incremented only for the duration of a function body traversal --

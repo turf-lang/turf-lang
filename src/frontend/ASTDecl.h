@@ -100,6 +100,10 @@ class VarDeclExprAST : public ExprAST {
   // IsImmutable), not resolve-time state, so unlike ResolvedSymbol it IS
   // copied by clone().
   bool IsExported = false;
+  // DX-8: the parser built this declaration in place of a `mut`/`immut`
+  // statement that failed to parse after its name. It declares the name and
+  // nothing else; the passes give it the undecided type and check nothing.
+  bool ParseFailed = false;
   // SY-5: a module constant (IsExported) is private unless written
   // `pub immut` (or the older `export immut`).
   bool IsPublicConstant = false;
@@ -124,6 +128,8 @@ public:
   void setWrittenType(TurfTypePtr T) { WrittenType = std::move(T); }
   const ExprAST *getInitializer() const { return InitVal.get(); }
   bool isImmutable() const { return IsImmutable; }
+  bool parseFailed() const { return ParseFailed; }
+  void setParseFailed() { ParseFailed = true; }
   bool hasExplicitInit() const { return HasExplicitInit; }
   bool isExported() const { return IsExported; }
   void setExported(bool V) { IsExported = V; }
