@@ -118,6 +118,7 @@ run `turf help` for the list of commands
 | `--smart` | Asks a local language model to suggest a fix for an error the compiler has no fix of its own for. See [`--smart`](#--smart). |
 | `--smart-write-fix=<path>` | Writes your program to that file with every [`Fix:`](#fixes) the compiler showed applied; with `--smart`, when the compiler had no fix, the model's validated suggestion instead. Your source file is never changed. |
 | `--diagnostics=json` | Writes each diagnostic to stderr as one line of JSON instead of text, for tools. `--diagnostics=text` is the default. See [Diagnostics as JSON](#diagnostics-as-json). |
+| `--error-limit <n>` | Prints at most `n` errors (default 20; `0` prints every one). Warnings are not counted and are always printed. A run that has more says how many it did not show; the exit status is the same. Applies to `--diagnostics=json` too. See [Errors and warnings](#errors-and-warnings). |
 | `--color=auto\|always\|never` | When diagnostics and other output are coloured. `auto` (the default) colours a stream that is a terminal, so a pipe, a file or a CI log gets plain text; `NO_COLOR` (any non-empty value) or `TERM=dumb` turns colour off, and `FORCE_COLOR` or `CLICOLOR_FORCE` (non-empty, not `0`) turns it on, for a tool that shows the output in a terminal of its own. `always` and `never` ignore the environment. `turf` passes its own terminal through, so `turf build` is coloured exactly when `turf` is. |
 | `--stdlib-warnings` | Shows warnings that point into the standard library, which are hidden by default. See [Warnings in the standard library](#warnings-in-the-standard-library). |
 | `--allow <code>` `--warn <code>` `--deny <code>` | Set the [level](#lint-levels) of one warning, such as `--deny E163`: `allow` does not report it, `warn` (every warning's default) reports it, `deny` reports it as an error and fails the build. Repeatable; a later flag for a code replaces an earlier one. |
@@ -404,7 +405,7 @@ The model's suggestion is its own block, marked `✦ The model suggests`, below 
 ```text
 $ turf version
 turf 1.2.0  (needs turfc interface 1.1+)
-turfc 2.4.0  (interface 1.16, /opt/turf/bin/turfc)
+turfc 2.4.0  (interface 1.17, /opt/turf/bin/turfc)
   llvm 22.1.8
   runtime turf_rt_abi_2_0
   root /opt/turf
@@ -429,14 +430,14 @@ A differing *release* version is never an error on its own. In a project, a mani
 
 ```text
 $ turfc --version --json
-{"features":["package-graph","exit-status-2","test","format-check","format-skip-unlexable","emit-obj","test-only","lint-levels","diagnostics-json","version-json","test-functions","unsafe-report","test-tags","registry-json","smart-thorough","color","smart"],"interface":{"major":1,"minor":16},"llvm":"22.1.8","manifest":1,"root":"/opt/turf","runtime":"turf_rt_abi_2_0","schemas":{"diagnostics":"1.2","package_graph":1},"turfc":"2.4.0"}
+{"features":["package-graph","exit-status-2","test","format-check","format-skip-unlexable","emit-obj","test-only","lint-levels","diagnostics-json","version-json","test-functions","unsafe-report","test-tags","registry-json","smart-thorough","color","error-limit","smart"],"interface":{"major":1,"minor":17},"llvm":"22.1.8","manifest":1,"root":"/opt/turf","runtime":"turf_rt_abi_2_0","schemas":{"diagnostics":"1.2","package_graph":1},"turfc":"2.4.0"}
 ```
 
 | Key | Value |
 |---|---|
 | `interface` | `{"major", "minor"}`, as line 2 of `turfc --version`. |
 | `schemas` | `diagnostics`: the [diagnostics JSON](#diagnostics-as-json) schema version; `package_graph`: the package-graph `"format"` `--package-graph` reads. |
-| `features` | One name per addition to the interface, in order: `package-graph` (1.1), `exit-status-2` (1.2), `test` (1.3), `format-check` (1.4), `format-skip-unlexable` (1.5), `emit-obj` (1.6), `test-only` (1.7), `lint-levels` (1.8), `diagnostics-json` (1.9), `version-json` (1.10), `test-functions` (1.11), `unsafe-report` (1.12), `test-tags` (1.13), `registry-json` (1.14), `smart-thorough` (1.15), `color` (1.16). Then what this build has: `smart`, `embedded-lld`, `bundled-runtime`. |
+| `features` | One name per addition to the interface, in order: `package-graph` (1.1), `exit-status-2` (1.2), `test` (1.3), `format-check` (1.4), `format-skip-unlexable` (1.5), `emit-obj` (1.6), `test-only` (1.7), `lint-levels` (1.8), `diagnostics-json` (1.9), `version-json` (1.10), `test-functions` (1.11), `unsafe-report` (1.12), `test-tags` (1.13), `registry-json` (1.14), `smart-thorough` (1.15), `color` (1.16), `error-limit` (1.17). Then what this build has: `smart`, `embedded-lld`, `bundled-runtime`. |
 | `turfc`, `llvm`, `runtime`, `root` | As the text lines. |
 
 ### Finding the compiler
@@ -471,7 +472,7 @@ $ turfc help
 Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thorough]]
          [--smart-write-fix=<path>] [--link <libname>]
          [--allow-unsafe-modules] [--stdlib-warnings] [--diagnostics=json|text]
-         [--color=auto|always|never]
+         [--color=auto|always|never] [--error-limit <n>]
          [--allow <code>] [--warn <code>] [--deny <code>] [--lint-set <2.N>]
          [-O0|-O1|-O2|-O3|-Os] [-g] [--target=<triple>] [-mcpu=<cpu>]
          [--check [--module]] [--package-graph <file>] [--test-build <manifest>]
@@ -506,7 +507,7 @@ linker system-cc
 smart built-in
 ```
 
-The interface covers what `turf` relies on: the flags it passes, the two-line start of `--version`, the exit statuses, and every other argument being accepted exactly as a direct invocation accepts it. A new flag or input raises the **minor**; removing a flag or changing its meaning raises the **major**. A tool that needs `--package-graph` requires interface 1.1 or later, `turfc --test` 1.3, `--emit-obj` 1.6, `turfc --test --only` 1.7, the lint-level flags 1.8, `@test` functions in `turfc --test` 1.11, `--unsafe-report` 1.12, the `@test` options with `turfc --test --tag`/`--skip-tag` 1.13, `--registry-json` 1.14, `--smart=thorough` 1.15, and `--color` 1.16.
+The interface covers what `turf` relies on: the flags it passes, the two-line start of `--version`, the exit statuses, and every other argument being accepted exactly as a direct invocation accepts it. A new flag or input raises the **minor**; removing a flag or changing its meaning raises the **major**. A tool that needs `--package-graph` requires interface 1.1 or later, `turfc --test` 1.3, `--emit-obj` 1.6, `turfc --test --only` 1.7, the lint-level flags 1.8, `@test` functions in `turfc --test` 1.11, `--unsafe-report` 1.12, the `@test` options with `turfc --test --tag`/`--skip-tag` 1.13, `--registry-json` 1.14, `--smart=thorough` 1.15, `--color` 1.16, and `--error-limit` 1.17.
 
 **Modes a tool uses:**
 
@@ -701,7 +702,7 @@ The schema is `docs/reference/schemas/diagnostics.schema.json` (JSON Schema). `d
 
 ### Errors and warnings
 
-- **Errors** stop the compile. The compiler still reports every error it can find (it recovers at the next statement or declaration and goes on), prints them all, and exits with status 1 without producing a program.
+- **Errors** stop the compile. The compiler still reports every error it can find, and exits with status 1 without producing a program. After a mistake it goes on at the next statement, in the same function and in every other one, so one run shows each independent mistake: a file with type errors in three functions prints `(3 errors)`. A mistake is reported once: a variable whose declaration failed (`immut a = missing;`) is not reported again where it is used, and after a mistake in a local `struct`, `enum` or `fn` declaration the rest of that block is not checked. The first 20 errors are printed (`--error-limit <n>` changes that; `0` prints every one), and a run with more says how many it did not show.
 - **Warnings** do not stop the compile and do not change the exit status. They say a thing is probably a mistake: a variable nobody reads, a loop that never ends, code that cannot run. A program with warnings compiles, links and runs. Whoever builds the program can change that for any one warning with a [lint level](#lint-levels): `allow` hides it, `deny` makes it an error.
 
 Warnings are printed in the same format as errors, in yellow, with `warning` in the header and the warning's code.

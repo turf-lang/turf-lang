@@ -164,8 +164,9 @@ static constexpr int TurfcInterfaceMajor = 1;
 // samples and a fix they disagree with is shown as plausible. 1.16 adds
 // `--color=auto|always|never` (ColorOutput.h): output that is not a terminal
 // carries no escape codes; `turf` passes its own stderr through, so it needs
-// nothing new.
-static constexpr int TurfcInterfaceMinor = 16;
+// nothing new. 1.17 (DX-8) adds `--error-limit <n>`: how many errors a run
+// prints (default 20, 0 for all); `turf` passes it through.
+static constexpr int TurfcInterfaceMinor = 17;
 
 /// IF-1: the name of each addition to the driver interface, in the order of
 /// the history above, with the minor that added it. `turfc --version --json`
@@ -183,6 +184,7 @@ static constexpr InterfaceFeature InterfaceFeatures[] = {
     {"test-functions", 11},       {"unsafe-report", 12},
     {"test-tags", 13},            {"registry-json", 14},
     {"smart-thorough", 15},       {"color", 16},
+    {"error-limit", 17},
 };
 
 // The exit statuses (FREEZE.md 6.21, F-CLI-1, REL-001). The split exists so a script
@@ -214,6 +216,7 @@ struct CompilerOptions {
   std::string SmartFixOutPath;        // --smart-write-fix=<path>: write the program with its shown fixes applied here: every compiler fix (TDP-2-001), or the --smart model's validated one
   bool AllowUnsafeModules = false;    // --allow-unsafe-modules: LANG-002, honor `unsafe module;` outside the install root
   bool DiagnosticsJson = false;       // --diagnostics=json: DX-2, one JSON object per diagnostic
+  size_t ErrorLimit = 20;             // --error-limit <n>: DX-8, errors printed (0: all)
   bool ShowStdlibWarnings = false;    // --stdlib-warnings: OVH-012, print warnings anchored inside lib/std instead of hiding them
   bool DumpAST = false;               // --dump-ast: print AST via ASTPrinter
   bool RunResolver = false;           // --resolve: run Resolver pass (shadow mode, Issue #4)
@@ -579,7 +582,7 @@ static const char *turfcUsage() {
   return "Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thorough]]\n"
          "         [--smart-write-fix=<path>] [--link <libname>]\n"
          "         [--allow-unsafe-modules] [--stdlib-warnings] [--diagnostics=json|text]\n"
-         "         [--color=auto|always|never]\n"
+         "         [--color=auto|always|never] [--error-limit <n>]\n"
          "         [--allow <code>] [--warn <code>] [--deny <code>] [--lint-set <2.N>]\n"
          "         [-O0|-O1|-O2|-O3|-Os] [-g] [--target=<triple>] [-mcpu=<cpu>]\n"
          "         [--check [--module]] [--package-graph <file>] [--test-build <manifest>]\n"
@@ -623,7 +626,7 @@ static const char *const KnownOptions[] = {
     "--tag",              "--skip-tag",
     "--skip-unlexable", "--allow",      "--warn",         "--deny",
     "--lint-set",         "--diagnostics=", "--test-build",       "--color=",
-    "--unsafe-report",
+    "--unsafe-report",    "--error-limit",
 };
 
 /// `--allow|--warn|--deny <code>` and `--lint-set <2.N>` (V-1, LintLevels.h):
@@ -733,6 +736,17 @@ static CompilerOptions parseArgs(int argc, char **argv) {
         std::exit(ExitUsage);
       }
       opts.DiagnosticsJson = Form == "json";
+    } else if (arg == "--error-limit") {
+      // DX-8: a whole number, 0 for no limit.
+      const std::string Value = i + 1 < argc ? argv[i + 1] : "";
+      if (Value.empty() || Value.find_first_not_of("0123456789") != std::string::npos ||
+          Value.size() > 9) {
+        std::cerr << "Error: '--error-limit' takes a whole number of errors to print "
+                     "(0 prints every one).\n";
+        std::exit(ExitUsage);
+      }
+      opts.ErrorLimit = std::stoul(Value);
+      ++i;
     } else if (arg == "--check") {
       opts.Check = true;
     } else if (arg == "--module") {
@@ -1885,6 +1899,7 @@ static int runCompilerMain(int argc, char **argv) {
   // g_AllowUnsafeModules just above, nothing during parsing/resolving reads it.
   g_ShowStdlibWarnings = opts.ShowStdlibWarnings;
   DiagnosticsJson::Enabled = opts.DiagnosticsJson;
+  DiagnosticEngine::ErrorLimit = opts.ErrorLimit;
   // TDP-2-006: before anything is parsed, since the Parser registers each
   // test and every pass after it asks the registry about errors.
   TestRegistry::setMode(opts.TestManifest.empty() ? TestRegistry::Mode::Build

@@ -340,6 +340,11 @@ public:
   // Print all collected diagnostics (sorted by line) then clear them.
   static void flushAll();
 
+  // DX-8: how many errors flushAll() prints (`--error-limit <n>`, default
+  // 20); 0 prints every one. Warnings are not counted and are always
+  // printed. A run that reaches it says how many errors it did not print.
+  inline static size_t ErrorLimit = 20;
+
   // TDP-2-001: checks @p D's fix as flushAll() does for a printed error.
   // TDP-2-006: used for a compile_error test's own errors, which are never
   // printed (TestRegistry.h).

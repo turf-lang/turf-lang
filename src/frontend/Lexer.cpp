@@ -1067,8 +1067,9 @@ void DiagnosticEngine::flushAll() {
   // list: it works on a copy, never on an element of the list itself.
   //
   // SL-1: a fix is valid only when its re-check can tell. After a syntax error
-  // the parser recovers at the next top-level declaration (LEC-005); until
-  // then, the errors it reports may exist only because of the first: their
+  // the parser skips to the next statement (DX-8) or the next top-level
+  // declaration (LEC-005); until the next declaration, the errors it reports
+  // may exist only because of the first: their
   // fixes pass the re-check (the original had the same errors) and leave a
   // program that still does not parse. An error from a syntax error's line
   // up to the next line that starts a declaration (in the first column, with
@@ -1133,6 +1134,22 @@ void DiagnosticEngine::flushAll() {
     Shown.push_back(&D);
   }
 
+  // DX-8: the first ErrorLimit errors, in the order printed; every warning.
+  size_t PrintedErrors = 0, OmittedErrors = 0;
+  {
+    std::vector<const Diag *> Kept;
+    for (const Diag *D : Shown) {
+      const bool IsError = D->Denied || !(D->IsWarning || isMessageWarning(D->Msg));
+      if (IsError && ErrorLimit && PrintedErrors == ErrorLimit) {
+        ++OmittedErrors;
+        continue;
+      }
+      PrintedErrors += IsError;
+      Kept.push_back(D);
+    }
+    Shown = std::move(Kept);
+  }
+
   // DX-2: one line of JSON per diagnostic, in the same order, instead of the
   // text (no file headers: every object names its file).
   if (DiagnosticsJson::Enabled) {
@@ -1176,6 +1193,11 @@ void DiagnosticEngine::flushAll() {
       printDiag(*Shown[I]);
     Begin = End;
   }
+
+  if (OmittedErrors)
+    std::cerr << "I stopped after " << PrintedErrors << " error" << (PrintedErrors == 1 ? "" : "s")
+              << "; " << OmittedErrors << " more " << (OmittedErrors == 1 ? "is" : "are")
+              << " not shown. Pass `--error-limit 0` to see every error.\n";
 
   Diagnostics.clear();
 }
