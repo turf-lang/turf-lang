@@ -5,8 +5,8 @@ no program compiles, runs or is diagnosed differently.
 
 | | |
 |---|---|
-| **Status** | stage 1 landed; stage 2 open |
-| **Dates** | 2026-12-05 |
+| **Status** | landed (stages 1 and 2) |
+| **Dates** | 2026-12-05 to 2026-12-06 |
 | **Line** | 2.4.0 |
 | **Depends on** | F-S3 (the `SemanticModel`) |
 | **Needed by** | F-S4c/d (TIR's immutable type table) |
@@ -83,39 +83,98 @@ A type the parser builds is never modified (INV-TYPE-4).
   `setWrittenReturnType()`, `mutWrittenParams()`, `getVariantInfosMut()`) are
   gone.
 
-Not covered: a `ScopeAccessExprAST`'s `LeftName` (`resolveLeftTypeTo()`) and a
-method's receiver name (`Func->setName()`) are still rewritten to identities on
-the node. They are strings, not type objects; moving them belongs with stage 2.
+Stage 1 left the AST holding `TurfType` objects, the parser's, and two names
+the Resolver still rewrote on the node; stage 2 removes both.
 
-## Stage 2: a type-syntax layer (open)
+## Stage 2: a type-syntax layer (landed)
 
-- The parser produces type syntax (`TypeRepr`) on the AST; `TurfType` is
-  semantic only, so a syntax tree cannot hold a resolved type by construction,
-  and `isResolvedIdentity()` goes.
-- All `ParseType()` callers, the AST type fields, `ASTDiff`, the
-  Monomorphizer's substitution and turf-lsp's `SemanticQuery` move to
-  `TypeRepr`.
-- Semantic types are interned, so equality of resolved types is identity.
-- DX-8's note on the issue: a model entry for "this expression's type was not
-  decided" could replace `UndecidedType` and `DiagnosticEngine::add()`'s
-  cascade filter.
+- **`TypeRepr`** (`src/frontend/TypeRepr.h`). `ParseType()` builds type
+  syntax: a builtin keyword, a name with its module and type arguments as
+  written, a pointer or reference, an array (a size or a size parameter), a
+  function type, `!T`, and the parser's own reference to a type parameter
+  (a lambda's `::<T>` forwarding). Each records where it starts; a name also
+  where the name itself is. Every AST type field holds one; the kinds that
+  are both syntax and semantics take their type as a template argument
+  (`WrittenField`/`StructField`, `WrittenParam`/`ParamDecl`,
+  `WrittenErrorVariant`/`ErrorVariantInfo`). It is immutable and shared, and
+  deliberately not polymorphic, so a `dynamic_cast` from one to a `TurfType`
+  class does not compile (one did, silently, while the AST was converted).
+- **`lowerSyntax()`** builds the type a syntax names with nothing resolved:
+  the parser's provisional registrations, and the answer the `sem::`
+  accessors give for a node the Resolver never reached (DX-8 recovery). It
+  is computed once per `TypeRepr` and kept by it, so a raw pointer into the
+  answer lives as long as the syntax.
+- **Resolution from syntax.** `Resolver::resolveSilently()` (was
+  `resolveTypeSpellingsSilently()`) and `Resolver::resolveWritten()` (was
+  `validateNamedType()`) read a `TypeRepr`. A name in the enclosing
+  declaration's type parameters becomes a `TurfGenericParamType` there and
+  then, so a semantic type never holds a type parameter as a `NamedType`;
+  `substituteTypeParams()` is gone, and `TypeWalk::substitute()` matches only
+  `TurfGenericParamType`. Pass 1b keeps what it resolved by syntax node
+  (`Pass1bResolved_`); pass 2 resolves the same syntax again, taking those as
+  resolved -- the chain the type object's own mark used to carry. A
+  monomorphized clone's types (and a duplicate declaration's registered ones)
+  are resolved already and only checked (`checkResolvedType()`).
+- **`NamedType`/`GenericType` are semantic only**: a `TypeIdentity` and
+  nothing else. The spelled module, the `Resolved`/`BaseResolved` flags,
+  `isResolvedIdentity()`, `isBaseResolved()`, `resolvedAs()` and
+  `withResolvedBase()` are deleted. A name nothing could resolve, already
+  reported, keeps its written name.
+- **Names recorded, not rewritten.** The `Left` of `Left::Right`
+  (`resolveLeftTypeTo()`, deleted) is `sem::leftName()`/`leftTypeIdentity()`;
+  a method's receiver (`Func->setName("m::Pt.twice")` in pass 1b) is
+  `sem::functionName()`, with `sem::sourceName()` for messages.
+- **Interning** (`TypeTable`, `src/sema/Types.h`). A structural semantic type
+  -- a name, a generic instantiation, a pointer, reference or nullable
+  reference, an array, a function type, `!T`, a type parameter, a size value
+  -- is built only by the table (its constructors take a `TypeTableKey` only
+  the table makes), once per structure: equal types are one object, and
+  `isEquivalent()` answers the same pointer first. Entries are held weakly
+  and swept, for a long-lived turf-lsp. The primitives were singletons
+  already; a struct, enum, machine or error type is a declaration's registry
+  entry and is not interned.
+- **turf-lsp** (branch `feat/turf-lang-375`): `SemanticQuery` reads the
+  written types as `TypeRepr` (`spelling()` for a token's length and hover
+  text). It now sees a scope access's and a method's names as written, not
+  their identities.
 
-## Verification (stage 1)
+Not done: DX-8's note on the issue -- a model entry for "this expression's
+type was not decided" in place of `UndecidedType` and
+`DiagnosticEngine::add()`'s cascade filter. It changes which diagnostics are
+reported, which this item promised not to, so it stays its own change.
+
+## Verification
 
 - `-O0` IR byte-identical, and the same exit status and diagnostic codes, for
   all 1,603 programs of `tests/`, `showcase/` and `examples/` (822 of which
   emit IR), before and after.
 - The suite (1,788 passed), the 2.0 compat corpus, the diagnostic snapshots and
   `turf-api-tests` unchanged.
+- Stage 2, after each of its four steps (the AST on `TypeRepr`; resolution
+  from syntax; interning; the two names): `-O0` IR, exit status and the full
+  diagnostic text, not only the codes, identical for the same 1,603
+  programs; the suite, the diagnostic snapshots and `turf-api-tests`
+  unchanged. Compile time unchanged (0.06 s for `showcase/kv_store_server.tr`
+  before and after).
 
 ## Known pitfalls
 
 - A new reader of a written type must decide which it wants. `getWrittenTypePtr()`,
-  `getDestTypePtr()`, `getFields()` and friends are the spelling; the
-  `sem::` accessors and `resolvedFieldsOf()` are the meaning. Reading the
+  `getDestTypePtr()`, `getFields()` and friends are syntax (`TypeRepr`); the
+  `sem::` accessors and `resolvedFieldsOf()` are the meaning. The same holds
+  for `ScopeAccessExprAST::getLeftName()` (`sem::leftName()`) and
+  `FuncDefExprAST::getName()` (`sem::functionName()`). Reading the
   spelling where the meaning was wanted works for a main-file type (whose
   identity is its bare name) and fails only for a module's, so test with a
   type from an imported module.
 - A new node kind that holds a written type needs a slot, a `sem::` accessor,
-  a recording site in the Resolver, and a case in the Monomorphizer's
-  `substituteTypesInBody()` if a type parameter can appear in it.
+  a recording site in the Resolver (`resolveTypeAt()`), and a case in the
+  Monomorphizer's `substituteTypesInBody()` if a type parameter can appear in
+  it.
+- `sem::params()`, `resolvedFieldsOf()` and `resolvedVariantsOf()` return by
+  value (the answer for a node nothing resolved is built from its syntax).
+  Never keep a reference or pointer into the vector past the expression:
+  two such references (a layout-cycle note, an overload candidate's
+  parameter) dangled until stage 2's verification caught them.
+- A structural type is built with `TypeTable::...()`; `std::make_shared` of
+  one does not compile.
