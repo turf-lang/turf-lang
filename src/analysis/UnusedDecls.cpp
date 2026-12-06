@@ -105,7 +105,7 @@ std::set<std::string> declaredNames(const ModuleImportExprAST &Import) {
   for (const auto &E : Body->getExpressions()) {
     std::string N;
     if (const auto *F = dynamic_cast<const FuncDefExprAST *>(E.get()))
-      N = F->getName();
+      N = sem::functionName(*F);
     else if (const auto *S = dynamic_cast<const StructDeclExprAST *>(E.get()))
       N = S->getName();
     else if (const auto *En = dynamic_cast<const EnumDeclExprAST *>(E.get()))
@@ -236,7 +236,7 @@ void report(const std::vector<const ExprAST *> &Program, bool IsBinaryRoot) {
 
   for (const Def &D : C.Defs) {
     const FuncDefExprAST &F = *D.Decl;
-    const std::string Name = F.getName();
+    const std::string Name = sem::functionName(F);
     const std::string Norm = normalized(Name);
     const size_t Dot = Norm.rfind('.');
     if (Name == "main" || Name.rfind("operator", 0) == 0 || isTest(F) ||
@@ -245,11 +245,11 @@ void report(const std::vector<const ExprAST *> &Program, bool IsBinaryRoot) {
       continue;
     if (!F.isPublic())
       UnusedPrivateFunctionWarning(F.getNameLoc().Line ? F.getNameLoc() : F.getLoc(),
-                                   normalized(F.getSourceName()))
+                                   normalized(sem::sourceName(F)))
           .emit();
     else if (D.InRoot && IsBinaryRoot)
       UnusedPubInBinaryWarning(F.getNameLoc().Line ? F.getNameLoc() : F.getLoc(),
-                               normalized(F.getSourceName()))
+                               normalized(sem::sourceName(F)))
           .emit();
   }
   reportUnusedImports(Program, C);

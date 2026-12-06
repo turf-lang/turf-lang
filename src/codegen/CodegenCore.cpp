@@ -629,12 +629,12 @@ bool IsErrorTagExpr(const ExprAST *E) {
 Value *GetErrorTagValue(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E)) {
     if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef)
-      return BuildBareTagString(SA->getLeftName(), SA->getRightName());
+      return BuildBareTagString(sem::leftName(*SA), SA->getRightName());
   }
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee())) {
       if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct)
-        return BuildBareTagString(SA->getLeftName(), SA->getRightName());
+        return BuildBareTagString(sem::leftName(*SA), SA->getRightName());
     }
   }
   Value *ErrVal = const_cast<ExprAST *>(E)->codegen();

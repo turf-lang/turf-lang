@@ -659,7 +659,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
           if (!FuncStack_.empty() && FuncStack_.back() &&
               FuncStack_.back()->RetTypeLoc.Line > 0)
             Related.push_back({FuncStack_.back()->RetTypeLoc,
-                               "`" + FuncStack_.back()->getSourceName() + "` returns " +
+                               "`" + sem::sourceName(*FuncStack_.back()) + "` returns " +
                                    SpanLabels::aType(Declared) + " because of this"});
           reportError(SpanLabels::spanOf(Node.getVal(), Node.getLoc()),
                       codeForMismatch(RetTy.get(), nullptr,
@@ -673,7 +673,7 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                           FuncStack_.empty() || !FuncStack_.back()
                               ? std::string()
                               : hintForExpectedType(
-                                    "`" + FuncStack_.back()->getSourceName() + "` returns " +
+                                    "`" + sem::sourceName(*FuncStack_.back()) + "` returns " +
                                         SpanLabels::aType(Declared),
                                     "return", RetTy.get(), Declared, /*Plural=*/false),
                           Declared),

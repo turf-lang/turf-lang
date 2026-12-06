@@ -368,7 +368,7 @@ public:
     printIndent(Depth_);
     std::string Name = "?";
     if (const auto *H = dynamic_cast<const ScopeAccessExprAST *>(N.getHead()))
-      Name = H->getLeftName() + "::" + H->getRightName();
+      Name = sem::leftName(*H) + "::" + H->getRightName();
     std::cout << "ErrorVariantPattern(" << Name << (N.hasParens() ? "(...)" : "")
               << (N.hasRest() ? ", .." : "") << ")\n";
     descend();
@@ -594,7 +594,7 @@ public:
 
   void visitScopeAccess(ScopeAccessExprAST &N) override {
     printIndent(Depth_);
-    std::cout << "ScopeAccess(" << N.getLeftName() << "::" << N.getRightName()
+    std::cout << "ScopeAccess(" << sem::leftName(N) << "::" << N.getRightName()
               << ")";
     printTypeBadge(&N);
     std::cout << "\n";

@@ -125,6 +125,25 @@ inline bool isIntrinsic(const FuncCallExprAST &N, BareIntrinsic I) { return reso
 // Unresolved until then, and in a clone until it is resolved. A tool
 // reads it through the facade (AnalysisResult::scopeKindOf()).
 inline ScopeAccessKind resolvedKind(const ScopeAccessExprAST &N) { return ReadModel().scopeKind(N.getNodeID()); }
+/// The TypeIdentity the `Left` of `[Q::]Left::Right` names, when the
+/// Resolver resolved it to a type (Resolver::resolveScopeLeftType(),
+/// F-S3b); a clone with none of its own answers its original's. Null
+/// otherwise -- the node's getLeftName() is the spelling, never rewritten.
+inline const std::string *leftTypeIdentity(const ScopeAccessExprAST &N) {
+  if (const auto *Id = ReadModel().leftIdentity(N.getNodeID()))
+    return Id;
+  return N.getClonedFrom() ? ReadModel().leftIdentity(N.getClonedFrom()) : nullptr;
+}
+inline void setLeftTypeIdentity(const ScopeAccessExprAST &N, std::string Id) {
+  WriteModel().setLeftIdentity(N.getNodeID(), std::move(Id));
+}
+/// `Left` as the passes after the Resolver read it: its TypeIdentity when
+/// it names a type, else as written (a module, an enum the Resolver reads
+/// otherwise, nothing yet).
+inline const std::string &leftName(const ScopeAccessExprAST &N) {
+  const auto *Id = leftTypeIdentity(N);
+  return Id ? *Id : N.getLeftName();
+}
 inline void setResolvedKind(const ScopeAccessExprAST &N, ScopeAccessKind K) { WriteModel().setScopeKind(N.getNodeID(), K); }
 /// Set by the Resolver on a bare `ErrorType::Variant` that is a direct
 /// operand of `==`/`!=` or the head of a pattern, where only the variant's
@@ -528,6 +547,24 @@ inline const VariableSymbol *getResolvedSymbol(const VarDeclExprAST &N) { return
 /// substituted.
 inline const std::vector<LambdaCapture> &captures(const FuncDefExprAST &N) { return ReadModel().captures(N.getNodeID()); }
 inline std::vector<LambdaCapture> &mutCaptures(const FuncDefExprAST &N) { return WriteModel().capturesFor(N.getNodeID()); }
+/// The name the function is registered, looked up and mangled under: a
+/// method's with its receiver's TypeIdentity (`m::Pt.twice` for `fn
+/// Pt.twice()` on an imported `m::Pt`, which Pass 1b records, F-S3b), else
+/// the declaration's own getName() -- as written, or as the Monomorphizer
+/// named an instantiation.
+inline const std::string &functionName(const FuncDefExprAST &N) {
+  if (const auto *Recorded = ReadModel().functionName(N.getNodeID()))
+    return *Recorded;
+  return N.getName();
+}
+inline void setFunctionName(const FuncDefExprAST &N, std::string Name) {
+  WriteModel().setFunctionName(N.getNodeID(), std::move(Name));
+}
+/// The name a message shows: an instantiation's template's (`Box.get`, not
+/// `Box.get_gen1_int`), else functionName().
+inline const std::string &sourceName(const FuncDefExprAST &N) {
+  return N.hasSourceName() ? N.getSourceName() : functionName(N);
+}
 inline TurfTypePtr returnTypePtr(const FuncDefExprAST &N) {
   auto Resolved = ReadModel().declaredType(N.getNodeID());
   return Resolved ? Resolved : lowerSyntax(N.getWrittenReturnTypePtr());

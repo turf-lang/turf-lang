@@ -156,7 +156,7 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
     Value *Tag = LoadErrorValueField(ErrPtr, /*FieldIdx=*/0, "tag");
     Value *Cmp = Builder->CreateCall(
         getOrCreateStrcmpFn(),
-        {Tag, BuildErrorVariantTag(Head->getLeftName(), Head->getRightName())},
+        {Tag, BuildErrorVariantTag(sem::leftName(*Head), Head->getRightName())},
         "pat.tagcmp");
     Value *SameTag = Builder->CreateICmpEQ(
         Cmp, ConstantInt::get(Type::getInt32Ty(*TheContext), 0), "pat.tageq");
@@ -172,7 +172,7 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
       return true;
 
     llvm::StructType *PTy =
-        getErrorPayloadStructType(Head->getLeftName(), Head->getRightName());
+        getErrorPayloadStructType(sem::leftName(*Head), Head->getRightName());
     if (!PTy)
       report_fatal_error("Internal error: an error-variant pattern names fields "
                          "of a variant that has none. The TypeChecker should "

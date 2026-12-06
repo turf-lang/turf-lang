@@ -206,11 +206,11 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
     InvalidAnnotationError(Ann->Loc, "I cannot run a generic function as a test, because `turf test` has no type to run it with.",
                            Hint)
         .raise();
-  if (Node.getName().find('.') != std::string::npos)
+  if (sem::functionName(Node).find('.') != std::string::npos)
     InvalidAnnotationError(Ann->Loc, "I cannot use a method as a test, because `@test` marks a top-level function.",
                            Hint)
         .raise();
-  if (Node.getName() == "main")
+  if (sem::functionName(Node) == "main")
     InvalidAnnotationError(Ann->Loc, "I cannot use `main` as a test, because it is the program's entry point.",
                            Hint)
         .raise();
@@ -252,7 +252,7 @@ void Resolver::checkTestFunction(const FuncDefExprAST &Node) {
 
 void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   if (FunctionNestingDepth_ > 0) {
-    NestedFunctionError(Node.getNameLoc(), Node.getName()).raise();
+    NestedFunctionError(Node.getNameLoc(), sem::functionName(Node)).raise();
     return;
   }
   checkAnnotations(Node);
@@ -265,7 +265,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   if (Node.isPublic()) {
     // One type at a time, each at its own place in the signature: the
     // diagnostic underlines the private type, not the function's name.
-    const std::string Shown = TypeIdentity::bareName(Node.getName());
+    const std::string Shown = TypeIdentity::bareName(sem::functionName(Node));
     const char *Kind = Shown.find('.') != std::string::npos ? "method" : "function";
     for (const auto &P : sem::params(Node))
       if (P.Name != "self")
@@ -283,7 +283,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // ordinary free function's name never contains '.', so this split is
   // unambiguous and correctly a no-op for anything not struct-bound.
   {
-    const std::string &FullName = Node.getName();
+    const std::string &FullName = sem::functionName(Node);
     size_t Dot = FullName.find('.');
     bool IsStructBound = Dot != std::string::npos;
     std::string MethodPart = IsStructBound ? FullName.substr(Dot + 1) : FullName;
@@ -386,7 +386,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // turning any reference to it in main's body into a confusing "undefined
   // variable" codegen error. Reject the declaration itself, up front, with
   // a diagnostic that names the actual constraint.
-  if (Node.getName() == "main" && !sem::params(Node).empty()) {
+  if (sem::functionName(Node) == "main" && !sem::params(Node).empty()) {
     SemanticError(Node.getLoc(),
                    "I cannot give `main` parameters, because it is the program's "
                    "entry point.",
@@ -498,7 +498,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // ResolverSymbolTable::mutatesSelfTransitively().
   const bool IsInstanceMethod =
       !sem::params(Node).empty() && sem::params(Node)[0].Name == "self" &&
-      Node.getName().find('.') != std::string::npos;
+      sem::functionName(Node).find('.') != std::string::npos;
   if (IsInstanceMethod)
     SymTable_.noteInstanceMethod(&Node, currentModuleName(), Sym->MutatesSelf);
   const FuncDefExprAST *SavedFuncDef = CurrentFuncDef_;
@@ -572,7 +572,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
     {
       const auto *EU = dynamic_cast<const TurfErrorUnionType *>(sem::returnType(Node));
       const TurfType *Success = EU ? EU->getSuccessType() : nullptr;
-      NeverReturnsErrorWarning(WarnLoc, Node.getName(), Success ? Success->getName() : "T").emit();
+      NeverReturnsErrorWarning(WarnLoc, sem::functionName(Node), Success ? Success->getName() : "T").emit();
     }
   }
 

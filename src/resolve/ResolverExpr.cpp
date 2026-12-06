@@ -274,7 +274,7 @@ std::shared_ptr<VariableSymbol> Resolver::captureIn(FuncDefExprAST &Lambda,
       return C.Inner;
   if (InMonomorphizedClone_)
     return nullptr;
-  auto It = LambdaSites_.find(currentModuleName() + "|" + Lambda.getName());
+  auto It = LambdaSites_.find(currentModuleName() + "|" + sem::functionName(Lambda));
   if (It == LambdaSites_.end())
     return nullptr;
   LambdaSite &Site = It->second;
@@ -553,7 +553,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (!Head)
       return;
     resolveScopeLeftType(*Head, Head->getLeftLoc());
-    if (SymTable_.isErrorTypeName(Head->getLeftName()))
+    if (SymTable_.isErrorTypeName(sem::leftName(*Head)))
       return;
 
     std::vector<std::unique_ptr<ExprAST>> Args;
@@ -565,7 +565,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
                  dynamic_cast<ErrorVariantPatternExprAST *>(Sub.get())) {
         InvalidPatternError(
             EV->getLoc(),
-            "I cannot destructure `" + Head->getLeftName() + "::" + Head->getRightName() +
+            "I cannot destructure `" + sem::leftName(*Head) + "::" + Head->getRightName() +
                 "(...)`, because it is not an error variant.",
             "Pass plain arguments if `" + Head->getRightName() + "` is a function, "
             "or check the type's name if you meant an error.")
@@ -577,7 +577,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     }
     if (EV->hasRest()) {
       InvalidPatternError(
-          EV->getRestLoc(), "I cannot use `..` here, because `" + Head->getLeftName() +
+          EV->getRestLoc(), "I cannot use `..` here, because `" + sem::leftName(*Head) +
               "` is not an error type.",
           "Remove the `..`, or use an error type's variant.")
           .raise();
@@ -593,7 +593,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
   // `E::V(..)` -- is the TypeChecker's rule, which knows the variant.)
   if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(Slot.get())) {
     resolveScopeLeftType(*SA, SA->getLeftLoc());
-    if (!SymTable_.isErrorTypeName(SA->getLeftName()))
+    if (!SymTable_.isErrorTypeName(sem::leftName(*SA)))
       return;
     SourceLocation Loc = SA->getLoc();
     Slot = std::make_unique<ErrorVariantPatternExprAST>(

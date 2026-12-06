@@ -426,9 +426,9 @@ static void CollectReturnedErrorTypeNames(
   // exactly Err's TypeIdentity when Q really owns it -- so buildFunctionSymbol()
   // can map every entry to an identity without the qualifier being lost here.
   auto Spelling = [](const ScopeAccessExprAST *SA) {
-    return SA->getModuleQualifier().empty() || SA->isLeftTypeIdentity()
-               ? SA->getLeftName()
-               : TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
+    if (const auto *Id = sem::leftTypeIdentity(*SA))
+      return *Id;
+    return TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
   };
   if (auto *Ret = dynamic_cast<const ReturnExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
@@ -510,7 +510,7 @@ ResolverFunctionSymbol
 Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
                               const std::string &ModuleName) const {
   ResolverFunctionSymbol Sym;
-  Sym.BaseName = Node.getName();
+  Sym.BaseName = sem::functionName(Node);
   Sym.SourceModule = ModuleName;
   // The resolved signature (Pass 1b's, then Pass 2's): each of the
   // function's own type parameters is an open TurfGenericParamType there,
@@ -529,7 +529,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   // library's module whenever it equals a stdlib name: a root module of that
   // name is an E090 at its import, and a dependency's module is keyed
   // `<package>/<path>`. So a user's own `wrapping_add` is never lowered.
-  Sym.Lowering = LookupLoweredFunction(ModuleName, Node.getName());
+  Sym.Lowering = LookupLoweredFunction(ModuleName, sem::functionName(Node));
   ResolverSourceLocation DeclLoc;
   // getNameLoc(), not getLoc() -- getLoc() is the 'fn'/'operator' keyword's
   // own position (see FuncDefExprAST's doc comment in ASTDecl.h), which
@@ -568,7 +568,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
         return FindStructDecl(G->getBaseName());
       return FindStructDecl(T->getName());
     };
-    const std::string &FnName = Node.getName();
+    const std::string &FnName = sem::functionName(Node);
     const size_t Dot = FnName.find('.');
     const StructDeclExprAST *SelfDecl =
         Dot == std::string::npos ? nullptr : FindStructDecl(FnName.substr(0, Dot));
@@ -702,7 +702,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     TypeWalk::collectParamOrder(P.Type, Bound);
   // A method's struct parameters come from the receiver, or for a static
   // method such as `Box::new` from the declared type it initializes.
-  const std::string &FnName = Node.getName();
+  const std::string &FnName = sem::functionName(Node);
   const size_t Dot = FnName.find('.');
   if (Dot != std::string::npos) {
     const std::string StructName = FnName.substr(0, Dot);

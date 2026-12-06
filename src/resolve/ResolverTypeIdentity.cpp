@@ -282,13 +282,15 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
     // always an identity. The receiver may be another module's struct
     // (`fn Pt.twice()` on an imported `Pt` is legal), so this is a real
     // visibility lookup, not "prefix the current module".
+    // Recorded (sem::functionName()); the declaration keeps the name as
+    // written (F-S3b).
     const std::string &FullName = Func->getName();
     size_t Dot = FullName.find('.');
     if (Dot != std::string::npos) {
       std::string Receiver = FullName.substr(0, Dot);
       if (!TypeIdentity::isModuleQualified(Receiver)) {
         if (auto Id = tryResolveTypeSpelling("", Receiver, Module))
-          Func->setName(*Id + FullName.substr(Dot));
+          sem::setFunctionName(*Func, *Id + FullName.substr(Dot));
       }
     }
     std::vector<ParamDecl> Params;
@@ -380,8 +382,8 @@ Resolver::tryResolveTypeSpelling(const std::string &Qualifier, const std::string
 }
 
 std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocation Loc) {
-  if (Node.isLeftTypeIdentity())
-    return Node.getLeftName();
+  if (const auto *Id = sem::leftTypeIdentity(Node))
+    return *Id;
 
   const std::string Left = Node.getLeftName();
   const std::string &Qualifier = Node.getModuleQualifier();
@@ -389,7 +391,7 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
   if (TypeIdentity::isModuleQualified(Left)) {
     if (!SymTable_.isKnownTypeIdentity(Left))
       return "";
-    Node.resolveLeftTypeTo(Left);
+    sem::setLeftTypeIdentity(Node, Left);
     return Left;
   }
 
@@ -402,7 +404,7 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
         raisePrivateType(Loc, Id);
         return "";
       }
-      Node.resolveLeftTypeTo(Id);
+      sem::setLeftTypeIdentity(Node, Id);
       return Id;
     }
     // `Q::Left::Right` where Left is a type somewhere, just not in Q: report
@@ -427,6 +429,6 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
   }
   if (Candidates.empty())
     return "";
-  Node.resolveLeftTypeTo(Candidates.front());
+  sem::setLeftTypeIdentity(Node, Candidates.front());
   return Candidates.front();
 }

@@ -499,7 +499,7 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
       reportError(
           Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
           ErrCode::RawPointerOutsideUnsafe,
-          "The parameter `" + Param.Name + "` of `" + Node.getName() +
+          "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) +
               "` cannot have the raw pointer type `" + Param.Type->getName() + "`.",
           {},
           RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
@@ -510,7 +510,7 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
     reportError(
         Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
         ErrCode::RawPointerOutsideUnsafe,
-        "`" + Node.getName() + "` cannot return the raw pointer type `" +
+        "`" + sem::functionName(Node) + "` cannot return the raw pointer type `" +
             sem::returnType(Node)->getName() + "`.",
         {},
         RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),

@@ -287,7 +287,7 @@ void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(Node.getInitializer());
   const auto *SC = FC ? dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()) : nullptr;
   const std::string Struct =
-      SC ? TypeIdentity::bareName(SC->getLeftName()) : std::string("List");
+      SC ? TypeIdentity::bareName(sem::leftName(*SC)) : std::string("List");
   const std::string Member =
       SC && sem::resolvedKind(*SC) == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
   const std::string Example = SC && sem::resolvedKind(*SC) != ScopeAccessKind::Unresolved
@@ -669,12 +669,12 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
     checkUnsizedArrayPlacement(
         Param.Type.get(), /*AllowAtTop=*/true,
         Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
-        "The parameter `" + Param.Name + "` of `" + Node.getName() + "`", "");
+        "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) + "`", "");
   }
   checkUnsizedArrayPlacement(
       sem::returnType(Node), /*AllowAtTop=*/false,
       Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
-      "The return type of `" + Node.getName() + "`",
+      "The return type of `" + sem::functionName(Node) + "`",
       "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
       "returned slice would view storage that no longer exists.");
 
@@ -720,7 +720,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   bool SavedInCallerLocationFunc = InCallerLocationFunc_;
   InCallerLocationFunc_ = Node.hasCallerLocation();
   const std::string SavedFuncName = CurrentFuncName_;
-  CurrentFuncName_ = Node.getName();
+  CurrentFuncName_ = sem::functionName(Node);
 
   // LEC-002: this body was WRITTEN in the function's own declaring module.
   // A monomorphized clone has had its SourceModule CLEARED on purpose

@@ -77,11 +77,6 @@ class ScopeAccessExprAST : public ExprAST {
     // meaningful when ResolvedKind == EnumVariant; validated the same way
     // as a qualified type/struct-literal (Resolver::validateModuleQualifier()).
     std::string ModuleQualifier;
-    // FDN-003: LeftName has been rewritten from a spelling to a
-    // TypeIdentity by the Resolver (resolveScopeLeftType()). Needed for the
-    // same reason as NamedType's own flag (Types.h): a main-file type's
-    // identity is its bare spelling, so the text alone can't say "done".
-    bool LeftIsTypeIdentity = false;
 public:
 
 
@@ -97,6 +92,8 @@ public:
     ScopeAccessExprAST(SourceLocation Loc, std::string LeftName, std::string RightName)
         : ScopeAccessExprAST(Loc, std::move(LeftName), Loc, std::move(RightName), Loc) {}
 
+    /// `Left` as written. The TypeIdentity it names, when it names a type:
+    /// sem::leftName() / sem::leftTypeIdentity() (F-S3b).
     const std::string& getLeftName()  const { return LeftName; }
     const std::string& getRightName() const { return RightName; }
     const SourceLocation& getLeftLoc()  const { return LeftLoc; }
@@ -112,16 +109,9 @@ public:
     }
     const SourceLocation& getLoc()   const { return Loc; }
     const std::string& getModuleQualifier() const { return ModuleQualifier; }
-    bool isLeftTypeIdentity() const { return LeftIsTypeIdentity; }
-    /// FDN-003: the Resolver's one write -- see LeftIsTypeIdentity.
-    void resolveLeftTypeTo(std::string Identity) {
-        LeftName = std::move(Identity);
-        LeftIsTypeIdentity = true;
-    }
     // Pre-existing call sites written against the enum-only meaning of this
     // node (TypeChecker's compare/matches exhaustiveness checks, Codegen's
-    // enum-variant codegen) keep working unchanged via these aliases.
-    const std::string& getEnumName() const { return LeftName; }
+    // enum-variant codegen) keep working unchanged via this alias.
     const std::string& getVariant()  const { return RightName; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitScopeAccess(*this); }
@@ -139,7 +129,6 @@ public:
         auto Cloned = std::make_unique<ScopeAccessExprAST>(Loc, LeftName, LeftLoc,
                                                             RightName, RightLoc,
                                                             ModuleQualifier);
-        Cloned->LeftIsTypeIdentity = LeftIsTypeIdentity;
         Cloned->LeftType = LeftType;
         Cloned->TypeArgs = TypeArgs;
         return Cloned;

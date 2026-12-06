@@ -468,7 +468,7 @@ buildDeclRegistry(const std::vector<std::unique_ptr<ExprAST>> &PrePassASTs) {
     for (const auto &N : Nodes) {
       if (auto *FD = dynamic_cast<FuncDefExprAST *>(N.get())) {
         if (!FD->getTypeParams().empty())
-          Registry[registryKey(Module, FD->getName())] = FD;
+          Registry[registryKey(Module, sem::functionName(*FD))] = FD;
       } else if (auto *MI = dynamic_cast<ModuleImportExprAST *>(N.get())) {
         if (auto *Body = dynamic_cast<const BlockExprAST *>(MI->getBody()))
           Walk(Body->getExpressions(), MI->getModuleName());
@@ -583,7 +583,7 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // mangled each module's own "tag" independently). Struct instantiation
   // naming (drainStructRequests(), below) deliberately does NOT do this --
   // struct names are already globally unique by language rule (E034).
-  Clone->setSourceName(Template->getSourceName());
+  Clone->setSourceName(sem::sourceName(*Template));
   Clone->setName(instantiatedDeclName(Entry.Request.DeclKey, Entry.Request.TypeArgs,
                                       Entry.Request.SourceModule));
   // No longer generic: every TurfGenericParamType in Params/ReturnType/
@@ -991,7 +991,7 @@ bool drainFreeFunctionRequests(
     // operand, and the operator's own name says it is not a method -- an
     // operand a user happened to call `self` must still be instantiated.
     if (!sem::params(*Template).empty() && sem::params(*Template)[0].Name == "self" &&
-        Template->getName().rfind("operator", 0) != 0)
+        sem::functionName(*Template).rfind("operator", 0) != 0)
       continue;
 
     if (exceedsInstantiationLimit(Collector, Entry))
@@ -1340,7 +1340,7 @@ bool drainConstructorRequests(
     // LEC-006: an operator is never struct-bound, whatever its first operand
     // is called -- drainFreeFunctionRequests() owns it.
     if (sem::params(*Template).empty() || sem::params(*Template)[0].Name != "self" ||
-        Template->getName().rfind("operator", 0) == 0)
+        sem::functionName(*Template).rfind("operator", 0) == 0)
       continue; // Not struct-bound -- drainFreeFunctionRequests()'s job.
 
     if (exceedsInstantiationLimit(Collector, Entry))

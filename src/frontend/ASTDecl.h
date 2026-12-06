@@ -280,10 +280,11 @@ public:
   /// the clone. Never used on an ordinary (non-cloned) declaration.
   void setName(std::string N) { Name = std::move(N); }
   /// The template's name (`Box.get`), which a message about a monomorphized
-  /// clone shows instead of its internal `Box.get_gen1_int`. Only a message:
-  /// every lookup keys on getName(). Set by the monomorphizer alone, since
-  /// setName() also gives a module's method its type-identity name.
+  /// clone shows instead of its internal `Box.get_gen1_int`
+  /// (sem::sourceName()). Only a message: every lookup keys on
+  /// sem::functionName(). Set by the monomorphizer alone.
   void setSourceName(std::string N) { SourceName = std::move(N); }
+  bool hasSourceName() const { return !SourceName.empty(); }
   const std::string &getSourceName() const {
     return SourceName.empty() ? Name : SourceName;
   }
