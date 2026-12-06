@@ -399,6 +399,9 @@ Value *EmitLoweredFunction(LoweredFunction Kind, Value *A, Value *B) {
 static const char *const LambdaEnvArgName = "lambda.env";
 
 Value *FuncDefExprAST::codegen() {
+  // The name it is registered and mangled under (F-S3b): a method's with its
+  // receiver's TypeIdentity. The member Name is the declaration as written.
+  const std::string &Name = sem::functionName(*this);
   // TYPE-002 (S14a): a FuncDefExprAST with non-empty TypeParams is an
   // uninstantiated generic TEMPLATE -- the monomorphizer (Monomorphize.cpp)
   // always appends a fully-concrete CLONE elsewhere in PrePassASTs and
@@ -452,7 +455,7 @@ Value *FuncDefExprAST::codegen() {
       try {
         LintExpression(Body.get());
         const SourceLocation FnAt = NameLoc.Line > 0 ? NameLoc : Loc;
-        auto Cfg = CFGBuilder().buildCFG(getSourceName(), sem::returnTypePtr(*this), Body.get(), FnAt,
+        auto Cfg = CFGBuilder().buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this), Body.get(), FnAt,
                                          MangledName);
         runFunctionFlowPasses(*Cfg, Name, FnAt, {});
       } catch (const RecoverUnwind &) {
@@ -802,7 +805,7 @@ Value *FuncDefExprAST::codegen() {
   // Codegen (runProgramFlowPasses(), F-S4a) already did.
   if (Body && !flowChecked(getNodeID())) {
     CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(getSourceName(), sem::returnTypePtr(*this), Body.get(),
+    auto FuncCFG = CFGBuilder.buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this), Body.get(),
                                        NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
 
     // Store CFG for later use (push before analyses so it survives raises)
@@ -1109,7 +1112,7 @@ Value *FuncCallExprAST::codegen() {
   if (ScopeCallee &&
       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
     const std::vector<TurfTypePtr> FieldTypes =
-        ErrorVariantFieldTypes(ScopeCallee->getLeftName(), ScopeCallee->getRightName());
+        ErrorVariantFieldTypes(sem::leftName(*ScopeCallee), ScopeCallee->getRightName());
     std::vector<Value *> FieldVals;
     Value *MsgVal = nullptr;
     for (size_t I = 0; I < Args.size(); ++I) {
@@ -1121,7 +1124,7 @@ Value *FuncCallExprAST::codegen() {
       else
         MsgVal = V;
     }
-    return CodegenErrorVariantConstruct(ScopeCallee->getLeftName(),
+    return CodegenErrorVariantConstruct(sem::leftName(*ScopeCallee),
                                         ScopeCallee->getRightName(), FieldVals,
                                         MsgVal);
   }
@@ -1139,7 +1142,7 @@ Value *FuncCallExprAST::codegen() {
   if (ScopeCallee &&
       (sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ConstructorCall ||
        sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::DefaultConstruct)) {
-    const std::string &StructName = ScopeCallee->getLeftName();
+    const std::string &StructName = sem::leftName(*ScopeCallee);
     // TYPE-002 (S13b): if TypeChecker::visitVarDecl() determined this
     // construction call is building a SPECIFIC generic instantiation (e.g.
     // `mut b: Box<Big> = Box::default();`), look up that instantiation's

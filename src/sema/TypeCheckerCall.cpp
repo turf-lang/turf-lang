@@ -309,7 +309,7 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
       Params.push_back(substituteReturnType(P.Type, Written));
-    FromWritten = std::make_shared<FuncType>(
+    FromWritten = TypeTable::function(
         Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Written) : nullptr,
         std::move(Params));
     if (Want && !FromWritten->isEquivalent(Want)) {
@@ -355,7 +355,7 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
       Params.push_back(substituteReturnType(P.Type, Subst));
-    Got = std::make_shared<FuncType>(
+    Got = TypeTable::function(
         Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Subst) : nullptr,
         std::move(Params));
     Fits = Got->isEquivalent(Want);
@@ -799,7 +799,7 @@ std::vector<std::string> TypeChecker::scopeStructParams(const ResolverFunctionSy
                                                         const ScopeAccessExprAST *Scope) const {
   if (!Scope || !Symbols())
     return {};
-  const auto T = Symbols()->LookupType(Scope->getLeftName());
+  const auto T = Symbols()->LookupType(sem::leftName(*Scope));
   const auto *ST = dynamic_cast<const TurfStructType *>(T.get());
   if (!ST)
     return {};
@@ -919,7 +919,7 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
                     "` is not a `::default()` or a `::new(...)`.",
                 {},
                 "Remove the type arguments: `" +
-                    TypeIdentity::bareName(SC->getLeftName()) + "::" +
+                    TypeIdentity::bareName(sem::leftName(*SC)) + "::" +
                     SC->getRightName() + "`. A generic function takes its own "
                     "after `::`, e.g. `f::<int>(...)`.",
                 "");
@@ -951,8 +951,7 @@ void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
       return;
     Args.push_back(It->second);
   }
-  auto Built =
-      GenericType(SC->getLeftName(), std::move(Args)).withResolvedBase(SC->getLeftName());
+  auto Built = TypeTable::generic(sem::leftName(*SC), std::move(Args));
   noteConstructed(&Node, Built);
   sem::setConstructedType(Node, sem::constructedType(Node), /*Inferred=*/true);
   setType(&Node, Built);
@@ -1045,7 +1044,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     // resolveScopeLeftType(), FDN-003) -- marked resolved so that, flowing
     // into a generic call as an inferred `T`, it is never re-read as a
     // spelling in the template's own module.
-    setType(&Node, makeResolvedNamedType(ScopeCallee->getLeftName()));
+    setType(&Node, makeResolvedNamedType(sem::leftName(*ScopeCallee)));
     std::vector<const TurfStructType *> InProgress;
     if (TurfTypePtr T = getType(&Node))
       if (auto [Outer, Cycle] = defaultReferenceCycle(T.get(), InProgress); Outer)
@@ -1077,10 +1076,10 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   if (ScopeCallee &&
       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
     const std::string Full =
-        TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName;
+        TypeIdentity::bareName(sem::leftName(*ScopeCallee)) + "::" + CalleeName;
     const ErrorVariantInfo *Info = nullptr;
     if (Symbols())
-      if (auto T = Symbols()->LookupType(ScopeCallee->getLeftName()))
+      if (auto T = Symbols()->LookupType(sem::leftName(*ScopeCallee)))
         if (const auto *ET = dynamic_cast<const TurfUserErrorType *>(T.get()))
           Info = ET->getVariantInfo(CalleeName);
     const size_t FieldCount = Info ? Info->Fields.size() : 0;
@@ -1132,9 +1131,9 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     // is not, so the comparison was a type error ("Cannot compare '<error>'
     // with 'E'") for as long as STD-002's construction returned the NamedType.
     TurfTypePtr ErrTy = Symbols()
-                            ? Symbols()->LookupType(ScopeCallee->getLeftName())
+                            ? Symbols()->LookupType(sem::leftName(*ScopeCallee))
                             : nullptr;
-    setType(&Node, ErrTy ? ErrTy : makeResolvedNamedType(ScopeCallee->getLeftName()));
+    setType(&Node, ErrTy ? ErrTy : makeResolvedNamedType(sem::leftName(*ScopeCallee)));
     return;
   }
 
@@ -1220,7 +1219,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           setType(&Node, nullptr);
           return;
         }
-        setType(&Node, std::make_shared<TurfPointerType>(TurfVoid()));
+        setType(&Node, TypeTable::pointer(TurfVoid()));
         return;
       }
 
@@ -1281,7 +1280,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           setType(&Node, nullptr);
           return;
         }
-        setType(&Node, std::make_shared<TurfReferenceType>(ArgTy));
+        setType(&Node, TypeTable::reference(ArgTy));
         return;
       }
 
@@ -1449,7 +1448,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         const auto &Cand = ArityMatches.front();
         if (Cand && Cand->Decl &&
             OnlyBadArg < static_cast<int>(sem::params(*Cand->Decl).size())) {
-          const ParamDecl &P = sem::params(*Cand->Decl)[OnlyBadArg];
+          const ParamDecl P = sem::params(*Cand->Decl)[OnlyBadArg];
           if (P.TypeLoc.EndCol > P.TypeLoc.Col && P.TypeLoc.EndLine == P.TypeLoc.Line)
             Related.push_back({P.TypeLoc, "`" + P.Name + "` is " +
                                               SpanLabels::aType(P.Type.get()) +
@@ -1545,7 +1544,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     if (!bindFromExpectedResult(
             *Best, scopeStructParams(*Best, ScopeCallee), ExpectedResult, CalleeName,
             Node.getLoc(), Subst,
-            ScopeCallee ? TypeIdentity::bareName(ScopeCallee->getLeftName()) + "::" + CalleeName
+            ScopeCallee ? TypeIdentity::bareName(sem::leftName(*ScopeCallee)) + "::" + CalleeName
                         : CalleeName,
             /*CanWrite=*/true)) {
       setType(&Node, nullptr);
@@ -2093,11 +2092,11 @@ void TypeChecker::rejectUninstantiatedReceiver(const ExprAST *Base) {
   if (!SC || sem::resolvedKind(*SC) != ScopeAccessKind::DefaultConstruct || sem::constructedType(*FC) ||
       !Symbols())
     return;
-  auto T = Symbols()->LookupType(SC->getLeftName());
+  auto T = Symbols()->LookupType(sem::leftName(*SC));
   const auto *STy = dynamic_cast<const TurfStructType *>(T.get());
   if (!STy || STy->getTypeParams().empty())
     return;
-  const std::string Bare = TypeIdentity::bareName(SC->getLeftName());
+  const std::string Bare = TypeIdentity::bareName(sem::leftName(*SC));
   std::string Example;
   for (size_t I = 0; I < STy->getTypeParams().size(); ++I)
     Example += I ? ", int" : "int";
@@ -2727,9 +2726,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // Subst above -- Subst only ever recovers the STRUCT's own
           // generic parameter(s) from the receiver's GenericType (empty
           // for a non-generic struct like Box). This unifies the METHOD's
-          // OWN parameter types (already TurfGenericParamType-typed by the
-          // SAME substituteTypeParams() pass every fn<T> declaration goes
-          // through, struct-bound or not -- ResolverCore.cpp) against the
+          // OWN parameter types (already TurfGenericParamType-typed, as the
+          // Resolver records every fn<T> declaration's signature, struct-
+          // bound or not -- Resolver::resolveWritten()) against the
           // ACTUAL call arguments, exactly mirroring how visitFuncCall()
           // does this for an ordinary free function. Disclosed live in
           // S12b as a gap this session closes: `b.echo(42)` where
@@ -3603,7 +3602,7 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   // describes for ModuleFunctionRef/StaticMethodRef).
   if (sem::resolvedKind(Node) == ScopeAccessKind::ErrorVariantRef) {
     if (Symbols()) {
-      if (auto ET = Symbols()->LookupType(Node.getLeftName()))
+      if (auto ET = Symbols()->LookupType(sem::leftName(Node)))
         setType(&Node, ET);
     }
     return;
@@ -3612,15 +3611,15 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   if (sem::resolvedKind(Node) != ScopeAccessKind::EnumVariant)
     return;
 
-  auto ET = Symbols() ? Symbols()->LookupType(Node.getLeftName()) : nullptr;
+  auto ET = Symbols() ? Symbols()->LookupType(sem::leftName(Node)) : nullptr;
   if (!ET) return; // Should not happen, Resolver catches this
 
   if (Node.getRightName() == "COUNT") {
     setType(&Node, TurfInt());
   } else if (Node.getRightName() == "VALUES") {
-    setType(&Node, std::make_shared<TurfPointerType>(ET));
+    setType(&Node, TypeTable::pointer(ET));
   } else if (Node.getRightName() == "NAMES") {
-    setType(&Node, std::make_shared<TurfPointerType>(TurfString()));
+    setType(&Node, TypeTable::pointer(TurfString()));
   } else {
     setType(&Node, ET);
   }

@@ -635,6 +635,9 @@ Value *MachineDeclExprAST::codegen() {
 // (which never calls Callee->codegen() at all -- a bare/qualified function
 // name has no "value" to compute, only a lookup).
 Value *ScopeAccessExprAST::codegen() {
+  // The type `Left` names: its TypeIdentity (F-S3b), never the spelling the
+  // node keeps.
+  const std::string &LeftName = sem::leftName(*this);
   // module::CONST -- an `export immut` constant, e.g. `math::PI`. Checked
   // first since every other branch below assumes LeftName names an enum.
   if (sem::resolvedKind(*this) == ScopeAccessKind::ModuleConstantRef) {

@@ -11,8 +11,8 @@
  *        hitting them in practice).
  *
  * Three primitives, each exhaustive over every TurfType subclass that can
- * carry or wrap a `TurfGenericParamType`/an unsubstituted `NamedType`
- * standing in for one (pointer, reference, nullable reference, array,
+ * carry or wrap a `TurfGenericParamType` (pointer, reference, nullable
+ * reference, array,
  * generic-argument list, error-union success type, func-type parameter/
  * return list):
  *
@@ -24,13 +24,11 @@
  *     legality bypass never unwrapped anything at all, only checking the
  *     exact node in front of them).
  *   - `substitute()` -- rewrite every open-parameter occurrence found via a
- *     name -> replacement map. Used both DECLARATION-direction (a generic
- *     function's own `NamedType("T")` becoming a real `TurfGenericParamType`,
- *     `Resolver::substituteTypeParams`'s job) and INSTANTIATION-direction (a
- *     concrete type replacing an open parameter at a monomorphization site,
- *     `Monomorphize::substituteConcreteTypes`'s job) -- both are literally
- *     the same walk over the same type shapes with a different map, so one
- *     function serves both call sites without a mode flag.
+ *     name -> replacement map: a concrete type replacing an open parameter
+ *     at a monomorphization site (`Monomorphize::substituteConcreteTypes`).
+ *     The declaration direction -- a written `T` becoming an open
+ *     `TurfGenericParamType` -- is the Resolver's, from the syntax
+ *     (`Resolver::resolveWritten()`, F-S3b).
  *   - `unify()` -- walk a declared (possibly still-generic) type and an
  *     actual (concrete) type in lockstep, recording every open-parameter
  *     name it hits into a substitution map. NOT a compatibility check (it
@@ -114,9 +112,8 @@ enum class ParamScope {
 bool containsOpenParam(const TurfType *Ty, ParamScope Scope,
                        const NamedTypeIsKnownFn &IsKnownNamedType = nullptr);
 
-/// Rewrite `Ty`, replacing any `TurfGenericParamType(name)` OR bare
-/// `NamedType(name)` occurrence found in `Subst` with its mapped
-/// replacement, recursing through every wrapper kind this compiler's type
+/// Rewrite `Ty`, replacing any `TurfGenericParamType(name)` occurrence
+/// found in `Subst` with its mapped replacement, recursing through every wrapper kind this compiler's type
 /// hierarchy has: pointer, reference (`&T`), nullable reference (`&?T`,
 /// checked before the plain-pointer case in both -- `TurfReferenceType`/
 /// `TurfNullableReferenceType` ARE-A `TurfPointerType`, Types.h), array,
@@ -125,40 +122,16 @@ bool containsOpenParam(const TurfType *Ty, ParamScope Scope,
 /// absent from `Subst`, or a shape this function doesn't recognize at all,
 /// is returned unchanged (structurally the same `shared_ptr`, so a caller
 /// comparing before/after by pointer identity to detect "did anything
-/// change" keeps working -- both `Resolver::substituteTypeParams` and
-/// `Monomorphize::substituteConcreteTypes` relied on exactly that before
-/// this unification and still do).
+/// change" keeps working -- `Monomorphize::substituteConcreteTypes` relies
+/// on exactly that).
 ///
-/// Serves BOTH substitution directions this compiler needs with the same
-/// walk: build `Subst` as `{name -> TurfGenericParamType(name)}` for every
-/// one of a declaration's own type-parameter names to get
-/// `Resolver::substituteTypeParams`'s declaration-direction behaviour;
-/// build it as `{name -> concreteType}` from a resolved instantiation to get
-/// `Monomorphize::substituteConcreteTypes`'s instantiation-direction
-/// behaviour. Matching BOTH the `TurfGenericParamType` and `NamedType`
-/// representations of a substitutable name in one pass (rather than one
-/// function per representation) is what closes the gap OVH-006 diagnosed:
-/// a generic struct's own field types can carry either representation
-/// depending on which snapshot of the AST a consumer reads.
+/// A type parameter is only ever a `TurfGenericParamType` in a semantic
+/// type: the Resolver makes a written `T` one (F-S3b), and a `NamedType` is
+/// a TypeIdentity, never substituted -- so a main-file `struct T` is never
+/// replaced because a generic in scope also calls its parameter `T`. (Before
+/// F-S3b a declaration's own types could still hold the parser's
+/// `NamedType("T")`, and this walk matched that too, OVH-006.)
 TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst);
-
-/// F-S3b (issue #375): `Ty` with every `NamedType` and `GenericType` in it
-/// replaced by `Leaf`'s answer for it, through every wrapper `substitute()`
-/// walks. A `GenericType` reaches `Leaf` with its own type arguments already
-/// mapped. Nothing is modified: a wrapper whose contents `Leaf` left alone is
-/// returned as the same `shared_ptr`, and one whose contents changed is
-/// rebuilt -- so a parsed type stays exactly as written, and a caller tells
-/// "nothing to resolve" by pointer identity, as with `substitute()`.
-TurfTypePtr mapNamed(const TurfTypePtr &Ty,
-                     const std::function<TurfTypePtr(const TurfTypePtr &)> &Leaf);
-
-/// The same kind of pointer as `PT` (`T*`, `&T` or `&?T`) to `NewPointee`;
-/// `PT` itself when the pointee is unchanged.
-TurfTypePtr withPointee(const TurfTypePtr &PT, TurfTypePtr NewPointee);
-
-/// The same array as `AT` (its size, or its size parameter) of
-/// `NewElement`; `AT` itself when the element is unchanged.
-TurfTypePtr withElement(const TurfTypePtr &AT, TurfTypePtr NewElement);
 
 /// One-directional structural pattern match: walk `Pattern` (a declared,
 /// possibly still-generic type) and `Concrete` (an actual type, e.g. a call

@@ -195,6 +195,13 @@ bool ResolverTypeRegistry::replaceErrorType(const std::string &Name,
   return true;
 }
 
+bool ResolverTypeRegistry::isErrorTypeDeclaredAt(const std::string &Name,
+                                                 ResolverSourceLocation Loc) const {
+  auto LocIt = ErrorDeclLocs_.find(Name);
+  return LocIt != ErrorDeclLocs_.end() && LocIt->second.Line == Loc.Line &&
+         LocIt->second.Col == Loc.Col;
+}
+
 bool ResolverTypeRegistry::isErrorTypeName(const std::string& Name) const {
   return RegisteredErrorTypes_.count(Name) > 0;
 }

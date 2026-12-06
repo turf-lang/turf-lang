@@ -2955,10 +2955,10 @@ void runProgramFlowPasses(const std::vector<const ExprAST *> &Decls) {
       // The flow diagnostics about a function (a missing return, recursion
       // with no base case) point at its name.
       const SourceLocation FnAt = FD->getNameLoc().Line > 0 ? FD->getNameLoc() : FD->getLoc();
-      GlobalCFGs.push_back(CFGBuilder().buildCFG(FD->getSourceName(), sem::returnTypePtr(*FD),
+      GlobalCFGs.push_back(CFGBuilder().buildCFG(sem::sourceName(*FD), sem::returnTypePtr(*FD),
                                                  FD->getBodyMut(), FnAt,
                                                  sem::getResolvedDef(*FD)->mangledName()));
-      runFunctionFlowPasses(*GlobalCFGs.back(), FD->getName(), FnAt, {});
+      runFunctionFlowPasses(*GlobalCFGs.back(), sem::functionName(*FD), FnAt, {});
     } catch (const RecoverUnwind &) {
     }
     g_recoverActive = SavedRecover;

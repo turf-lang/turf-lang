@@ -25,7 +25,7 @@
 // key as a group (see mutatesSelfTransitively()).
 std::string ResolverSymbolTable::methodKey(const std::string &Module,
                                            const FuncDefExprAST *Decl) {
-  return Module + "::" + Decl->getName() + "/" + std::to_string(sem::params(*Decl).size());
+  return Module + "::" + sem::functionName(*Decl) + "/" + std::to_string(sem::params(*Decl).size());
 }
 
 void ResolverSymbolTable::computeMutatingClosure() const {

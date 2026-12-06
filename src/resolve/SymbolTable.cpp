@@ -17,6 +17,7 @@
 
 #include "resolve/SymbolTable.h"
 #include "frontend/AST.h"
+#include "sema/Decisions.h"
 #include "sema/Types.h"
 #include "diagnostics/SuggestionIndex.h"
 #include "llvm/IR/Instructions.h" // AllocaInst -- see SymbolTable.h's forward-decl comment (HYG-001)
@@ -29,20 +30,26 @@ static SymbolTable *CurrentSymbols = nullptr;
 
 SymbolTable *Symbols() { return CurrentSymbols; }
 
-const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl) {
+std::vector<StructField> resolvedFieldsOf(const StructDeclExprAST &Decl) {
   if (CurrentSymbols)
     if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
       if (const auto *ST = dynamic_cast<const TurfStructType *>(Ty.get()))
-        return ST->getFields(); // the registry keeps it alive
-  return Decl.getFields();
+        return ST->getFields();
+  std::vector<StructField> Out;
+  Out.reserve(Decl.getFields().size());
+  for (size_t I = 0; I < Decl.getFields().size(); ++I) {
+    const auto &F = Decl.getFields()[I];
+    Out.push_back(F.withType(sem::resolvedWritten(Decl, sem::TypeSlot::listed(I), F.Type)));
+  }
+  return Out;
 }
 
-const std::vector<ErrorVariantInfo> &resolvedVariantsOf(const ErrorDeclExprAST &Decl) {
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const ErrorDeclExprAST &Decl) {
   if (CurrentSymbols)
     if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
       if (const auto *ET = dynamic_cast<const TurfUserErrorType *>(Ty.get()))
-        return ET->getVariantInfos(); // the registry keeps it alive
-  return Decl.getVariantInfos();
+        return ET->getVariantInfos();
+  return lowerSyntax(Decl.getVariantInfos());
 }
 
 SymbolTableScope::SymbolTableScope(SymbolTable *Table) : Saved(CurrentSymbols) {

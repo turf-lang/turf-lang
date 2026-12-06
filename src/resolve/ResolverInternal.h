@@ -22,12 +22,4 @@
 // ResolverSymbolBase.h's doc comment (already pulled in transitively via
 // ResolverSymbolBase.h below).
 
-// Defined in ResolverCore.cpp. Replaces any TurfGenericParamType-shaped bare
-// name in @p Ty that matches a name in @p TypeParams with... itself, no-op
-// otherwise (see the definition's own doc comment for the full rationale).
-// Needed by ResolverCore.cpp (buildFunctionSymbol) and ResolverDecl.cpp
-// (visitFuncDef, visitStructDecl).
-TurfTypePtr substituteTypeParams(const TurfTypePtr &Ty,
-                                 const std::vector<std::string> &TypeParams);
-
 #endif

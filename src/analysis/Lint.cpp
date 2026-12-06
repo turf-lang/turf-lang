@@ -743,5 +743,5 @@ void LintFunctionBody(const FuncDefExprAST &FD) {
                      std::to_string(FD.getLoc().Col))
              .second)
       return;
-  EmptyFunctionBodyWarning(FD.getLoc(), FD.getSourceName()).warn();
+  EmptyFunctionBodyWarning(FD.getLoc(), sem::sourceName(FD)).warn();
 }

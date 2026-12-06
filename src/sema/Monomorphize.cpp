@@ -155,9 +155,7 @@ bool exceedsInstantiationLimit(const InstantiationCollector &Collector,
 
 // SMP-002: thin wrapper over the shared TypeWalk::substitute() walker
 // (TypeWalk.h) -- this function's own recursive body is now the single one
-// that exists, shared verbatim with Resolver::substituteTypeParams's
-// declaration-direction call (ResolverCore.cpp), which builds its own Subst
-// as `{name -> TurfGenericParamType(name)}` instead of a concrete map.
+// that exists.
 TurfTypePtr substituteConcreteTypes(
     const TurfTypePtr &Ty,
     const std::unordered_map<std::string, TurfTypePtr> &Subst) {
@@ -347,7 +345,7 @@ void substituteTypesInBody(const ExprAST *Node,
   // LG-1/LG-2: the type arguments written in `List<T>::default()` and
   // `module::f::<T>`.
   // Recorded as the clone's, like the types above (F-S3b).
-  auto substituteList = [&](const ExprAST &N, const std::vector<TurfTypePtr> &Written) {
+  auto substituteList = [&](const ExprAST &N, const std::vector<TypeReprPtr> &Written) {
     for (size_t I = 0; I < Written.size(); ++I)
       sem::setResolvedWritten(
           N, sem::TypeSlot::listed(I),
@@ -470,7 +468,7 @@ buildDeclRegistry(const std::vector<std::unique_ptr<ExprAST>> &PrePassASTs) {
     for (const auto &N : Nodes) {
       if (auto *FD = dynamic_cast<FuncDefExprAST *>(N.get())) {
         if (!FD->getTypeParams().empty())
-          Registry[registryKey(Module, FD->getName())] = FD;
+          Registry[registryKey(Module, sem::functionName(*FD))] = FD;
       } else if (auto *MI = dynamic_cast<ModuleImportExprAST *>(N.get())) {
         if (auto *Body = dynamic_cast<const BlockExprAST *>(MI->getBody()))
           Walk(Body->getExpressions(), MI->getModuleName());
@@ -585,15 +583,15 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
   // mangled each module's own "tag" independently). Struct instantiation
   // naming (drainStructRequests(), below) deliberately does NOT do this --
   // struct names are already globally unique by language rule (E034).
-  Clone->setSourceName(Template->getSourceName());
+  Clone->setSourceName(sem::sourceName(*Template));
   Clone->setName(instantiatedDeclName(Entry.Request.DeclKey, Entry.Request.TypeArgs,
                                       Entry.Request.SourceModule));
   // No longer generic: every TurfGenericParamType in Params/ReturnType/
   // body has already been replaced with a concrete type by the caller.
-  // Clearing TypeParams makes that true structurally too (visitFuncDef's
-  // own substituteTypeParams() call becomes a documented no-op, and
-  // sub-pass 2c/3a/3b's template-skip check, main.cpp, stops treating this
-  // clone as an uncompiled template).
+  // Clearing TypeParams makes that true structurally too (the clone has no
+  // type parameter for the Resolver to open, and sub-pass 2c/3a/3b's
+  // template-skip check, main.cpp, stops treating this clone as an
+  // uncompiled template).
   Clone->clearTypeParams();
 
   // Re-resolve the clone against the REAL, already-hoisted program symbol
@@ -993,7 +991,7 @@ bool drainFreeFunctionRequests(
     // operand, and the operator's own name says it is not a method -- an
     // operand a user happened to call `self` must still be instantiated.
     if (!sem::params(*Template).empty() && sem::params(*Template)[0].Name == "self" &&
-        Template->getName().rfind("operator", 0) != 0)
+        sem::functionName(*Template).rfind("operator", 0) != 0)
       continue;
 
     if (exceedsInstantiationLimit(Collector, Entry))
@@ -1149,10 +1147,9 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
     std::vector<TurfTypePtr> StructOwnArgs(Request.TypeArgs.begin(),
                                            Request.TypeArgs.begin() + N);
     // DeclKey's struct part is the receiver's TypeIdentity (the Resolver
-    // renamed the method in Pass 1b, FDN-003) -- built resolved, since this
-    // clone is about to be re-resolved in the template's module.
-    auto SelfInner = GenericType(StructName, std::move(StructOwnArgs)).withResolvedBase(StructName);
-    Params[0].Type = std::make_shared<TurfPointerType>(std::move(SelfInner));
+    // renamed the method in Pass 1b, FDN-003); a GenericType's base is one.
+    auto SelfInner = TypeTable::generic(StructName, std::move(StructOwnArgs));
+    Params[0].Type = TypeTable::pointer(std::move(SelfInner));
   }
   sem::setResolvedSignature(*Clone, std::move(Params), std::move(Ret));
   return ClonedUP;
@@ -1343,7 +1340,7 @@ bool drainConstructorRequests(
     // LEC-006: an operator is never struct-bound, whatever its first operand
     // is called -- drainFreeFunctionRequests() owns it.
     if (sem::params(*Template).empty() || sem::params(*Template)[0].Name != "self" ||
-        Template->getName().rfind("operator", 0) == 0)
+        sem::functionName(*Template).rfind("operator", 0) == 0)
       continue; // Not struct-bound -- drainFreeFunctionRequests()'s job.
 
     if (exceedsInstantiationLimit(Collector, Entry))
@@ -1500,19 +1497,22 @@ bool drainStructRequests(
     // TurfStructType's, F-S3: every spelling an identity, each type
     // parameter an open TurfGenericParamType) with every type substituted
     // concretely -- no separate body walker: a struct has no body, only a
-    // flat field list. The clone is syntax the Monomorphizer builds (D-30),
-    // so these are its own fields; the template's stay as written (F-S3b).
+    // flat field list. The clone's syntax is the template's (F-S3b): what
+    // its fields are is recorded in the SemanticModel, field by field, which
+    // resolvedFieldsOf() answers until the clone is registered below.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<StructDeclExprAST *>(ClonedUP.get());
-    Clone->mutWrittenFields() = resolvedFieldsOf(*Template);
-    for (auto &Field : Clone->mutWrittenFields())
-      Field.Type = substituteConcreteTypes(Field.Type, Subst);
+    std::vector<StructField> Fields = resolvedFieldsOf(*Template);
+    for (size_t I = 0; I < Fields.size(); ++I) {
+      Fields[I].Type = substituteConcreteTypes(Fields[I].Type, Subst);
+      sem::setResolvedWritten(*Clone, sem::TypeSlot::listed(I), Fields[I].Type);
+    }
     // `void` as a type argument is fine while the struct only points at it
     // (`PoolHeader<void*>`, a `p: T*` field), but a field whose type BECOMES
     // `void` (or `void[N]`) has no layout: the parser's E112 check on a
     // written `v: void` never sees it, and Codegen spun forever asking LLVM
     // for the alignment of such a struct (turf-fuzz #30, `Box<Box<void>>`).
-    for (const auto &Field : Clone->getFields()) {
+    for (const auto &Field : Fields) {
       const TurfType *FT = Field.Type.get();
       while (FT && isArrayType(FT))
         FT = getArrayElementType(FT);
@@ -1532,7 +1532,7 @@ bool drainStructRequests(
     // LEC-009) is requested here: a clone is never type-checked, so nothing
     // else would, and the field's layout would stay an opaque stub. The
     // caller re-runs this drain until no entry is left (main.cpp).
-    for (const auto &Field : Clone->getFields())
+    for (const auto &Field : Fields)
       recordGenericFieldInstantiations(Field.Type, Entry.Request.Site,
                                        Entry.Sites.front(), &Collector);
 
@@ -1565,7 +1565,7 @@ bool drainStructRequests(
     if (Symbols())
       Symbols()->RegisterType(
           Clone->getName(),
-          std::make_shared<TurfStructType>(Clone->getName(), Clone->getFields()));
+          std::make_shared<TurfStructType>(Clone->getName(), std::move(Fields)));
 
     // Re-resolve: registers the clone's own name into Resolver's SymTable_
     // (ResolverTypeRegistry) via Resolver::visitStructDecl(), reused

@@ -46,17 +46,32 @@ SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier
 } // namespace
 
 
-void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
-                                      const TurfTypePtr &Written, SourceLocation Loc) {
+TurfTypePtr Resolver::resolveTypeAt(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
+                                    SourceLocation Loc, bool AllowBareGeneric) {
   if (!Written)
-    return;
-  TurfTypePtr T = validateNamedType(sem::resolvedWritten(Node, Slot, Written), Loc,
-                                    CurrentFuncTypeParams_);
-  sem::setResolvedWritten(Node, Slot, substituteTypeParams(T, CurrentFuncTypeParams_));
+    return nullptr;
+  if (SuppressUnqualifiedVisibilityCheck_)
+    if (TurfTypePtr Recorded = sem::recordedWritten(Node, Slot)) {
+      checkResolvedType(Recorded, Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+      sem::setResolvedWritten(Node, Slot, Recorded);
+      return Recorded;
+    }
+  TurfTypePtr T = resolveWritten(Written.get(), Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+  sem::setResolvedWritten(Node, Slot, T);
+  return T;
+}
+
+const std::vector<ParamDecl> *Resolver::cloneSignature(const FuncDefExprAST &Node) const {
+  return SuppressUnqualifiedVisibilityCheck_ ? ReadModel().params(Node.getNodeID()) : nullptr;
+}
+
+void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
+                                      const TypeReprPtr &Written, SourceLocation Loc) {
+  resolveTypeAt(Node, Slot, Written, Loc);
 }
 
 void Resolver::resolveWrittenTypeArgs(const ExprAST &Node,
-                                      const std::vector<TurfTypePtr> &Written,
+                                      const std::vector<TypeReprPtr> &Written,
                                       SourceLocation Loc) {
   for (size_t I = 0; I < Written.size(); ++I)
     resolveWrittenTypeArgs(Node, sem::TypeSlot::listed(I), Written[I], Loc);
@@ -252,7 +267,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // here on (and for the TypeChecker and Codegen) -- every registry below
     // is keyed by identity.
     resolveScopeLeftType(*ScopeCallee, ScopeCallee->getLeftLoc());
-    const std::string &LeftName = ScopeCallee->getLeftName();
+    const std::string &LeftName = sem::leftName(*ScopeCallee);
 
     if (SymTable_.isEnumName(LeftName)) {
       // e.g. `Color::Red(...)` -- a real enum, but variants aren't callable.
@@ -345,7 +360,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // treated the same as naming its TYPE: bare (unqualified)
       // construction respects the same isTypeVisibleUnqualified() gate a
       // `mut r: Rect = ...` type annotation already goes through
-      // (validateNamedType(), visitVarDecl) -- this mirrors exactly what
+      // (resolveWritten(), visitVarDecl) -- this mirrors exactly what
       // the now-removed visitStructInit() enforced for the old brace-
       // literal form, so `Rect::new(...)`/`Rect::default()` still requires
       // `Rect` to be visible from this file/module, not merely to exist
@@ -589,7 +604,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // never actually wired up anywhere -- confirmed by grep, dead code until
     // now.
     if (ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ModuleFunctionRef) {
-      const std::string &LeftName = ScopeCallee->getLeftName();
+      const std::string &LeftName = sem::leftName(*ScopeCallee);
       RankedSuggestions Suggestions;
       Suggestions.Local = SuggestionIndex::suggestVisible(
           CalleeName, SymTable_.getModuleFunctionNames(LeftName));
@@ -605,7 +620,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // (`instance.method()`) not-found path already raises, for one
     // consistent message regardless of which call form the user wrote.
     if (ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::StaticMethodRef) {
-      const std::string &LeftName = ScopeCallee->getLeftName();
+      const std::string &LeftName = sem::leftName(*ScopeCallee);
       const std::string Prefix = LeftName + ".";
       std::vector<std::string> AllNames = SymTable_.getAllCurrentFileFunctionNames();
       std::vector<std::string> ModuleNames = SymTable_.getAllModuleFunctionNames();
@@ -826,7 +841,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
   // its full name shares the caller's "Struct." prefix.
   if (CurrentFuncDef_) {
     const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
-    const std::string &CallerName = CurrentFuncDef_->getName();
+    const std::string &CallerName = sem::functionName(*CurrentFuncDef_);
     const size_t Dot = CallerName.find('.');
     if (BaseVar && BaseVar->getName() == "self" && Dot != std::string::npos)
       SymTable_.noteSelfCall(CurrentFuncDef_, currentModuleName(),
@@ -1030,7 +1045,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   resolveWrittenTypeArgs(&Node);
   // FDN-003: see the identical call in visitFuncCall().
   resolveScopeLeftType(Node, Node.getLeftLoc());
-  const std::string &LeftName = Node.getLeftName();
+  const std::string &LeftName = sem::leftName(Node);
   const std::string &RightName = Node.getRightName();
 
   if (SymTable_.isEnumName(LeftName)) {

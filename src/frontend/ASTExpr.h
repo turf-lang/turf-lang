@@ -317,7 +317,7 @@ public:
   /// LG-2: `name::<T>` -- type arguments written for the generic function
   /// this names, called (`identity::<int>(3)`) or used as a value
   /// (`immut g = identity::<int>;`). Empty for every other name.
-  std::vector<TurfTypePtr> TypeArgs;
+  std::vector<TypeReprPtr> TypeArgs;
   /// F-1 phase 2 (#368): on the name the Parser leaves where a lambda is
   /// written (IsLambdaName()), one read per local the lambda captures, in its
   /// FuncDefExprAST::Captures order, resolved in the enclosing function. They
@@ -402,15 +402,15 @@ public:
 
 class SizeOfExprAST : public ExprAST {
   SourceLocation Loc;
-  TurfTypePtr TypeArg;
+  TypeReprPtr TypeArg;
 
 public:
-  SizeOfExprAST(SourceLocation Loc, TurfTypePtr TypeArg)
+  SizeOfExprAST(SourceLocation Loc, TypeReprPtr TypeArg)
       : Loc(Loc), TypeArg(std::move(TypeArg)) {}
 
   const SourceLocation &getLoc() const { return Loc; }
   /// As written; as resolved: sem::typeArg() (F-S3b).
-  TurfTypePtr getTypeArg() const { return TypeArg; }
+  const TypeReprPtr &getTypeArg() const { return TypeArg; }
   /// Where the type between the parentheses is written.
   SourceLocation TypeLoc;
 
@@ -559,20 +559,20 @@ class StructPatternExprAST : public ExprAST {
   /// Resolver validates and resolves to a TypeIdentity exactly like a type
   /// annotation's, recorded as sem::patternType() (F-S3b). A clone answers
   /// its original's resolution until it has its own (sem::resolvedWritten()).
-  TurfTypePtr TypeSpelling;
+  TypeReprPtr TypeSpelling;
   std::vector<FieldPattern> Fields;
   bool HasRest;            ///< a trailing `..`: fields not listed are ignored
   SourceLocation RestLoc;
 
 public:
-  StructPatternExprAST(SourceLocation Loc, TurfTypePtr TypeSpelling,
+  StructPatternExprAST(SourceLocation Loc, TypeReprPtr TypeSpelling,
                        std::vector<FieldPattern> Fields, bool HasRest,
                        SourceLocation RestLoc)
       : Loc(Loc), TypeSpelling(std::move(TypeSpelling)),
         Fields(std::move(Fields)), HasRest(HasRest), RestLoc(RestLoc) {}
 
   const SourceLocation &getLoc() const { return Loc; }
-  const TurfTypePtr &getTypeSpelling() const { return TypeSpelling; }
+  const TypeReprPtr &getTypeSpelling() const { return TypeSpelling; }
   const std::vector<FieldPattern> &getFields() const { return Fields; }
   std::vector<FieldPattern> &getFieldsMut() { return Fields; }
   bool hasRest() const { return HasRest; }
@@ -781,19 +781,17 @@ public:
 
 // Explicit type conversion: int(expr) / double(expr)
 class CastExprAST : public ExprAST {
-  TurfTypePtr DestType;
+  TypeReprPtr DestType;
   std::unique_ptr<ExprAST> Operand;
   SourceLocation Loc;
 
 public:
-  CastExprAST(SourceLocation Loc, TurfTypePtr DestType,
+  CastExprAST(SourceLocation Loc, TypeReprPtr DestType,
               std::unique_ptr<ExprAST> Operand)
       : DestType(std::move(DestType)), Operand(std::move(Operand)), Loc(Loc) {}
 
   /// As written; as resolved: sem::destType() (F-S3b).
-  const TurfType *getDestType() const { return DestType.get(); }
-  /// As written; as resolved: sem::destType() (F-S3b).
-  TurfTypePtr getDestTypePtr() const { return DestType; }
+  const TypeReprPtr &getDestTypePtr() const { return DestType; }
   const ExprAST *getOperand() const { return Operand.get(); }
 
   llvm::Value *codegen() override;

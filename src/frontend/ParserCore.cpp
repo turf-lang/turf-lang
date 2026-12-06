@@ -378,13 +378,13 @@ static std::string TakeSizeParamDim() {
 
 // Wraps Base in one array dimension: a number, `[]` (-1), or a size
 // parameter's name.
-static TurfTypePtr WrapArrayDim(TurfTypePtr Base, const std::pair<int, std::string> &Dim) {
-  if (!Dim.second.empty())
-    return std::make_shared<ArrayType>(std::move(Base), Dim.second);
-  return makeArrayType(std::move(Base), Dim.first);
+static TypeReprPtr WrapArrayDim(TypeReprPtr Base, const std::pair<int, std::string> &Dim) {
+  SourceLocation Loc = Base->loc();
+  return std::make_shared<ArrayTypeRepr>(std::move(Base), Dim.second.empty() ? Dim.first : -1,
+                                         Dim.second, std::move(Loc));
 }
 
-static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base);
+static TypeReprPtr ParseTrailingArrayDims(TypeReprPtr Base);
 
 // LG-1: if the '<' at CurTok opens a list of type-shaped tokens that closes
 // with its '>', the kind of the token after that '>' (0 otherwise), and in
@@ -470,10 +470,10 @@ static bool ParenIsArgumentListAt(size_t At) {
 // generic type (`List<int>`) and the expression-position spellings
 // `List<int>::default()` (LG-1) and `identity::<int>` (LG-2), so all three
 // read type arguments the same way. False after reporting an error.
-bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs) {
+bool ParseTypeArgList(std::vector<TypeReprPtr> &TypeArgs) {
   getNextToken(); // consume '<'
   while (true) {
-    TurfTypePtr Arg = ParseType();
+    TypeReprPtr Arg = ParseType();
     if (!Arg)
       return false;
     TypeArgs.push_back(std::move(Arg));
@@ -518,7 +518,9 @@ bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs) {
   return true;
 }
 
-TurfTypePtr ParseType() {
+TypeReprPtr ParseType() {
+  // Where this type starts: every TypeRepr built below records it.
+  const SourceLocation TypeStart = Lex().CurLoc;
   // Recurses into itself directly (generic type args, `!T` error unions,
   // pointer types) without going back through ParseExpression(), so it needs
   // its OWN recursion guard: a deeply nested `list<list<list<...>>>` would
@@ -540,10 +542,10 @@ TurfTypePtr ParseType() {
   // annotations, struct/error-variant fields).
   if (Parser().CurTok == '!') {
     getNextToken(); // consume '!'
-    TurfTypePtr SuccessType = ParseType();
+    TypeReprPtr SuccessType = ParseType();
     if (!SuccessType)
       return nullptr;
-    return std::make_shared<TurfErrorUnionType>(std::move(SuccessType));
+    return std::make_shared<ErrorUnionTypeRepr>(std::move(SuccessType), TypeStart);
   }
 
   // `&T` -- a compiler-guaranteed non-null safe reference -- and `&?T` -- a
@@ -573,7 +575,7 @@ TurfTypePtr ParseType() {
           .raise();
       return nullptr;
     }
-    TurfTypePtr Elem = ParseType();
+    TypeReprPtr Elem = ParseType();
     if (!Elem)
       return nullptr;
     if (Parser().CurTok != ')') {
@@ -589,7 +591,7 @@ TurfTypePtr ParseType() {
                   "I accept parentheses in a type only around an array of references "
                   "or of functions, so I expected a `[` after the `)`.",
                   "Remove the parentheses around a single type and write `" +
-                      Elem->getName() + "`.")
+                      Elem->spelling() + "`.")
           .raise();
       return nullptr;
     }
@@ -603,12 +605,13 @@ TurfTypePtr ParseType() {
       IsNullable = true;
       getNextToken(); // consume '?'
     }
-    TurfTypePtr Pointee = ParseType();
+    TypeReprPtr Pointee = ParseType();
     if (!Pointee)
       return nullptr;
-    if (IsNullable)
-      return std::make_shared<TurfNullableReferenceType>(std::move(Pointee));
-    return std::make_shared<TurfReferenceType>(std::move(Pointee));
+    return std::make_shared<PointerTypeRepr>(IsNullable
+                                                 ? PointerTypeRepr::Which::NullableReference
+                                                 : PointerTypeRepr::Which::Reference,
+                                             std::move(Pointee), TypeStart);
   }
 
   // Function-value type: fn(T1, T2, ...): RetType -- e.g. the `f` parameter
@@ -625,10 +628,10 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume '('
-    std::vector<TurfTypePtr> ParamTypes;
+    std::vector<TypeReprPtr> ParamTypes;
     if (Parser().CurTok != ')') {
       while (true) {
-        TurfTypePtr ParamTy = ParseType();
+        TypeReprPtr ParamTy = ParseType();
         if (!ParamTy)
           return nullptr;
         ParamTypes.push_back(std::move(ParamTy));
@@ -649,10 +652,11 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume ':'
-    TurfTypePtr RetType = ParseType();
+    TypeReprPtr RetType = ParseType();
     if (!RetType)
       return nullptr;
-    return std::make_shared<FuncType>(std::move(RetType), std::move(ParamTypes));
+    return std::make_shared<FunctionTypeRepr>(std::move(ParamTypes), std::move(RetType),
+                                              TypeStart);
   }
 
   if (Parser().CurTok != TOK_IDENTIFIER && Parser().CurTok != TOK_TYPE_INT &&
@@ -670,6 +674,7 @@ TurfTypePtr ParseType() {
   // the same way.
   const bool IsBuiltinType = Parser().CurTok != TOK_IDENTIFIER;
   std::string BaseName;
+  SourceLocation NameLoc = Lex().CurLoc;
   if (Parser().CurTok == TOK_TYPE_INT)
     BaseName = "int";
   else if (Parser().CurTok == TOK_TYPE_INT32)
@@ -687,7 +692,7 @@ TurfTypePtr ParseType() {
   else if (Parser().CurTok == TOK_PTR) {
     // `ptr` is a terminal type — no generics, no arrays (for now)
     getNextToken(); // consume 'ptr'
-    return TurfPtr();
+    return std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Ptr, TypeStart);
   }
   else if (Parser().CurTok == TOK_GUESS) {
     // `guess` is a terminal type-position placeholder (FREEZE.md §6.3)
@@ -712,7 +717,7 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume 'guess'
-    return TurfGuess();
+    return std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, TypeStart);
   }
   else
     BaseName = Lex().IdentifierStr; // user-defined
@@ -723,7 +728,7 @@ TurfTypePtr ParseType() {
   // BaseName parsed above was actually the module qualifier; re-bind it to
   // the real type name that follows '::', and carry the qualifier forward
   // into the NamedType/GenericType built below. The Resolver validates it
-  // (Resolver::validateModuleQualifier(), reached from validateNamedType())
+  // (Resolver::validateModuleQualifier(), reached from resolveWritten())
   // after its first pass has registered every module, which cannot be known
   // here while the program is still being parsed.
   std::string ModuleQualifier;
@@ -737,20 +742,21 @@ TurfTypePtr ParseType() {
     // identity (ModuleKeyFor(), ParserModule.cpp).
     ModuleQualifier = ModuleKeyFor(BaseName);
     BaseName = Lex().IdentifierStr;
+    NameLoc = Lex().CurLoc;
     getNextToken();
   }
 
   // Check for generic parameter: BaseName<T1, T2, ...>
   if (Parser().CurTok == '<' && !IsBuiltinType) {
-    std::vector<TurfTypePtr> TypeArgs;
+    std::vector<TypeReprPtr> TypeArgs;
     if (!ParseTypeArgList(TypeArgs))
       return nullptr;
     // Arrays of generics are rare but allowed: parse trailing [N]
-    TurfTypePtr GenBase =
-        std::make_shared<GenericType>(BaseName, std::move(TypeArgs), ModuleQualifier);
+    TypeReprPtr GenBase = std::make_shared<NamedTypeRepr>(
+        ModuleQualifier, BaseName, std::move(TypeArgs), TypeStart, NameLoc);
     while (Parser().CurTok == '*') {
       getNextToken();
-      GenBase = std::make_shared<TurfPointerType>(GenBase);
+      GenBase = std::make_shared<PointerTypeRepr>(PointerTypeRepr::Which::Raw, GenBase, TypeStart);
     }
     std::vector<std::pair<int, std::string>> GenArraySizes;
     while (Parser().CurTok == '[') {
@@ -785,29 +791,25 @@ TurfTypePtr ParseType() {
     return GenBase;
   }
 
-  // Primitive / named type
-  TurfTypePtr Base;
-  if (BaseName == "int")
-    Base = TurfInt();
-  else if (BaseName == "int32")
-    Base = TurfInt32();
-  else if (BaseName == "double")
-    Base = TurfDouble();
-  else if (BaseName == "bool")
-    Base = TurfBool();
-  else if (BaseName == "char")
-    Base = TurfChar();
-  else if (BaseName == "string")
-    Base = TurfString();
-  else if (BaseName == "void")
-    Base = TurfVoid();
-  else {
-    Base = std::make_shared<NamedType>(BaseName, ModuleQualifier);
-  }
+  // Primitive / named type. A keyword followed by `::` is a module
+  // qualifier like any other name (ModuleQualifier is set), never the
+  // keyword's type.
+  TypeReprPtr Base;
+  using Which = BuiltinTypeRepr::Which;
+  static const std::pair<const char *, Which> Keywords[] = {
+      {"int", Which::Int},   {"int32", Which::Int32},   {"double", Which::Double},
+      {"bool", Which::Bool}, {"char", Which::Char},     {"string", Which::String},
+      {"void", Which::Void}};
+  for (const auto &[Word, W] : Keywords)
+    if (BaseName == Word)
+      Base = std::make_shared<BuiltinTypeRepr>(W, TypeStart);
+  if (!Base)
+    Base = std::make_shared<NamedTypeRepr>(ModuleQualifier, BaseName,
+                                           std::vector<TypeReprPtr>{}, TypeStart, NameLoc);
 
   while (Parser().CurTok == '*') {
     getNextToken();
-    Base = std::make_shared<TurfPointerType>(Base);
+    Base = std::make_shared<PointerTypeRepr>(PointerTypeRepr::Which::Raw, Base, TypeStart);
   }
 
   return ParseTrailingArrayDims(std::move(Base));
@@ -816,7 +818,7 @@ TurfTypePtr ParseType() {
 // The `[N]` / `[]` suffixes after an element type: int[5], int[5][10], and
 // int[] (an unsized slice parameter, size -1). Returns Base unchanged when
 // none follow.
-static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base) {
+static TypeReprPtr ParseTrailingArrayDims(TypeReprPtr Base) {
   std::vector<std::pair<int, std::string>> ArraySizes;
   while (Parser().CurTok == '[') {
     getNextToken(); // eat '['
@@ -880,13 +882,13 @@ static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base) {
  * this on types parsed for a variable/field/parameter position, never on the
  * return-type ParseType() call.
  */
-bool isDisallowedVoidType(const TurfType *T) {
+bool isDisallowedVoidType(const TypeRepr *T) {
   if (!T)
     return false;
-  if (T->isVoid())
+  if (isVoidRepr(T))
     return true;
-  if (isArrayType(T))
-    return isDisallowedVoidType(getArrayElementType(T));
+  if (const auto *A = reprAs<ArrayTypeRepr>(T))
+    return isDisallowedVoidType(A->element().get());
   return false;
 }
 
@@ -1159,7 +1161,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     }
     getNextToken(); // eat '('
     SourceLocation TypeLoc = Lex().CurLoc;
-    TurfTypePtr Ty = ParseType();
+    TypeReprPtr Ty = ParseType();
     if (!Ty)
       return nullptr;
     TypeLoc.EndLine = Lex().PrevTokEndLine;
@@ -1237,12 +1239,12 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // where the type is used, in its type-position spelling. Taken only when
     // the list closes with `>` immediately followed by `::`
     // (TypeArgsThenScopeAhead()); otherwise this '<' is less-than.
-    TurfTypePtr LeftType;
+    TypeReprPtr LeftType;
     if (Parser().CurTok == '<' && !Parser().InPatternHeader && TypeArgsThenScopeAhead()) {
-      std::vector<TurfTypePtr> TypeArgs;
+      std::vector<TypeReprPtr> TypeArgs;
       if (!ParseTypeArgList(TypeArgs))
         return nullptr;
-      LeftType = std::make_shared<GenericType>(IdName, std::move(TypeArgs));
+      LeftType = std::make_shared<NamedTypeRepr>("", IdName, std::move(TypeArgs), IdLoc, IdLoc);
     }
 
     // LG-7: `identity<int>(3)`, a generic function's type arguments without
@@ -1336,7 +1338,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
       // three-name chain below (`Module::Name::member`), with the type
       // arguments on the middle name.
       if (Parser().CurTok == '<' && !Parser().InPatternHeader && TypeArgsThenScopeAhead()) {
-        std::vector<TurfTypePtr> TypeArgs;
+        std::vector<TypeReprPtr> TypeArgs;
         if (!ParseTypeArgList(TypeArgs))
           return nullptr;
         getNextToken(); // eat '::' (TypeArgsThenScopeAhead() saw it)
@@ -1348,8 +1350,8 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
             IdLoc, RightName, RightLoc, Lex().IdentifierStr, Lex().CurLoc,
             /*ModuleQualifier=*/IdName);
         getNextToken(); // eat the member name
-        Node->LeftType =
-            std::make_shared<GenericType>(RightName, std::move(TypeArgs), IdName);
+        Node->LeftType = std::make_shared<NamedTypeRepr>(IdName, RightName, std::move(TypeArgs),
+                                                         IdLoc, RightLoc);
         return Node;
       }
 

@@ -3,6 +3,7 @@
 
 #include "frontend/ASTVisitor.h"
 #include "frontend/Lexer.h"
+#include "frontend/TypeRepr.h"
 #include "resolve/ResolverSymbolTable.h" // VariableSymbol — LLVM-free, safe to include here
 #include "sema/Types.h"
 #include "llvm/IR/Value.h"

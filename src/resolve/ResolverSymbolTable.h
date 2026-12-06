@@ -383,6 +383,9 @@ public:
                         std::shared_ptr<TurfUserErrorType> ET) {
     return TypeRegistry_.replaceErrorType(Name, Loc, std::move(ET));
   }
+  bool isErrorTypeDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const {
+    return TypeRegistry_.isErrorTypeDeclaredAt(Name, Loc);
+  }
   std::shared_ptr<TurfUserErrorType> lookupErrorType(const std::string& Name) const {
     return TypeRegistry_.lookupErrorType(Name);
   }

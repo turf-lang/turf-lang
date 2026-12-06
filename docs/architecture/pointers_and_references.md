@@ -657,12 +657,13 @@ the parse-time flattening (2.2) means it never sees an `UnsafeBlockExprAST` at
 the top level.
 
 **Generic substitution must rebuild the right pointer kind.** A generic
-declaration's `NamedType("T")` placeholders become `TurfGenericParamType`s
-(`substituteTypeParams()`, `src/resolve/ResolverCore.cpp`), and a monomorphization
-replaces them with concrete types (`Monomorphize::substituteConcreteTypes()`,
-`src/sema/Monomorphize.cpp`; the TypeChecker's `substituteReturnType()` in
-`src/sema/TypeCheckerCall.cpp` is a thin wrapper over it). All three call the one
-shared walker `TypeWalk::substitute()` (`src/sema/TypeWalk.cpp`), which checks
+declaration's written `T` is a `TurfGenericParamType` from the moment the
+Resolver resolves it (`Resolver::resolveWritten()`, F-S3b), and a
+monomorphization replaces it with a concrete type
+(`Monomorphize::substituteConcreteTypes()`, `src/sema/Monomorphize.cpp`; the
+TypeChecker's `substituteReturnType()` in `src/sema/TypeCheckerCall.cpp` is a thin
+wrapper over it). Both call the one shared walker `TypeWalk::substitute()`
+(`src/sema/TypeWalk.cpp`), which checks
 `TurfReferenceType` and `TurfNullableReferenceType` **before** the plain
 `TurfPointerType` branch. Because both are subclasses of `TurfPointerType`, a
 combined check would match them and silently rebuild a plain `T*`, turning a

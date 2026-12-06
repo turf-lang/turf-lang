@@ -445,6 +445,7 @@ add_library(turfcore STATIC
   src/frontend/ParserDecl.cpp
   src/frontend/TestRegistry.cpp
   src/frontend/ParserModule.cpp
+  src/frontend/TypeRepr.cpp
   src/tooling/PackageGraph.cpp
   src/slm/Sandbox.cpp
   ${TURF_SLM_ENGINE_SOURCE}

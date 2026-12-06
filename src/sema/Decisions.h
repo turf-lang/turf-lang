@@ -125,6 +125,25 @@ inline bool isIntrinsic(const FuncCallExprAST &N, BareIntrinsic I) { return reso
 // Unresolved until then, and in a clone until it is resolved. A tool
 // reads it through the facade (AnalysisResult::scopeKindOf()).
 inline ScopeAccessKind resolvedKind(const ScopeAccessExprAST &N) { return ReadModel().scopeKind(N.getNodeID()); }
+/// The TypeIdentity the `Left` of `[Q::]Left::Right` names, when the
+/// Resolver resolved it to a type (Resolver::resolveScopeLeftType(),
+/// F-S3b); a clone with none of its own answers its original's. Null
+/// otherwise -- the node's getLeftName() is the spelling, never rewritten.
+inline const std::string *leftTypeIdentity(const ScopeAccessExprAST &N) {
+  if (const auto *Id = ReadModel().leftIdentity(N.getNodeID()))
+    return Id;
+  return N.getClonedFrom() ? ReadModel().leftIdentity(N.getClonedFrom()) : nullptr;
+}
+inline void setLeftTypeIdentity(const ScopeAccessExprAST &N, std::string Id) {
+  WriteModel().setLeftIdentity(N.getNodeID(), std::move(Id));
+}
+/// `Left` as the passes after the Resolver read it: its TypeIdentity when
+/// it names a type, else as written (a module, an enum the Resolver reads
+/// otherwise, nothing yet).
+inline const std::string &leftName(const ScopeAccessExprAST &N) {
+  const auto *Id = leftTypeIdentity(N);
+  return Id ? *Id : N.getLeftName();
+}
 inline void setResolvedKind(const ScopeAccessExprAST &N, ScopeAccessKind K) { WriteModel().setScopeKind(N.getNodeID(), K); }
 /// Set by the Resolver on a bare `ErrorType::Variant` that is a direct
 /// operand of `==`/`!=` or the head of a pattern, where only the variant's
@@ -418,10 +437,10 @@ inline void setResolvedVar(const BindingPatternExprAST &N, std::shared_ptr<Varia
 }
 
 // ── Types written at a node (F-S3b, issue #375) ─────────────────────────────
-// The parser's type objects stay as written; what the Resolver resolved one
-// to is recorded here, in the slot of the node it is written at. A reader that
-// wants the meaning asks these; one that wants the spelling (a formatter,
-// ASTDiff, a "written here" span) reads the node.
+// The AST holds type syntax (TypeRepr, F-S3b stage 2); what the Resolver
+// resolved a written type to is recorded here, in the slot of the node it is
+// written at. A reader that wants the meaning asks these; one that wants the
+// spelling (a formatter, ASTDiff, a "written here" span) reads the node.
 namespace TypeSlot {
 constexpr size_t Own = 0;  ///< the node's one written type (`x: T`, `to T`, `sizeof(T)`, ...)
 constexpr size_t Left = 1; ///< ScopeAccessExprAST: the `List<int>` of `List<int>::default()`
@@ -429,8 +448,9 @@ constexpr size_t Left = 1; ///< ScopeAccessExprAST: the `List<int>` of `List<int
 constexpr size_t listed(size_t I) { return 2 + I; }
 } // namespace TypeSlot
 
-/// What @p Written, the type written in @p Slot of @p N, resolved to; @p
-/// Written itself when nothing was recorded.
+/// What @p Written, the type written in @p Slot of @p N, resolved to; when
+/// nothing was recorded (a node the Resolver never reached, DX-8), the type
+/// the syntax builds unresolved (lowerSyntax()).
 ///
 /// A clone (CloneExprAST()) with nothing of its own recorded answers what its
 /// original resolved to: the clone copies the original's types as written, and
@@ -441,20 +461,25 @@ constexpr size_t listed(size_t I) { return 2 + I; }
 /// sharing the template's rewritten type objects used to give it before
 /// F-S3b. The Monomorphizer records a clone's own substituted types under
 /// the clone's id, which comes first.
-inline TurfTypePtr resolvedWritten(const ExprAST &N, size_t Slot, const TurfTypePtr &Written) {
+inline TurfTypePtr recordedWritten(const ExprAST &N, size_t Slot) {
   if (auto Resolved = ReadModel().resolvedWritten(N.getNodeID(), Slot))
     return Resolved;
   if (N.getClonedFrom())
     if (auto Original = ReadModel().resolvedWritten(N.getClonedFrom(), Slot))
       return Original;
-  return Written;
+  return nullptr;
+}
+inline TurfTypePtr resolvedWritten(const ExprAST &N, size_t Slot, const TypeReprPtr &Written) {
+  if (auto Recorded = recordedWritten(N, Slot))
+    return Recorded;
+  return lowerSyntax(Written);
 }
 inline void setResolvedWritten(const ExprAST &N, size_t Slot, TurfTypePtr Ty) {
   WriteModel().setResolvedWritten(N.getNodeID(), Slot, std::move(Ty));
 }
 /// A list of written types (`::<A, B>`), each resolved.
 inline std::vector<TurfTypePtr> resolvedWrittenList(const ExprAST &N,
-                                                    const std::vector<TurfTypePtr> &Written) {
+                                                    const std::vector<TypeReprPtr> &Written) {
   std::vector<TurfTypePtr> Out;
   Out.reserve(Written.size());
   for (size_t I = 0; I < Written.size(); ++I)
@@ -522,16 +547,39 @@ inline const VariableSymbol *getResolvedSymbol(const VarDeclExprAST &N) { return
 /// substituted.
 inline const std::vector<LambdaCapture> &captures(const FuncDefExprAST &N) { return ReadModel().captures(N.getNodeID()); }
 inline std::vector<LambdaCapture> &mutCaptures(const FuncDefExprAST &N) { return WriteModel().capturesFor(N.getNodeID()); }
+/// The name the function is registered, looked up and mangled under: a
+/// method's with its receiver's TypeIdentity (`m::Pt.twice` for `fn
+/// Pt.twice()` on an imported `m::Pt`, which Pass 1b records, F-S3b), else
+/// the declaration's own getName() -- as written, or as the Monomorphizer
+/// named an instantiation.
+inline const std::string &functionName(const FuncDefExprAST &N) {
+  if (const auto *Recorded = ReadModel().functionName(N.getNodeID()))
+    return *Recorded;
+  return N.getName();
+}
+inline void setFunctionName(const FuncDefExprAST &N, std::string Name) {
+  WriteModel().setFunctionName(N.getNodeID(), std::move(Name));
+}
+/// The name a message shows: an instantiation's template's (`Box.get`, not
+/// `Box.get_gen1_int`), else functionName().
+inline const std::string &sourceName(const FuncDefExprAST &N) {
+  return N.hasSourceName() ? N.getSourceName() : functionName(N);
+}
 inline TurfTypePtr returnTypePtr(const FuncDefExprAST &N) {
   auto Resolved = ReadModel().declaredType(N.getNodeID());
-  return Resolved ? Resolved : N.getWrittenReturnTypePtr();
+  return Resolved ? Resolved : lowerSyntax(N.getWrittenReturnTypePtr());
 }
 /// The parameters, their types resolved when the Resolver recorded that in
 /// the SemanticModel (a generic function's `T` as its open parameter,
-/// F-S3), else as written.
-inline const std::vector<ParamDecl> &params(const FuncDefExprAST &N) {
-  const auto *Resolved = ReadModel().params(N.getNodeID());
-  return Resolved ? *Resolved : N.getWrittenParams();
+/// F-S3), else as the syntax builds them unresolved (lowerSyntax()).
+inline std::vector<ParamDecl> params(const FuncDefExprAST &N) {
+  if (const auto *Resolved = ReadModel().params(N.getNodeID()))
+    return *Resolved;
+  std::vector<ParamDecl> Out;
+  Out.reserve(N.getWrittenParams().size());
+  for (const auto &P : N.getWrittenParams())
+    Out.push_back({lowerSyntax(P.Type), P.Name, P.Loc, P.TypeLoc});
+  return Out;
 }
 /// Records the parameters and return type with their types resolved.
 inline void setResolvedSignature(const FuncDefExprAST &N, std::vector<ParamDecl> P, TurfTypePtr Ret) {

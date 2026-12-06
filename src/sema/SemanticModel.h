@@ -25,7 +25,8 @@
 #include <unordered_map>
 #include <vector>
 
-struct ParamDecl; // frontend/ASTDecl.h
+template <class TypeT> struct BasicParamDecl; // frontend/ASTDecl.h
+using ParamDecl = BasicParamDecl<TurfTypePtr>;
 
 struct ResolverConstantSymbol;
 struct ResolverFunctionSymbol;
@@ -187,6 +188,25 @@ public:
   }
   void setScopeKind(uint64_t NodeId, ScopeAccessKind K) { ScopeKinds_[NodeId] = K; }
 
+  // The TypeIdentity the `Left` of a `[Q::]Left::Right` was resolved to
+  // (F-S3b); null when it was not resolved to a type.
+  const std::string *leftIdentity(uint64_t NodeId) const {
+    auto It = LeftIdentities_.find(NodeId);
+    return It != LeftIdentities_.end() ? &It->second : nullptr;
+  }
+  void setLeftIdentity(uint64_t NodeId, std::string Id) { LeftIdentities_[NodeId] = std::move(Id); }
+
+  // The name a method declaration is registered, looked up and mangled
+  // under once its receiver is resolved (`m::Pt.twice` for `fn Pt.twice()`
+  // in a file that imports m's Pt; F-S3b); null for any other function.
+  const std::string *functionName(uint64_t NodeId) const {
+    auto It = FunctionNames_.find(NodeId);
+    return It != FunctionNames_.end() ? &It->second : nullptr;
+  }
+  void setFunctionName(uint64_t NodeId, std::string Name) {
+    FunctionNames_[NodeId] = std::move(Name);
+  }
+
   // The module a method call's base names (`io` in `io.printline(...)`).
   const std::string &moduleName(uint64_t NodeId) const;
   void setModuleName(uint64_t NodeId, std::string Name) { ModuleNames_[NodeId] = std::move(Name); }
@@ -296,6 +316,8 @@ private:
   std::unordered_map<uint64_t, const ResolverConstantSymbol *> Constants_;
   std::unordered_map<uint64_t, ScopeAccessKind> ScopeKinds_;
   std::unordered_map<uint64_t, std::string> ModuleNames_;
+  std::unordered_map<uint64_t, std::string> LeftIdentities_;
+  std::unordered_map<uint64_t, std::string> FunctionNames_;
   std::unordered_map<uint64_t, uint16_t> Facts_;
   std::unordered_map<uint64_t, TurfTypePtr> RoleTypes_;
   std::unordered_map<uint64_t, std::vector<TurfTypePtr>> FieldTypes_;

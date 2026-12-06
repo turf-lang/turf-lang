@@ -361,9 +361,9 @@ checkStructLayoutAcyclicity();      // by-value containment cycles
 
 Pass 1 looks only at top-level declarations, never inside a function body.
 It registers each type under its identity (the modules document, section 2.6),
-resolves the type spellings written in struct fields and signatures (into new
-types it registers or records, never into the parsed ones: section 4,
-*Written types and what they mean*), and registers every function signature (`registerFunctionSignature()`), every
+resolves the types written in struct fields and signatures from their syntax
+(into semantic types it registers or records: section 4, *Written types and
+what they mean*), and registers every function signature (`registerFunctionSignature()`), every
 `pub immut` constant, and every import. Pass 2 then visits everything
 through the `ASTVisitor` interface. With `RecoverPerDeclaration` set (the
 analysis facade does this) each top-level node gets its own recovery point.
@@ -398,16 +398,16 @@ show (`struct A<T> { val: T }` instantiated as `A<B>` where `B` holds an `A<B>`)
 
 ### Generic parameters are marked during hoisting
 
-`ParseType()` cannot tell that a bare `T` in `fn<T> identity(x: T): T` names
-the function's own type parameter and not a struct; it emits `NamedType("T")`.
-When a generic signature is captured into its symbol-table entry
-(`buildFunctionSymbol()`, called from `registerFunctionSignature()`),
-`substituteTypeParams()` rewrites those names into `TurfGenericParamType`,
-recursing through pointers, references, arrays, `!T` and generic arguments.
-It is a thin wrapper over the shared walker `TypeWalk::substitute()`
-(section 7). From then on overload resolution, the TypeChecker and the
-Monomorphizer all see a real parameter type and never re-derive "is this name
-a type parameter".
+The syntax cannot tell that a bare `T` in `fn<T> identity(x: T): T` names the
+function's own type parameter and not a struct: `ParseType()` builds the name
+`T`. The Resolver knows the declaration's parameters, and resolving the
+signature (pass 1b, section 4) makes each one a `TurfGenericParamType`,
+through pointers, references, arrays, `!T`, function types and generic
+arguments. The signature captured into the symbol-table entry
+(`buildFunctionSymbol()`) is that one, so overload resolution, the
+TypeChecker and the Monomorphizer all see a real parameter type and never
+re-derive "is this name a type parameter". A `NamedType` is never a type
+parameter.
 
 The declaration itself keeps the type as written. Pass 2 records the
 resolved, substituted types in the `SemanticModel` (`setResolvedSignature()`
@@ -490,33 +490,56 @@ the Monomorphizer, which builds it, asks what was decided about the original.
 
 ### Written types and what they mean
 
-A type object the parser builds is never modified (F-S3b, INV-TYPE-4,
-`docs/development/changes/F-S3b.md`). Resolution does not rewrite a parsed
-`NamedType("Node")` into `json::Node`: it builds a new type
-(`NamedType::resolvedAs()`, `GenericType::withResolvedBase()`, through
-`TypeWalk::mapNamed()`, which returns the same object when nothing in it
-changed) and records it where the type is written:
+The AST holds type syntax only (F-S3b, INV-TYPE-4,
+`docs/development/changes/F-S3b.md`). `ParseType()` builds a `TypeRepr`
+(`src/frontend/TypeRepr.h`): a builtin keyword, a name (`Node`, `json::Node`,
+`List<int>`, with its module as written), a pointer or reference, an array, a
+function type or `!T`, each with the source location it starts at. A
+`TypeRepr` is never resolved and never changes; a monomorphized clone shares
+its template's. What a written type means is a `TurfType`, which only the
+Resolver builds from the syntax and which is recorded where the type is
+written:
 
 | Written at | Resolved type is | Read with |
 |---|---|---|
 | a variable, array, cast, `sizeof`, struct pattern | the node's slot in the model | `sem::declaredTypePtr()`, `sem::elementType()`, `sem::destType()`, `sem::typeArg()`, `sem::patternType()` |
 | `::<A, B>` type arguments, `List<int>::` | the node's listed and left slots | `sem::resolvedWrittenList()`, `sem::leftType()` |
 | a function's or an extern's signature | the model, and the function symbol built from it | `sem::params()`, `sem::returnTypePtr()`, `sem::externParams()` |
-| a struct's fields, an error's payloads | the registered `TurfStructType`/`TurfUserErrorType`, replaced by a new one | `resolvedFieldsOf()`, `resolvedVariantsOf()` |
+| a struct's fields, an error's payloads | the registered `TurfStructType`/`TurfUserErrorType` | `resolvedFieldsOf()`, `resolvedVariantsOf()` |
+| the `Left` of `Left::Right` | the node's entry in the model | `sem::leftName()`, `sem::leftTypeIdentity()` |
+| a method's receiver (`fn Pt.twice()`) | the function's name in the model (`m::Pt.twice`) | `sem::functionName()`, `sem::sourceName()` |
 
 A reader that wants what a type means asks these; one that wants what the
-source wrote (the formatter, `ASTDiff`, a tool's spans and hover text) reads
-the node, which keeps the spelling. Resolution is incremental: pass 1b resolves
-silently, pass 2 validates the type resolved so far and records the result,
-which is the same chain the in-place rewrite used to be, without a second
-holder of the object ever being needed to see the change.
+source wrote (the formatter, `ASTDiff`, turf-lsp's spans and hover text) reads
+the node. A node the Resolver never reached (DX-8 recovery) answers the type
+its syntax builds unresolved, `lowerSyntax()`.
+
+Two functions build every semantic type from syntax.
+`Resolver::resolveSilently()` resolves each name it can and reports nothing:
+pass 1b uses it for the declarations' types, and a cast's destination is
+read with it. `Resolver::resolveWritten()` checks the positions a type is
+validated at (one pointer level, the array dimensions, a function type's
+parameters and return type, a generic type's base, argument count and
+arguments) and reports an unknown, ambiguous, private or not-imported name.
+Each unqualified name in the enclosing declaration's type parameters becomes
+a `TurfGenericParamType`. Pass 1b keeps what it resolved by syntax node
+(`Pass1bResolved_`), and pass 2 takes those as resolved: the same
+diagnostics as when pass 1b marked the type object itself.
 
 A monomorphized clone is resolved in its template's module with bare
-spellings taken as the call site's (`resolveMonomorphizedClone()`), so a
-spelling the template wrote must reach it already resolved. A clone with no
-entry of its own answers its original's (`sem::resolvedWritten()` falls back
-through `getClonedFrom()`), and the Monomorphizer records the substituted ones
-under the clone's ids.
+spellings taken as the call site's (`resolveMonomorphizedClone()`), so its
+types must reach it resolved. The Monomorphizer records the substituted ones
+under the clone's ids (a struct instantiation's fields too, until the clone is
+registered), a clone with no entry of its own answers its original's
+(`sem::resolvedWritten()` falls back through `getClonedFrom()`), and the
+Resolver only checks them (`checkResolvedType()`).
+
+Semantic types are values and are interned (`TypeTable`, `src/sema/Types.h`).
+A name (`NamedType`, which holds a `TypeIdentity` and nothing else), a generic
+instantiation, a pointer or reference, an array, a function type, `!T`, a type
+parameter and a size value are built only by the table, once for each
+structure: two equal types are one object. The primitives are singletons, and
+a struct, enum, machine or error type is its declaration's registry entry.
 
 ### One type-inference engine
 

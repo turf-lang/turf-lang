@@ -317,7 +317,7 @@ bool TypeChecker::checkPattern(
     const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
     const TurfUserErrorType *ET = nullptr;
     if (Head && Symbols())
-      if (auto T = Symbols()->LookupType(Head->getLeftName()))
+      if (auto T = Symbols()->LookupType(sem::leftName(*Head)))
         ET = dynamic_cast<const TurfUserErrorType *>(T.get());
     const ErrorVariantInfo *Info = ET ? ET->getVariantInfo(Head->getRightName()) : nullptr;
     if (!Info) // The Resolver already reported an unknown type or variant.

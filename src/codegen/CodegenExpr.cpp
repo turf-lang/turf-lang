@@ -704,9 +704,9 @@ Value *CastExprAST::codegen() {
     // But since CastExprAST only uses dynamic_cast and getName, we can just use a trick
     // to keep it compatible with TurfTypePtr.
     if (auto *Ptr = dynamic_cast<const TurfPointerType*>(ExprTy))
-      SrcType = std::make_shared<TurfPointerType>(Ptr->getPointee());
+      SrcType = TypeTable::pointer(Ptr->getPointee());
     else if (ExprTy->isNamed("void*"))
-      SrcType = std::make_shared<TurfPointerType>(TurfVoid());
+      SrcType = TypeTable::pointer(TurfVoid());
     else if (ExprTy->isEnum()) {
       // Preserve the enum type pointer directly so isEnum() checks work below.
       SrcType = Symbols()->LookupType(ExprTy->getName());

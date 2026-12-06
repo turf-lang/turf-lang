@@ -229,7 +229,9 @@ public:
   TURF_SPAN_NAME(visitVariable, VariableExprAST, getLoc, getName)
   TURF_SPAN_NAME(visitBindingPattern, BindingPatternExprAST, getLoc, getName)
   TURF_SPAN_NAME(visitVarDecl, VarDeclExprAST, getNameLoc, getName)
-  TURF_SPAN_NAME(visitFuncDef, FuncDefExprAST, getNameLoc, getName)
+  void visitFuncDef(FuncDefExprAST &Node) override {
+    set(Node.getNameLoc(), sem::functionName(Node).size());
+  }
   TURF_SPAN_NAME(visitExternFuncDecl, ExternFuncDeclExprAST, getNameLoc,
                  getName)
   TURF_SPAN_NAME(visitMethodCall, MethodCallExprAST, getNameLoc, getMethod)
@@ -928,7 +930,7 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       for (const auto &AST : I->Program) {
         Decls.push_back(AST.get());
         if (const auto *F = dynamic_cast<const FuncDefExprAST *>(AST.get()))
-          HasMain |= F->getName() == "main";
+          HasMain |= sem::functionName(*F) == "main";
       }
       UnusedDecls::report(Decls, HasMain);
     }
@@ -969,9 +971,9 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
       // The name codegen gives it (FuncDefExprAST::codegen(); the analysed
       // file is never a module), so allPathsRecurse() can tell a call to
       // itself from a call to a same-named overload.
-      std::string Mangled = F->getName();
+      std::string Mangled = sem::functionName(*F);
       if (Mangled != "main") {
-        Mangled = "turf_" + sanitizeSymbolName(F->getName());
+        Mangled = "turf_" + sanitizeSymbolName(sem::functionName(*F));
         for (const auto &P : sem::params(*F))
           if (P.Type)
             Mangled += "_" + P.Type->getMangledName();
@@ -979,9 +981,9 @@ AnalysisResult analyze(const std::vector<SourceBuffer> &Buffers,
 
       g_recoverActive = true;
       try {
-        auto Cfg = CFGBuilder().buildCFG(F->getName(), sem::returnTypePtr(*F),
+        auto Cfg = CFGBuilder().buildCFG(sem::functionName(*F), sem::returnTypePtr(*F),
                                          F->getBodyMut(), F->getLoc(), Mangled);
-        runFunctionFlowPasses(*Cfg, F->getName(), F->getLoc(), {});
+        runFunctionFlowPasses(*Cfg, sem::functionName(*F), F->getLoc(), {});
       } catch (const RecoverUnwind &) {
       }
       g_recoverActive = false;

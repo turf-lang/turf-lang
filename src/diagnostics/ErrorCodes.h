@@ -463,7 +463,7 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     // EmitDefaultValue()).
     {ErrCode::DefaultThroughReferenceCycle, "DefaultThroughReferenceCycleError", "No default through a reference cycle", SLM::ErrorCategory::DECLARATION},
     // `S<int>` on a struct that declares no type parameters, or `Box<int,
-    // int>` on one that declares one (ResolverDecl.cpp's validateNamedType()).
+    // int>` on one that declares one (ResolverDecl.cpp's resolveWritten()).
     {ErrCode::WrongTypeArgumentCount, "WrongTypeArgumentCountError", "Wrong number of type arguments", SLM::ErrorCategory::DECLARATION},
     // `"abc" to int`, `"x" to double`, `"Purple" to Color`: a string literal
     // that the run-time conversion would always reject
