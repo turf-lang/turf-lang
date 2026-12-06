@@ -1449,7 +1449,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         const auto &Cand = ArityMatches.front();
         if (Cand && Cand->Decl &&
             OnlyBadArg < static_cast<int>(sem::params(*Cand->Decl).size())) {
-          const ParamDecl &P = sem::params(*Cand->Decl)[OnlyBadArg];
+          const ParamDecl P = sem::params(*Cand->Decl)[OnlyBadArg];
           if (P.TypeLoc.EndCol > P.TypeLoc.Col && P.TypeLoc.EndLine == P.TypeLoc.Line)
             Related.push_back({P.TypeLoc, "`" + P.Name + "` is " +
                                               SpanLabels::aType(P.Type.get()) +

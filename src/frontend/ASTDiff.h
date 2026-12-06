@@ -237,7 +237,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
   if (auto *OrigDecl = dynamic_cast<const VarDeclExprAST *>(OriginalAST)) {
     auto *ModDecl = dynamic_cast<const VarDeclExprAST *>(ModifiedAST);
     if (OrigDecl->getName() != ModDecl->getName() ||
-        !OrigDecl->getWrittenTypePtr()->isEquivalent(ModDecl->getWrittenTypePtr().get())) {
+        !sameTypeSyntax(OrigDecl->getWrittenTypePtr(), ModDecl->getWrittenTypePtr())) {
       ChangedIDs.insert(OriginalAST->getNodeID());
       ChangedIDs.insert(ModifiedAST->getNodeID());
     }
@@ -249,7 +249,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
   // CastExprAST: Compare destination type and recursively diff operand
   if (auto *OrigCast = dynamic_cast<const CastExprAST *>(OriginalAST)) {
     auto *ModCast = dynamic_cast<const CastExprAST *>(ModifiedAST);
-    if (!OrigCast->getDestType()->isEquivalent(ModCast->getDestType())) {
+    if (!sameTypeSyntax(OrigCast->getDestTypePtr(), ModCast->getDestTypePtr())) {
       ChangedIDs.insert(OriginalAST->getNodeID());
       ChangedIDs.insert(ModifiedAST->getNodeID());
     }
@@ -382,14 +382,14 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
     auto *ModFunc = dynamic_cast<const FuncDefExprAST *>(ModifiedAST);
     bool signatureChanged = false;
     if (OrigFunc->getName() != ModFunc->getName() ||
-        !OrigFunc->getWrittenReturnTypePtr()->isEquivalent(ModFunc->getWrittenReturnTypePtr().get())) {
+        !sameTypeSyntax(OrigFunc->getWrittenReturnTypePtr(), ModFunc->getWrittenReturnTypePtr())) {
       signatureChanged = true;
     } else if (OrigFunc->getWrittenParams().size() != ModFunc->getWrittenParams().size()) {
       signatureChanged = true;
     } else {
       for (size_t i = 0; i < OrigFunc->getWrittenParams().size(); ++i) {
         if (OrigFunc->getWrittenParams()[i].Name != ModFunc->getWrittenParams()[i].Name ||
-            !OrigFunc->getWrittenParams()[i].Type->isEquivalent(ModFunc->getWrittenParams()[i].Type.get())) {
+            !sameTypeSyntax(OrigFunc->getWrittenParams()[i].Type, ModFunc->getWrittenParams()[i].Type)) {
           signatureChanged = true;
           break;
         }
@@ -425,7 +425,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
   if (auto *OrigArr = dynamic_cast<const ArrayDeclExprAST *>(OriginalAST)) {
     auto *ModArr = dynamic_cast<const ArrayDeclExprAST *>(ModifiedAST);
     if (OrigArr->getName() != ModArr->getName() ||
-        !OrigArr->getElementType()->isEquivalent(ModArr->getElementType()) ||
+        !sameTypeSyntax(OrigArr->getElementTypePtr(), ModArr->getElementTypePtr()) ||
         OrigArr->getSize() != ModArr->getSize()) {
       ChangedIDs.insert(OriginalAST->getNodeID());
       ChangedIDs.insert(ModifiedAST->getNodeID());
@@ -474,8 +474,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
   // SizeOfExprAST: Compare type
   if (auto *OrigSizeOf = dynamic_cast<const SizeOfExprAST *>(OriginalAST)) {
     auto *ModSizeOf = dynamic_cast<const SizeOfExprAST *>(ModifiedAST);
-    if (!OrigSizeOf->getTypeArg()->isEquivalent(
-            ModSizeOf->getTypeArg().get())) {
+    if (!sameTypeSyntax(OrigSizeOf->getTypeArg(), ModSizeOf->getTypeArg())) {
       ChangedIDs.insert(OriginalAST->getNodeID());
       ChangedIDs.insert(ModifiedAST->getNodeID());
     }
@@ -511,7 +510,7 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
       const auto &ModFields = ModStructDecl->getFields();
       for (size_t i = 0; i < OrigFields.size(); ++i) {
         if (OrigFields[i].Name != ModFields[i].Name ||
-            !OrigFields[i].Type->isEquivalent(ModFields[i].Type.get())) {
+            !sameTypeSyntax(OrigFields[i].Type, ModFields[i].Type)) {
           structChanged = true;
           break;
         }
@@ -553,14 +552,14 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
     if (OrigExtern->getName() != ModExtern->getName() ||
         OrigExtern->isVarArg() != ModExtern->isVarArg() ||
         OrigExtern->getLibName() != ModExtern->getLibName() ||
-        !OrigExtern->getReturnType()->isEquivalent(ModExtern->getReturnType().get())) {
+        !sameTypeSyntax(OrigExtern->getReturnType(), ModExtern->getReturnType())) {
         signatureChanged = true;
     } else if (OrigExtern->getParams().size() != ModExtern->getParams().size()) {
         signatureChanged = true;
     } else {
         for (size_t i = 0; i < OrigExtern->getParams().size(); ++i) {
             if (OrigExtern->getParams()[i].first != ModExtern->getParams()[i].first ||
-                !OrigExtern->getParams()[i].second->isEquivalent(ModExtern->getParams()[i].second.get())) {
+                !sameTypeSyntax(OrigExtern->getParams()[i].second, ModExtern->getParams()[i].second)) {
                 signatureChanged = true;
                 break;
             }

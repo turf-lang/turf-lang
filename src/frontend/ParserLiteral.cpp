@@ -258,7 +258,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
       getNextToken();
       // LG-2: `obj.method::<T>(...)`, type arguments for a generic function
       // called through UFCS. `::` then `<` begins nothing else.
-      std::vector<TurfTypePtr> MethodTypeArgs;
+      std::vector<TypeReprPtr> MethodTypeArgs;
       if (Parser().CurTok == TOK_SCOPE && peekToken(0) == '<') {
         getNextToken(); // eat '::'
         if (!ParseTypeArgList(MethodTypeArgs))

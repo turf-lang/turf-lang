@@ -129,11 +129,11 @@ public:
     /// arguments, as the GenericType a type position would parse
     /// (`List<int>` in `List<int>::default()`). Null for every other
     /// `Left::Right`. The Resolver validates it like a declared type.
-    TurfTypePtr LeftType;
+    TypeReprPtr LeftType;
 
     /// LG-2: `module::f::<T>` -- type arguments written for the generic
     /// function this names. Empty for every other `Left::Right`.
-    std::vector<TurfTypePtr> TypeArgs;
+    std::vector<TypeReprPtr> TypeArgs;
 
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<ScopeAccessExprAST>(Loc, LeftName, LeftLoc,
@@ -293,7 +293,7 @@ public:
 
   /// LG-2: `obj.method::<T>(...)` -- type arguments written for a generic
   /// function called through UFCS. Empty for every other method call.
-  std::vector<TurfTypePtr> TypeArgs;
+  std::vector<TypeReprPtr> TypeArgs;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitMethodCall(*this); }

@@ -293,13 +293,15 @@ class ErrorDeclExprAST;
 // TurfStructType's, the one copy of them (F-S3), which the Resolver builds
 // with every spelling resolved and a generic struct's own type parameters as
 // open TurfGenericParamTypes (Resolver::registerResolvedFields(),
-// visitStructDecl()). The declaration keeps them as written (F-S3b). Before
-// the Resolver reaches it, the parser's registration, which is as written.
-const std::vector<StructField> &resolvedFieldsOf(const StructDeclExprAST &Decl);
+// visitStructDecl()). The declaration holds their syntax (F-S3b). With no
+// registration of its own (a monomorphized instantiation before it is
+// registered), the types the SemanticModel records for it, field by field;
+// with none of those either, the syntax lowered unresolved (lowerSyntax()).
+std::vector<StructField> resolvedFieldsOf(const StructDeclExprAST &Decl);
 // An error declaration's variants with their payload types resolved, the
 // same way: the registered TurfUserErrorType's
 // (Resolver::registerResolvedPayloads()).
-const std::vector<ErrorVariantInfo> &resolvedVariantsOf(const ErrorDeclExprAST &Decl);
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const ErrorDeclExprAST &Decl);
 
 // Makes `Table` the current symbol table (Symbols()) for this scope's
 // lifetime and puts the previous one back after, the way ParserScope does for

@@ -15,6 +15,7 @@
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
+#include <optional>
 
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"  // ReturnedParamScan
@@ -1336,15 +1337,15 @@ std::string byValueEdgeTarget(
 
 /// Finds @p FieldName inside @p Decl's own field list. Only ever called
 /// with a name that byValueEdgeTarget() just derived from one of Decl's own
-/// fields, so the lookup cannot fail in practice; returns nullptr instead
+/// fields, so the lookup cannot fail in practice; returns nothing instead
 /// of asserting so a future caller mistake degrades to a missing note
 /// rather than a crash in a diagnostic path.
-const StructField *findField(const StructDeclExprAST *Decl,
-                             const std::string &FieldName) {
+std::optional<StructField> findField(const StructDeclExprAST *Decl,
+                                     const std::string &FieldName) {
   for (const auto &F : resolvedFieldsOf(*Decl))
     if (F.Name == FieldName)
-      return &F;
-  return nullptr;
+      return F;
+  return std::nullopt;
 }
 
 /// Shared DFS core of both checkStructLayoutAcyclicity() (Pass-1, every
@@ -1413,7 +1414,7 @@ void detectStructLayoutCycles(
         // on the path, plus the closing edge (Field, in the struct we're
         // CURRENTLY visiting -- PathNames.back() -- back to Target).
         for (size_t I = Start; I + 1 < PathNames.size(); ++I) {
-          const StructField *F = findField(ByName.at(PathNames[I]), PathFields[I]);
+          std::optional<StructField> F = findField(ByName.at(PathNames[I]), PathFields[I]);
           if (F)
             Err.withRelated(F->NameLoc, "field `" + displayStructName(PathNames[I]) + "::" +
                                             F->Name + "` has type `" +

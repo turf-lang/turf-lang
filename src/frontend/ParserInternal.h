@@ -17,10 +17,10 @@
 #include <memory>
 
 // Defined in ParserCore.cpp
-TurfTypePtr ParseType();
+TypeReprPtr ParseType();
 // A type-argument list `<T1, T2, ...>`, CurTok at its '<' (ParserCore.cpp).
-bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs);
-bool isDisallowedVoidType(const TurfType *T);
+bool ParseTypeArgList(std::vector<TypeReprPtr> &TypeArgs);
+bool isDisallowedVoidType(const TypeRepr *T);
 
 // DX-7 (ParserStmt.cpp): `int x` where Turf writes `x: int`, CurTok at the
 // type. `What` is "variable", "parameter" or "field"; ModifierWritten says

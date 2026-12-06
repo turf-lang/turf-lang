@@ -347,7 +347,7 @@ void substituteTypesInBody(const ExprAST *Node,
   // LG-1/LG-2: the type arguments written in `List<T>::default()` and
   // `module::f::<T>`.
   // Recorded as the clone's, like the types above (F-S3b).
-  auto substituteList = [&](const ExprAST &N, const std::vector<TurfTypePtr> &Written) {
+  auto substituteList = [&](const ExprAST &N, const std::vector<TypeReprPtr> &Written) {
     for (size_t I = 0; I < Written.size(); ++I)
       sem::setResolvedWritten(
           N, sem::TypeSlot::listed(I),
@@ -1500,19 +1500,22 @@ bool drainStructRequests(
     // TurfStructType's, F-S3: every spelling an identity, each type
     // parameter an open TurfGenericParamType) with every type substituted
     // concretely -- no separate body walker: a struct has no body, only a
-    // flat field list. The clone is syntax the Monomorphizer builds (D-30),
-    // so these are its own fields; the template's stay as written (F-S3b).
+    // flat field list. The clone's syntax is the template's (F-S3b): what
+    // its fields are is recorded in the SemanticModel, field by field, which
+    // resolvedFieldsOf() answers until the clone is registered below.
     auto ClonedUP = CloneExprAST(Template);
     auto *Clone = static_cast<StructDeclExprAST *>(ClonedUP.get());
-    Clone->mutWrittenFields() = resolvedFieldsOf(*Template);
-    for (auto &Field : Clone->mutWrittenFields())
-      Field.Type = substituteConcreteTypes(Field.Type, Subst);
+    std::vector<StructField> Fields = resolvedFieldsOf(*Template);
+    for (size_t I = 0; I < Fields.size(); ++I) {
+      Fields[I].Type = substituteConcreteTypes(Fields[I].Type, Subst);
+      sem::setResolvedWritten(*Clone, sem::TypeSlot::listed(I), Fields[I].Type);
+    }
     // `void` as a type argument is fine while the struct only points at it
     // (`PoolHeader<void*>`, a `p: T*` field), but a field whose type BECOMES
     // `void` (or `void[N]`) has no layout: the parser's E112 check on a
     // written `v: void` never sees it, and Codegen spun forever asking LLVM
     // for the alignment of such a struct (turf-fuzz #30, `Box<Box<void>>`).
-    for (const auto &Field : Clone->getFields()) {
+    for (const auto &Field : Fields) {
       const TurfType *FT = Field.Type.get();
       while (FT && isArrayType(FT))
         FT = getArrayElementType(FT);
@@ -1532,7 +1535,7 @@ bool drainStructRequests(
     // LEC-009) is requested here: a clone is never type-checked, so nothing
     // else would, and the field's layout would stay an opaque stub. The
     // caller re-runs this drain until no entry is left (main.cpp).
-    for (const auto &Field : Clone->getFields())
+    for (const auto &Field : Fields)
       recordGenericFieldInstantiations(Field.Type, Entry.Request.Site,
                                        Entry.Sites.front(), &Collector);
 
@@ -1565,7 +1568,7 @@ bool drainStructRequests(
     if (Symbols())
       Symbols()->RegisterType(
           Clone->getName(),
-          std::make_shared<TurfStructType>(Clone->getName(), Clone->getFields()));
+          std::make_shared<TurfStructType>(Clone->getName(), std::move(Fields)));
 
     // Re-resolve: registers the clone's own name into Resolver's SymTable_
     // (ResolverTypeRegistry) via Resolver::visitStructDecl(), reused

@@ -165,7 +165,7 @@ public:
   void visitCast(CastExprAST &N) override {
     printIndent(Depth_);
     std::cout << "CastExpr(to:"
-              << (N.getDestType() ? N.getDestType()->getName() : "?") << ")\n";
+              << (N.getDestTypePtr() ? N.getDestTypePtr()->spelling() : "?") << ")\n";
     descend();
     print(const_cast<ExprAST *>(N.getOperand()), Depth_);
     ascend();
@@ -350,7 +350,7 @@ public:
 
   void visitStructPattern(StructPatternExprAST &N) override {
     printIndent(Depth_);
-    std::cout << "StructPattern(" << N.getTypeSpelling()->getName()
+    std::cout << "StructPattern(" << N.getTypeSpelling()->spelling()
               << (N.hasRest() ? ", ..)" : ")") << "\n";
     descend();
     for (const auto &F : N.getFields()) {
@@ -443,7 +443,7 @@ public:
     for (const auto &F : N.getFields()) {
       printIndent(Depth_);
       std::cout << "Field(" << F.Name << " : "
-                << (F.Type ? F.Type->getName() : "?")
+                << (F.Type ? F.Type->spelling() : "?")
                 << (F.Vis.IsPublic ? ", pub" : "") << ")\n";
     }
     ascend();
@@ -461,7 +461,7 @@ public:
   void visitArrayDecl(ArrayDeclExprAST &N) override {
     printIndent(Depth_);
     std::cout << "ArrayDecl(" << N.getName() << "["
-              << (N.getElementType() ? N.getElementType()->getName() : "?")
+              << (N.getElementTypePtr() ? N.getElementTypePtr()->spelling() : "?")
               << "], size=" << N.getSize() << ")";
     printResolvedBadge(sem::resolvedSymbol(N).get());
     std::cout << "\n";
@@ -524,7 +524,7 @@ public:
   void visitSizeOf(SizeOfExprAST &N) override {
     printIndent(Depth_);
     std::cout << "SizeOf("
-              << (N.getTypeArg() ? N.getTypeArg()->getName() : "?") << ")\n";
+              << (N.getTypeArg() ? N.getTypeArg()->spelling() : "?") << ")\n";
   }
 
   // ── Nodes the dump used to skip silently (LEC-005 audit) ───────────────────

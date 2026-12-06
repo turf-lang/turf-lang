@@ -47,7 +47,7 @@ SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier
 
 
 void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
-                                      const TurfTypePtr &Written, SourceLocation Loc) {
+                                      const TypeReprPtr &Written, SourceLocation Loc) {
   if (!Written)
     return;
   TurfTypePtr T = validateNamedType(sem::resolvedWritten(Node, Slot, Written), Loc,
@@ -56,7 +56,7 @@ void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
 }
 
 void Resolver::resolveWrittenTypeArgs(const ExprAST &Node,
-                                      const std::vector<TurfTypePtr> &Written,
+                                      const std::vector<TypeReprPtr> &Written,
                                       SourceLocation Loc) {
   for (size_t I = 0; I < Written.size(); ++I)
     resolveWrittenTypeArgs(Node, sem::TypeSlot::listed(I), Written[I], Loc);

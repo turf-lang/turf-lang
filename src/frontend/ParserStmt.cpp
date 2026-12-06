@@ -615,7 +615,9 @@ std::unique_ptr<ExprAST> ParseBlock() {
     // A `mut`/`immut` that failed after its name still declares it.
     if (Parser().LetNameSet) {
       auto Placeholder = std::make_unique<VarDeclExprAST>(
-          Parser().LetLoc, Parser().LetName, Parser().LetNameLoc, TurfGuess(), nullptr,
+          Parser().LetLoc, Parser().LetName, Parser().LetNameLoc,
+          std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, SourceLocation{0, 0}),
+          nullptr,
           Parser().LetImmutable, /*HasExplicitInit=*/false);
       Placeholder->setParseFailed();
       Exprs.push_back(std::move(Placeholder));
@@ -996,7 +998,7 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
 // Parses `{ field, field: pattern, .. }` after the struct's name was read.
 // CurTok is the '{'.
 std::unique_ptr<ExprAST> ParseStructPatternBody(SourceLocation Loc,
-                                                TurfTypePtr TypeSpelling) {
+                                                TypeReprPtr TypeSpelling) {
   getNextToken(); // eat '{'
 
   std::vector<FieldPattern> Fields;
@@ -1123,7 +1125,8 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
       return nullptr;
     }
     return ParseStructPatternBody(
-        Loc, std::make_shared<NamedType>(std::move(Name), std::move(Module)));
+        Loc, std::make_shared<NamedTypeRepr>(std::move(Module), std::move(Name),
+                                             std::vector<TypeReprPtr>{}, Loc, Loc));
   }
 
   if (Nested) {
@@ -1478,7 +1481,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   // TurfGuess()-typed VarDeclExprAST) so TypeChecker::visitVarDecl never
   // needs to know which spelling was used.
   SourceLocation TypeLoc = Lex().CurLoc; // points at the type token itself, for a precise caret below
-  TurfTypePtr Type;
+  TypeReprPtr Type;
   if (Parser().CurTok == TOK_COLON) {
     getNextToken();
     TypeLoc = Lex().CurLoc;
@@ -1494,7 +1497,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     TypeLoc.EndLine = Lex().PrevTokEndLine;
     TypeLoc.EndCol = Lex().PrevTokEndCol;
   } else {
-    Type = TurfGuess();
+    Type = std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, SourceLocation{0, 0});
   }
 
   // 'void' has no meaning as a variable's type (see isDisallowedVoidType's
@@ -1511,10 +1514,9 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   }
 
   if (Parser().CurTok != TOK_ASSIGN) {
-    if (isArrayType(Type.get())) {
-      const auto *AT = dynamic_cast<const ::ArrayType *>(Type.get());
-      int ArraySize = AT ? AT->getSize() : -1;
-      TurfTypePtr ElemType = AT ? AT->getElementTypePtr() : Type;
+    if (const auto *AT = reprAs<ArrayTypeRepr>(Type.get())) {
+      int ArraySize = AT->sizeParam().empty() ? AT->size() : ArrayType::kSymbolicSize;
+      TypeReprPtr ElemType = AT->element();
 
       if (Parser().CurTok != ';') {
         LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this array declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
@@ -1523,8 +1525,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
       getNextToken(); // eat ';'
       auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::vector<std::unique_ptr<ExprAST>>(), nullptr, IsImmutable);
       Decl->TypeLoc = TypeLoc;
-      if (AT && AT->hasSymbolicSize())
-        Decl->SizeParam = AT->getSizeParam();
+      Decl->SizeParam = AT->sizeParam();
       return Decl;
     }
 
@@ -1546,10 +1547,9 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   }
   getNextToken(); // eat '='
 
-  if (isArrayType(Type.get())) {
-    const auto *AT = dynamic_cast<const ::ArrayType *>(Type.get());
-    int ArraySize = AT ? AT->getSize() : -1;
-    TurfTypePtr ElemType = AT ? AT->getElementTypePtr() : Type;
+  if (const auto *AT = reprAs<ArrayTypeRepr>(Type.get())) {
+    int ArraySize = AT->sizeParam().empty() ? AT->size() : ArrayType::kSymbolicSize;
+    TypeReprPtr ElemType = AT->element();
 
     std::vector<std::unique_ptr<ExprAST>> InitList;
     std::unique_ptr<ExprAST> InitExpr = nullptr;
@@ -1603,8 +1603,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     getNextToken(); // eat ';'
     auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::move(InitList), std::move(InitExpr), IsImmutable);
     Decl->TypeLoc = TypeLoc;
-    if (AT && AT->hasSymbolicSize())
-      Decl->SizeParam = AT->getSizeParam();
+    Decl->SizeParam = AT->sizeParam();
     return Decl;
   }
 

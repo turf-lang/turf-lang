@@ -843,24 +843,31 @@ struct VisibilityMark {
   SourceLocation Loc; ///< of the `pub`/`public` token; {0,0} when not written
 };
 
-struct StructField {
+/// One field of a struct: on the declaration its type is syntax (WrittenField,
+/// a TypeRepr), on the registered TurfStructType what it resolved to
+/// (StructField, a TurfType) -- F-S3b. The rest is the same in both.
+template <class TypeT> struct BasicStructField {
   std::string Name;
-  TurfTypePtr Type;
+  TypeT Type;
   // Source spans for the field's NAME and declared TYPE tokens respectively
-  // (`x` and `int` in `x: int`). Added for tooling (LSP semantic tokens /
-  // hover on a struct field) -- TurfType itself has no source location of
-  // its own (a type is a semantic value object, possibly shared across
-  // unrelated occurrences), so the span has to live on the syntactic site
-  // that names it instead. Default {0,0} for the handful of StructFields
-  // built without a real parse (e.g. by code paths other than
-  // Parser::ParseStructDecl(), if any exist).
+  // (`x` and `int` in `x: int`). For tooling (LSP semantic tokens / hover on
+  // a struct field): a TurfType has no source location of its own (a type is
+  // a semantic value object, shared across unrelated occurrences), so the
+  // span lives on the syntactic site that names it. Default {0,0} for a
+  // field built without a real parse.
   SourceLocation NameLoc;
   SourceLocation TypeLoc;
   /// LEC-002: private unless written `pub` -- even inside a `pub struct`
   /// (FREEZE.md §6.15). Trailing member with a default, so every existing
-  /// aggregate-initialised StructField still compiles as private.
+  /// aggregate-initialised field still compiles as private.
   VisibilityMark Vis;
+
+  /// The same field with its type replaced.
+  template <class OtherT> BasicStructField<OtherT> withType(OtherT NewType) const {
+    return {Name, std::move(NewType), NameLoc, TypeLoc, Vis};
+  }
 };
+using StructField = BasicStructField<TurfTypePtr>;
 
 /**
  * @brief A user-defined aggregate (struct) type.
@@ -971,23 +978,25 @@ public:
 
 /// One declared field of an error variant's payload: `path: string` in
 /// `NotFound(path: string)` (LEC-004, FREEZE.md §6.18). On the declaration
-/// node the type is as written; the registered TurfUserErrorType holds the
-/// resolved one, which the Resolver builds and registers in its place
+/// node the type is syntax (a TypeRepr); the registered TurfUserErrorType
+/// holds what it resolved to, which the Resolver builds and registers
 /// (Resolver::registerResolvedPayloads(), F-S3b) -- the same arrangement a
 /// struct's field types have.
-struct ErrorPayloadField {
+template <class TypeT> struct BasicErrorPayloadField {
     std::string    Name;
-    TurfTypePtr    Type;
+    TypeT          Type;
     SourceLocation Loc;
     SourceLocation TypeLoc; ///< where the field's type is written
 };
 
 /// One variant of an error type, with its (possibly empty) payload fields.
-struct ErrorVariantInfo {
-    std::string                   Name;
-    std::vector<ErrorPayloadField> Fields;
-    SourceLocation                Loc;
+template <class TypeT> struct BasicErrorVariantInfo {
+    std::string                                Name;
+    std::vector<BasicErrorPayloadField<TypeT>> Fields;
+    SourceLocation                             Loc;
 };
+using ErrorPayloadField = BasicErrorPayloadField<TurfTypePtr>;
+using ErrorVariantInfo = BasicErrorVariantInfo<TurfTypePtr>;
 
 /**
  * @brief A user-declared `error Name { Variant, Variant(field: T, ...) }` type

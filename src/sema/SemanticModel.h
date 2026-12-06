@@ -25,7 +25,8 @@
 #include <unordered_map>
 #include <vector>
 
-struct ParamDecl; // frontend/ASTDecl.h
+template <class TypeT> struct BasicParamDecl; // frontend/ASTDecl.h
+using ParamDecl = BasicParamDecl<TurfTypePtr>;
 
 struct ResolverConstantSymbol;
 struct ResolverFunctionSymbol;

@@ -78,7 +78,7 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
 
   if (const auto *Enum = dynamic_cast<const EnumDeclExprAST *>(Node)) {
     auto ET = std::make_shared<TurfEnumType>(Enum->getName(), Enum->getVariants(),
-                                             Enum->getUnderlyingType());
+                                             lowerSyntax(Enum->getUnderlyingType()));
     SourceLocation Loc = Enum->getLoc();
     if (auto PrevLoc = SymTable_.registerEnumType(
             Enum->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
@@ -118,7 +118,7 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
 
   if (const auto *ErrDecl = dynamic_cast<const ErrorDeclExprAST *>(Node)) {
     auto ET = std::make_shared<TurfUserErrorType>(
-        ErrDecl->getName(), ErrDecl->getVariantInfos(), ErrDecl->isBareForm());
+        ErrDecl->getName(), lowerSyntax(ErrDecl->getVariantInfos()), ErrDecl->isBareForm());
     SourceLocation Loc = ErrDecl->getLoc();
     if (auto PrevLoc = SymTable_.registerErrorType(
             ErrDecl->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
@@ -169,7 +169,8 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
     Kind = "enum";
     Prev = SymTable_.registerEnumType(
         Name, {Loc.Line, Loc.Col},
-        std::make_shared<TurfEnumType>(Name, Enum->getVariants(), Enum->getUnderlyingType()),
+        std::make_shared<TurfEnumType>(Name, Enum->getVariants(),
+                                       lowerSyntax(Enum->getUnderlyingType())),
         Module);
   } else if (const auto *Machine = dynamic_cast<const MachineDeclExprAST *>(&Node)) {
     std::map<std::string, std::set<std::string>> Edges;
@@ -185,7 +186,7 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
     Kind = "error";
     Prev = SymTable_.registerErrorType(
         Name, {Loc.Line, Loc.Col},
-        std::make_shared<TurfUserErrorType>(Name, ErrDecl->getVariantInfos(),
+        std::make_shared<TurfUserErrorType>(Name, lowerSyntax(ErrDecl->getVariantInfos()),
                                             ErrDecl->isBareForm()),
         Module);
   } else {
@@ -258,7 +259,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
   // registerResolvedPayloads()), or recorded in the SemanticModel. The
   // declaration keeps its types as written.
   if (auto *Struct = dynamic_cast<StructDeclExprAST *>(Node)) {
-    std::vector<StructField> Fields = Struct->getFields();
+    std::vector<StructField> Fields = lowerSyntax(Struct->getFields());
     for (auto &Field : Fields)
       Field.Type = resolveTypeSpellingsSilently(Field.Type, Module, Struct->getTypeParams());
     registerResolvedFields(*Struct, std::move(Fields));
@@ -267,7 +268,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
 
   // LEC-004: a payload field's type is a spelling like a struct field's.
   if (auto *Err = dynamic_cast<ErrorDeclExprAST *>(Node)) {
-    std::vector<ErrorVariantInfo> Variants = Err->getVariantInfos();
+    std::vector<ErrorVariantInfo> Variants = lowerSyntax(Err->getVariantInfos());
     for (auto &Variant : Variants)
       for (auto &Field : Variant.Fields)
         Field.Type = resolveTypeSpellingsSilently(Field.Type, Module, {});

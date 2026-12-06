@@ -77,7 +77,7 @@ public:
 
 class VarDeclExprAST : public ExprAST {
   std::string Name;
-  TurfTypePtr WrittenType;
+  TypeReprPtr WrittenType;
   std::unique_ptr<ExprAST> InitVal;
   SourceLocation Loc;      ///< location of the 'mutable'/'immutable' keyword
   SourceLocation NameLoc;  ///< location of the variable's own name token -- see issue #230
@@ -110,7 +110,7 @@ class VarDeclExprAST : public ExprAST {
 
 public:
   VarDeclExprAST(SourceLocation Loc, std::string Name, SourceLocation NameLoc,
-                 TurfTypePtr Type, std::unique_ptr<ExprAST> InitVal,
+                 TypeReprPtr Type, std::unique_ptr<ExprAST> InitVal,
                  bool IsImmutable, bool HasExplicitInit = true,
                  SourceLocation TypeLoc = {})
       : Name(std::move(Name)), WrittenType(std::move(Type)),
@@ -124,7 +124,7 @@ public:
   /// The type as written (`guess` when inferred), never rewritten after the
   /// parser builds it (F-S3b). What it resolved to: sem::declaredTypePtr()
   /// (sema/Decisions.h).
-  const TurfTypePtr &getWrittenTypePtr() const { return WrittenType; }
+  const TypeReprPtr &getWrittenTypePtr() const { return WrittenType; }
   const ExprAST *getInitializer() const { return InitVal.get(); }
   bool isImmutable() const { return IsImmutable; }
   bool parseFailed() const { return ParseFailed; }
@@ -151,9 +151,11 @@ public:
   const ExprAST *getInitVal() const { return InitVal.get(); }
 };
 
-// A single function parameter descriptor.
-struct ParamDecl {
-  TurfTypePtr Type;
+// A single function parameter descriptor: on the declaration the type is
+// syntax (WrittenParam, a TypeRepr), in the resolved signature what it
+// resolved to (ParamDecl, a TurfType -- sem::params(), F-S3b).
+template <class TypeT> struct BasicParamDecl {
+  TypeT Type;
   std::string Name;
   // Location of the parameter's NAME token. Defaults to {0,0} (via
   // SourceLocation's own default member values) for the handful of
@@ -175,6 +177,34 @@ struct ParamDecl {
   // {0,0} like Loc for the synthetic 'self' parameter.
   SourceLocation TypeLoc;
 };
+using ParamDecl = BasicParamDecl<TurfTypePtr>;
+using WrittenParam = BasicParamDecl<TypeReprPtr>;
+using WrittenField = BasicStructField<TypeReprPtr>;
+using WrittenPayloadField = BasicErrorPayloadField<TypeReprPtr>;
+using WrittenErrorVariant = BasicErrorVariantInfo<TypeReprPtr>;
+
+/// The fields with each type as the syntax builds it unresolved
+/// (lowerSyntax(), TypeRepr.h): the parser's provisional registration, and
+/// the answer for a declaration nothing registered resolved fields for.
+inline std::vector<StructField> lowerSyntax(const std::vector<WrittenField> &Fields) {
+  std::vector<StructField> Out;
+  Out.reserve(Fields.size());
+  for (const auto &F : Fields)
+    Out.push_back(F.withType(lowerSyntax(F.Type)));
+  return Out;
+}
+/// The variants with each payload type as the syntax builds it unresolved.
+inline std::vector<ErrorVariantInfo> lowerSyntax(const std::vector<WrittenErrorVariant> &Variants) {
+  std::vector<ErrorVariantInfo> Out;
+  Out.reserve(Variants.size());
+  for (const auto &V : Variants) {
+    ErrorVariantInfo Info{V.Name, {}, V.Loc};
+    for (const auto &F : V.Fields)
+      Info.Fields.push_back({F.Name, lowerSyntax(F.Type), F.Loc, F.TypeLoc});
+    Out.push_back(std::move(Info));
+  }
+  return Out;
+}
 
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
@@ -201,8 +231,8 @@ public:
 class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name;
   std::string SourceName; ///< see getSourceName()
-  TurfTypePtr WrittenReturnType;
-  std::vector<ParamDecl> WrittenParams;
+  TypeReprPtr WrittenReturnType;
+  std::vector<WrittenParam> WrittenParams;
   std::unique_ptr<ExprAST> Body;
   std::vector<std::string> TypeParams;
   SourceLocation Loc;      ///< location of the 'fn'/'operator' keyword
@@ -232,8 +262,8 @@ class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl 
 
 public:
   FuncDefExprAST(SourceLocation Loc, std::string Name, SourceLocation NameLoc,
-                 TurfTypePtr ReturnType,
-                 std::vector<ParamDecl> Params, std::unique_ptr<ExprAST> Body,
+                 TypeReprPtr ReturnType,
+                 std::vector<WrittenParam> Params, std::unique_ptr<ExprAST> Body,
                  std::vector<std::string> TypeParams = {},
                  bool IsStaticDecl = false,
                  bool HasCallerLocation = false)
@@ -295,8 +325,8 @@ public:
   /// The parameters and return type as written. With a generic function's
   /// `T` resolved to its open parameter: sem::params(), sem::returnTypePtr()
   /// (sema/Decisions.h).
-  const std::vector<ParamDecl> &getWrittenParams() const { return WrittenParams; }
-  const TurfTypePtr &getWrittenReturnTypePtr() const { return WrittenReturnType; }
+  const std::vector<WrittenParam> &getWrittenParams() const { return WrittenParams; }
+  const TypeReprPtr &getWrittenReturnTypePtr() const { return WrittenReturnType; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
   /// TYPE-002 (S12a): once drainFreeFunctionRequests() has substituted
   /// every TurfGenericParamType in this clone's Params/ReturnType/body
@@ -357,8 +387,8 @@ public:
 // No function body is generated — only an LLVM ExternalLinkage prototype.
 class ExternFuncDeclExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name_;
-  std::vector<std::pair<std::string, TurfTypePtr>> Params_;
-  TurfTypePtr ReturnType_;
+  std::vector<std::pair<std::string, TypeReprPtr>> Params_;
+  TypeReprPtr ReturnType_;
   SourceLocation Loc_;     ///< location of the 'extern' keyword
   SourceLocation NameLoc_; ///< location of the function name token -- see issue #230
   bool IsVarArg_;        ///< true when the declaration ends with '...'
@@ -367,8 +397,8 @@ class ExternFuncDeclExprAST : public ExprAST, public VisibleDecl, public Annotat
 public:
   ExternFuncDeclExprAST(
       SourceLocation Loc, std::string Name, SourceLocation NameLoc,
-      std::vector<std::pair<std::string, TurfTypePtr>> Params,
-      TurfTypePtr ReturnType,
+      std::vector<std::pair<std::string, TypeReprPtr>> Params,
+      TypeReprPtr ReturnType,
       bool IsVarArg = false,
       std::string LibName = "")
       : Name_(std::move(Name)), Params_(std::move(Params)),
@@ -377,7 +407,7 @@ public:
 
   const std::string &getName()     const { return Name_; }
   const auto        &getParams()   const { return Params_; }
-  TurfTypePtr        getReturnType()const { return ReturnType_; }
+  const TypeReprPtr &getReturnType()const { return ReturnType_; }
   const SourceLocation &getLoc()   const { return Loc_; }
   const SourceLocation &getNameLoc() const { return NameLoc_; }
   bool               isVarArg()    const { return IsVarArg_; }
@@ -403,12 +433,12 @@ public:
 class EnumDeclExprAST : public ExprAST, public VisibleDecl {
     std::string              Name;
     std::vector<std::string> Variants;
-    TurfTypePtr              UnderlyingType;  // nullptr = TurfInt32 default
+    TypeReprPtr              UnderlyingType;  // nullptr = TurfInt32 default
     SourceLocation           Loc;
 public:
     EnumDeclExprAST(SourceLocation Loc, std::string Name,
                     std::vector<std::string> Variants,
-                    TurfTypePtr UnderlyingType = nullptr)
+                    TypeReprPtr UnderlyingType = nullptr)
         : Name(std::move(Name)), Variants(std::move(Variants)),
           UnderlyingType(std::move(UnderlyingType)), Loc(Loc) {}
     const std::string&              getName()     const { return Name; }
@@ -417,7 +447,7 @@ public:
     /// The enum's name token; a diagnostic about the enum points there.
     SourceLocation                  NameLoc;
     const SourceLocation&           getNameLoc()  const { return NameLoc; }
-    TurfTypePtr                     getUnderlyingType() const { return UnderlyingType; }
+    const TypeReprPtr &             getUnderlyingType() const { return UnderlyingType; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitEnumDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
@@ -483,13 +513,13 @@ public:
 // `getVariantInfos()` the declarations.
 class ErrorDeclExprAST : public ExprAST, public VisibleDecl {
     std::string                   Name;
-    std::vector<ErrorVariantInfo> VariantInfos;
+    std::vector<WrittenErrorVariant> VariantInfos;
     std::vector<std::string>      Variants;
     bool                          IsBareForm;
     SourceLocation                Loc;
 public:
     ErrorDeclExprAST(SourceLocation Loc, std::string Name,
-                     std::vector<ErrorVariantInfo> VariantInfos, bool IsBareForm)
+                     std::vector<WrittenErrorVariant> VariantInfos, bool IsBareForm)
         : Name(std::move(Name)), VariantInfos(std::move(VariantInfos)),
           IsBareForm(IsBareForm), Loc(Loc) {
         for (const auto &V : this->VariantInfos)
@@ -499,7 +529,7 @@ public:
     const std::vector<std::string>& getVariants()    const { return Variants; }
     /// As written. With the payload types resolved: resolvedVariantsOf()
     /// (resolve/SymbolTable.h, F-S3b).
-    const std::vector<ErrorVariantInfo>& getVariantInfos() const { return VariantInfos; }
+    const std::vector<WrittenErrorVariant>& getVariantInfos() const { return VariantInfos; }
     bool                             isBareForm()     const { return IsBareForm; }
     const SourceLocation&            getLoc()         const { return Loc; }
     /// Where the error type's name is written.
@@ -508,8 +538,7 @@ public:
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitErrorDecl(*this); }
     std::unique_ptr<ExprAST> clone() const override {
-        // Field types are shared, not deep-copied, by design (see
-        // ErrorPayloadField): a clone keeps the resolution its original got.
+        // Field types are syntax, shared with the original (TypeRepr.h).
         auto Cloned = std::make_unique<ErrorDeclExprAST>(Loc, Name, VariantInfos, IsBareForm);
         Cloned->setVisibility(getVisibility());
         Cloned->NameLoc = NameLoc;
@@ -520,7 +549,7 @@ public:
 // Array declaration: int[5] arr   or   int[3] arr = [1, 2, 3]
 class ArrayDeclExprAST : public ExprAST {
   std::string Name;
-  TurfTypePtr ElementType;                        // e.g. TurfInt()
+  TypeReprPtr ElementType;                        // as written, e.g. `int`
   int Size;                                       // compile-time constant size
   std::vector<std::unique_ptr<ExprAST>> InitList; // optional initializer list
   std::unique_ptr<ExprAST> InitExpr;              // optional general initializer
@@ -529,7 +558,7 @@ class ArrayDeclExprAST : public ExprAST {
 
 public:
   ArrayDeclExprAST(SourceLocation Loc, std::string Name,
-                   TurfTypePtr ElementType, int Size,
+                   TypeReprPtr ElementType, int Size,
                    std::vector<std::unique_ptr<ExprAST>> InitList,
                    std::unique_ptr<ExprAST> InitExpr,
                    bool IsImmutable = false)
@@ -538,9 +567,8 @@ public:
 
   const SourceLocation &getLoc() const { return Loc; }
   const std::string &getName() const { return Name; }
-  const TurfType *getElementType() const { return ElementType.get(); }
   /// As written; as resolved: sem::elementType() (F-S3b).
-  TurfTypePtr getElementTypePtr() const { return ElementType; }
+  const TypeReprPtr &getElementTypePtr() const { return ElementType; }
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
   SourceLocation TypeLoc;
@@ -574,27 +602,24 @@ public:
 // struct StructName<T> { type field1, type field2 }
 class StructDeclExprAST : public ExprAST, public VisibleDecl {
   std::string Name;
-  std::vector<StructField> Fields;
+  std::vector<WrittenField> Fields;
   std::vector<std::string> TypeParams;
   SourceLocation Loc;      ///< location of the 'struct' keyword
   SourceLocation NameLoc;  ///< location of the struct's own name token -- see issue #230
 
 public:
   StructDeclExprAST(SourceLocation Loc, std::string Name, SourceLocation NameLoc,
-                    std::vector<StructField> Fields,
+                    std::vector<WrittenField> Fields,
                     std::vector<std::string> TypeParams = {})
       : Loc(Loc), NameLoc(NameLoc), Name(std::move(Name)), Fields(std::move(Fields)), TypeParams(std::move(TypeParams)) {}
 
   const SourceLocation &getLoc() const { return Loc; }
   const SourceLocation &getNameLoc() const { return NameLoc; }
   const std::string &getName() const { return Name; }
-  const std::vector<StructField> &getFields() const { return Fields; }
   /// The fields as written. With their types resolved (every spelling its
   /// identity, a generic struct's `T` an open parameter) they are the
   /// registered TurfStructType's: resolvedFieldsOf() (SymbolTable.h, F-S3b).
-  /// The Monomorphizer's, while it builds an instantiation's clone: the
-  /// clone's own fields, synthesized from the template's resolved ones.
-  std::vector<StructField> &mutWrittenFields() { return Fields; }
+  const std::vector<WrittenField> &getFields() const { return Fields; }
   const std::vector<std::string> &getTypeParams() const { return TypeParams; }
 
   /// TYPE-002 (S13a): rename a monomorphized clone to its unique mangled

@@ -599,9 +599,9 @@ private:
   /// declared type is (validateNamedType(), then this function's own type
   /// parameters made real), and recorded in the node's TypeSlot (F-S3b).
   /// Idempotent: a call's callee is seen twice.
-  void resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot, const TurfTypePtr &Written,
+  void resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
                               SourceLocation Loc);
-  void resolveWrittenTypeArgs(const ExprAST &Node, const std::vector<TurfTypePtr> &Written,
+  void resolveWrittenTypeArgs(const ExprAST &Node, const std::vector<TypeReprPtr> &Written,
                               SourceLocation Loc);
   void resolveWrittenTypeArgs(ExprAST *Expr);
 

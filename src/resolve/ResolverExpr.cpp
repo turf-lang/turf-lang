@@ -68,8 +68,9 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
   // `sizeof(a)` with a variable `a` is a type expected and a value given
   // (E109). Checked before the type lookup, which would call `a` an unknown
   // type and suggest declaring a struct of that name.
-  if (const auto *NT = dynamic_cast<const NamedType *>(Node.getTypeArg().get())) {
-    const std::string &Name = NT->getName();
+  if (const auto *NT = reprAs<NamedTypeRepr>(Node.getTypeArg().get());
+      NT && !NT->isGeneric()) {
+    const std::string &Name = NT->name();
     const bool IsTypeParam =
         std::find(CurrentFuncTypeParams_.begin(), CurrentFuncTypeParams_.end(), Name) !=
         CurrentFuncTypeParams_.end();
