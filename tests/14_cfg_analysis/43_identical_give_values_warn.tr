@@ -1,0 +1,8 @@
+// EXPECT-DIAG: Both values of this `give ... otherwise` are the same.
+// `c give a otherwise b` with the same value twice: the condition does not
+// matter. Said in the ternary's own words, not as an `if`.
+fn main(): int {
+    immut k: int = 3;
+    immut v: int = (k > 1 give k otherwise k);
+    return v - 3;
+}

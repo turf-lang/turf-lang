@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E124
+// EXPECT-DIAG: I cannot compare a `bool` with a `bool` using `<`.
+// EXPECT-DIAG: Only numbers, `char`s, `string`s and types that declare `operator <` have an order
+// Two operands of one type with no order: converting with `to` would not help,
+// so the hint says which types have one (#337).
+fn main(): int {
+    immut a: bool = true;
+    immut b: bool = false;
+    if a < b {
+        return 1;
+    }
+    return 0;
+}

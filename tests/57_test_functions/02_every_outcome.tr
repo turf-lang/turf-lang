@@ -61,6 +61,12 @@ fn a_failed_assertion_is_a_panic(): void {
     test::assert(false, "always fails");
 }
 
+// `assert` with no message says it failed and how to name the check.
+@test(panic, "assert failed: its condition is false.")
+fn a_failed_assertion_without_a_message_says_so(): void {
+    test::assert(false);
+}
+
 @test(exit, 3)
 fn exits_with_three(): void {
     sys::exit(3);

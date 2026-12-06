@@ -283,23 +283,34 @@ bool check(const CompilerFix &Fix, const std::string &File,
 std::string render(const CompilerFix &Fix) {
   if (Fix.empty())
     return "";
+  const Colors::Palette &P = Colors::palette();
   const std::string Width = std::to_string(Fix.LastLine);
-  std::string Out = "\n  " + Colors::BOLD + Colors::BRIGHT_GREEN + "Fix: " +
-                    Colors::RESET + Colors::BRIGHT_GREEN + Fix.Description +
-                    Colors::RESET + "\n";
+  std::string Out = "  " + Colors::BOLD + P.Hint + "Fix: " + Colors::RESET + P.Hint +
+                    Fix.Description + Colors::RESET + "\n";
   size_t Next = 0;
   for (int Line = Fix.FirstLine; Line <= Fix.LastLine; ++Line) {
-    // Where each edit's new text sits on the new line, for the marks.
+    // Where each edit's new text sits on the new line, for the marks: `━`
+    // under new text, `^` where text was only removed.
     std::string Marks;
+    int MarkCol = 0; // columns Marks covers (`━` is one column, three bytes)
     int Shift = 0;
     bool Touched = false;
     for (; Next < Fix.Edits.size() && Fix.Edits[Next].Line == Line; ++Next) {
       const auto &E = Fix.Edits[Next];
       const int Start = E.StartCol - 1 + Shift;
       const int Len = static_cast<int>(E.Replacement.size());
-      if (static_cast<int>(Marks.size()) < Start)
-        Marks.append(Start - Marks.size(), ' ');
-      Marks += Len > 0 ? std::string(Len, '~') : std::string("^");
+      if (MarkCol < Start) {
+        Marks.append(Start - MarkCol, ' ');
+        MarkCol = Start;
+      }
+      if (Len > 0) {
+        for (int I = 0; I < Len; ++I)
+          Marks += "━";
+        MarkCol += Len;
+      } else {
+        Marks += "^";
+        MarkCol += 1;
+      }
       Shift += Len - (E.EndCol - E.StartCol);
       Touched = true;
     }
@@ -308,15 +319,15 @@ std::string render(const CompilerFix &Fix) {
       continue;
     std::string Num = std::to_string(Line);
     Num.insert(0, Width.size() - Num.size(), ' ');
-    Out += Colors::BRIGHT_BLACK + "  " + Num + " │ " + Colors::RESET +
-           Fix.NewLines[Line - Fix.FirstLine] + "\n" + Colors::BRIGHT_BLACK +
-           "  " + std::string(Width.size(), ' ') + " │ " + Colors::RESET +
-           Colors::BRIGHT_GREEN + Marks + Colors::RESET + "\n";
+    Out += P.Gutter + "  " + Num + " │ " + Colors::RESET +
+           Fix.NewLines[Line - Fix.FirstLine] + "\n" + P.Gutter + "  " +
+           std::string(Width.size(), ' ') + " │ " + Colors::RESET + P.Hint + Marks +
+           Colors::RESET + "\n";
   }
   // SL-1: a plausible fix says what to check before it is applied.
   const std::string Flags = FixScore::flagLine(Fix.Score);
   if (!Flags.empty())
-    Out += "  " + Colors::YELLOW + Flags + Colors::RESET + "\n";
+    Out += "  " + P.Warning + Flags + Colors::RESET + "\n";
   return Out;
 }
 

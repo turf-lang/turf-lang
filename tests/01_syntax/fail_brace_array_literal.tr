@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E208
+// EXPECT-DIAG: Turf writes an array with `[` and `]`, not with braces.
+// EXPECT-FIX: replace '{' with '[' and replace '}' with ']'
+// EXPECT-NO-DIAG: E103
+
+fn main(): int {
+    immut xs: int[3] = {1, 2, 3};
+    return xs[0] - 1;
+}

@@ -1,0 +1,12 @@
+tests/24_first_class_functions/fail_capturing_lambda_to_extern.tr (1 error)
+
+● I cannot pass this lambda to the C function `qsort`, because it captures `sign`, and C calls a function pointer with no place for captured values.
+  error [E200] capturing lambda passed to an `extern fn` · tests/24_first_class_functions/fail_capturing_lambda_to_extern.tr:12:31
+
+  12 │     qsort(&v[0] to ptr, 3, 8, fn(a: ptr, b: ptr): int32 {
+     │                               ━━ this lambda captures values
+
+  Hint: Pass a named function or a lambda that uses only its own parameters, and hand the C function what it needs through its own arguments.
+
+  More: turf explain E200
+

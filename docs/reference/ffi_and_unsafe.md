@@ -479,8 +479,8 @@ honored only when someone has agreed to it:
 
   ```text
   $ turfc pair.tr
-  ── error at line 4, col 1 [E130 · raw pointer outside unsafe]
-    I cannot use the raw pointer type `Pair*` outside an `unsafe` block.
+  ● I cannot use the raw pointer type `Pair*` outside an `unsafe` block.
+    error [E130] raw pointer outside unsafe · pair.tr:4:1
   $ turfc pair.tr --allow-unsafe-modules
   ```
 
@@ -608,6 +608,15 @@ fn main(): int {
 ```
 
 (Compile with `--allow-unsafe-modules`, or put the file in a project package.)
+
+A function type in an `extern fn` is one C function pointer. A named function
+and a lambda that captures nothing are exactly that, so either can be passed.
+A lambda that captures values cannot, because C has nowhere to pass them:
+written in the call, it is `E200`, and a capturing function value passed
+through a variable or parameter stops the program with a panic before C is
+called. Give the C function what the callback needs through its own
+arguments. A C function that returns a function pointer gives a function
+value with nothing captured.
 
 ---
 

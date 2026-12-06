@@ -1,0 +1,21 @@
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: (3 errors)
+// EXPECT-DIAG: I cannot store a `string` in `x`, which is an `int`.
+// EXPECT-DIAG: I cannot store an `int` in `y`, which is a `bool`.
+// EXPECT-DIAG: I cannot store an `int` in `z`, which is a `string`.
+// DX-8: each declaration is type-checked on its own, so one run reports the
+// mistake in every function.
+fn a(): int {
+    immut x: int = "s";
+    return x;
+}
+
+fn b(): int {
+    immut y: bool = 3;
+    return 0;
+}
+
+fn main(): int {
+    immut z: string = 4;
+    return 0;
+}

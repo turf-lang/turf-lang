@@ -82,8 +82,8 @@ public:
                       Colors::BRIGHT_RED + "` of `" + Colors::CYAN + Name +
                       Colors::BRIGHT_RED + "`, which might be `null` here." +
                       Colors::RESET,
-                  "Add a null check first, for example `if (" + Name +
-                      " != null) { ... }`, and " + hintVerb(Kind) + " `." +
+                  "Add a null check first, for example `if " + Name +
+                      " != null { ... }`, and " + hintVerb(Kind) + " `." +
                       MemberName + (Kind == Member::Method ? "()" : "") +
                       "` only inside it.") {
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
@@ -105,7 +105,7 @@ public:
                       "`, which might be `null`." + Colors::RESET,
                   "Store it in a variable and check that, because a null check "
                   "works only on a variable or a field (`a.next`): `mut r: " + TypeName +
-                      " = ...; if (r != null) { ... r." + MemberName +
+                      " = ...; if r != null { ... r." + MemberName +
                       (Kind == Member::Method ? "()" : "") + " ... }`.") {
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
   }
@@ -138,8 +138,9 @@ public:
 
   /// @p CopyOut: the cast copies the value out (`r to T`) rather than making
   /// a `&T`; the message says which.
+  /// @p DestName: the type written after `to`, shown in the hint's example.
   UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name,
-                              bool CopyOut = false)
+                              bool CopyOut = false, const std::string &DestName = "")
       : TurfError(Loc,
                   Colors::BRIGHT_RED +
                       (CopyOut ? "I cannot copy `" + Colors::CYAN + Name +
@@ -147,9 +148,9 @@ public:
                                : "I cannot cast `" + Colors::CYAN + Name +
                                      Colors::BRIGHT_RED + "` to a non-null reference here") +
                       ", because it might be `null`." + Colors::RESET,
-                  "Narrow it first with a direct null check, for example `if (" +
-                      Name + " != null) { ... " + Name +
-                      (CopyOut ? " to T" : " to &T") +
+                  "Narrow it first with a direct null check, for example `if " +
+                      Name + " != null { ... " + Name +
+                      " to " + (DestName.empty() ? (CopyOut ? "T" : "&T") : DestName) +
                       " ... }`, so the cast runs only where it is "
                       "known to be safe.") {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
@@ -163,7 +164,9 @@ public:
     /// before them is known to hold.
     Deferred
   };
-  UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name, Use U)
+  /// @p DestName spells the non-null type (`&Node`) for the hint; empty when not known.
+  UnnarrowedNullableCastError(SourceLocation Loc, const std::string &Name, Use U,
+                              const std::string &DestName = "")
       : TurfError(Loc,
                   Colors::BRIGHT_RED + "I cannot use `" + Colors::CYAN + Name +
                       Colors::BRIGHT_RED + "` as a non-null reference " +
@@ -171,10 +174,14 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   U == Use::Deferred
                       ? "Check it inside the deferred statement and cast there: `defer if " +
-                            Name + " != null { ... " + Name + " to &T ... }`."
-                      : "Check it first, `if " + Name + " != null { ... }`, and use it "
-                            "inside. A check on a field holds until the next call or "
-                            "the next write to a field of that name.") {
+                            Name + " != null { ... " + Name + " to " +
+                            (DestName.empty() ? std::string("&T") : DestName) + " ... }`."
+                      : "Check it first, `if " + Name + " != null { ... }`, and use it inside." +
+                            std::string(Name.find('.') != std::string::npos
+                                            ? " A check on a field holds until the next call or "
+                                              "the next write to a field of that name."
+                                            : " A check on a variable holds until the variable "
+                                              "is assigned again.")) {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
   }
 
@@ -192,9 +199,16 @@ public:
                       ", because it might be `null`." + Colors::RESET,
                   "Store it in a variable, check it, and cast inside the "
                   "check, because a null check works only on a variable or a field (`a.next`): "
-                  "`mut r: " + TypeName + " = ...; if (r != null) { ... r " +
-                      (CopyOut ? "to T" : "to &T") + " ... }`.") {
+                  "`mut r: " + TypeName + " = ...; if r != null { ... r to " +
+                      nonNullOf(TypeName, CopyOut) + " ... }`.") {
     Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
+  }
+
+private:
+  // `&?Node` -> `&Node` (a non-null reference) or `Node` (a copy).
+  static std::string nonNullOf(const std::string &Nullable, bool CopyOut) {
+    const std::string Inner = Nullable.rfind("&?", 0) == 0 ? Nullable.substr(2) : Nullable;
+    return CopyOut ? Inner : "&" + Inner;
   }
 };
 // `recover as err run { ... }` on a call whose only possible failure(s) are
@@ -231,6 +245,75 @@ public:
                   "return or store a reference you received as a parameter "
                   "instead of a local's.") {
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
+  }
+};
+
+// ─── F-1 phase 2 (#368): closures ───────────────────────────────────────────
+
+// E198: an assignment, inside a lambda, to a local it captured. The lambda has
+// its own copy, made when it was evaluated, so the assignment could change only
+// that copy and never the variable it names.
+class CapturedVariableAssignmentError : public TurfError {
+public:
+  CapturedVariableAssignmentError(SourceLocation Loc, const std::string &VarName)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot change `" + Colors::CYAN + VarName +
+                      Colors::BRIGHT_RED +
+                      "` in this lambda, because the lambda has its own copy of it, "
+                      "made when the lambda was created." + Colors::RESET,
+                  "To share a value the lambda changes, put it in a struct on the "
+                  "heap with `heap(...)` and capture the `&` reference, or return "
+                  "the new value from the lambda.") {
+    Category_ = SLM::ErrorCategory::DECLARATION;
+  }
+};
+
+// E199: a lambda capturing a reference into the creating function's own stack
+// storage. The environment is on the GC heap and the function value may
+// outlive the frame, so the reference would dangle (the F-MEM-5 rule E086
+// applies to a field of a longer-lived object).
+class StackReferenceCaptureError : public TurfError {
+public:
+  /// @p IsView: the capture is a `T[]` slice, whose array may be on the
+  /// stack of any function the lambda outlives (a slice is never stored,
+  /// E140).
+  StackReferenceCaptureError(SourceLocation Loc, const std::string &VarName,
+                             bool IsView = false)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot let this lambda capture `" + Colors::CYAN +
+                      VarName + Colors::BRIGHT_RED +
+                      (IsView ? "`, because it is a view of an array that may be in a "
+                                "function's local storage, and the lambda can outlive "
+                                "that function."
+                              : "`, because it refers to this function's own local "
+                                "storage, and the lambda can outlive this function.") +
+                      Colors::RESET,
+                  IsView ? "Copy the elements the lambda needs into a `List` and capture "
+                           "that, or pass the array to the lambda as an argument."
+                         : "Copy the value onto the GC heap with `heap(value)` and capture "
+                           "that reference, or capture the value itself instead of a "
+                           "reference to it.") {
+    Category_ = SLM::ErrorCategory::MEMORY_ERROR;
+  }
+};
+
+// E200: a lambda that captures, passed where C expects a function pointer
+// (FREEZE F-FN-3): C calls one code pointer and has nowhere to pass the
+// environment.
+class CapturingLambdaToCError : public TurfError {
+public:
+  CapturingLambdaToCError(SourceLocation Loc, const std::string &CalleeName,
+                          const std::string &Captured)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot pass this lambda to the C function `" +
+                      Colors::CYAN + CalleeName + Colors::BRIGHT_RED +
+                      "`, because it captures `" + Captured +
+                      "`, and C calls a function pointer with no place for "
+                      "captured values." + Colors::RESET,
+                  "Pass a named function or a lambda that uses only its own "
+                  "parameters, and hand the C function what it needs through "
+                  "its own arguments.") {
+    Category_ = SLM::ErrorCategory::TYPE_MISMATCH;
   }
 };
 

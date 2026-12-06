@@ -1,0 +1,17 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: (3 errors)
+// EXPECT-DIAG: I cannot store an `int` in `flag`, which is a `bool`.
+// EXPECT-DIAG: I cannot store a `string` in `n`, which is an `int`.
+// DX-8: a statement that fails to parse is skipped and its block goes on, so
+// the mistakes after it in the same function are reported too.
+fn f(): int {
+    immut a: int = 1 +;
+    immut flag: bool = 3;
+    if flag {
+        immut n: int = "s";
+    }
+    return 0;
+}
+
+fn main(): int { return f(); }

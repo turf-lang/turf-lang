@@ -212,7 +212,7 @@ restore_main
 expect_rc "private function of a dependency" priv 1
 expect_out "private function of a dependency" priv "[E088"
 expect_out "private function of a dependency" priv "is private to module \`geometry\`"
-expect_out "private function of a dependency" priv "as \`pub\` in geometry.tr"
+expect_out "private function of a dependency" priv "as \`pub\` in \`geometry.tr\`"
 
 # --- the unsafe bit (F-PKG-4) ---------------------------------------------------
 printf 'unsafe module;\npub fn raw(): int {\n    mut p: int* = null;\n    return 1;\n}\n' > geometry/src/rawmod.tr
@@ -220,6 +220,8 @@ printf 'import rawmod;\n' | cat - geometry/src/geometry.tr > t && mv t geometry/
 run unsafe_denied --check --package-graph g.json myapp/src/main.tr
 expect_rc "dependency's unsafe module, not allowed" unsafe_denied 1
 expect_out "dependency's unsafe module, not allowed" unsafe_denied "[E130"
+# The hint names the manifest entry that grants it (#337).
+expect_out "dependency's unsafe module, hint" unsafe_denied '[unsafe] allow = ["geometry"]'
 # The global flag does not grant it in a package build: consent is per package.
 run unsafe_flag --check --allow-unsafe-modules --package-graph g.json myapp/src/main.tr
 expect_rc "--allow-unsafe-modules does not override the graph" unsafe_flag 1
@@ -228,6 +230,13 @@ graph gu.json '{"format": 1, "root": "myapp", "packages": {
   "geometry": {"src": "geometry/src", "deps": [], "allow_unsafe": true}}}'
 run unsafe_ok --check --package-graph gu.json myapp/src/main.tr
 expect_rc "dependency's unsafe module, allowed" unsafe_ok 0
+# A single-file compile of a file outside the install root: the hint names the flag.
+printf 'unsafe module;\n\nfn main(): int {\n    mut p: int* = null;\n    return 0;\n}\n' > lone.tr
+run unsafe_lone --check lone.tr
+expect_rc "single file, unsafe module without the flag" unsafe_lone 1
+expect_out "single file, unsafe module without the flag" unsafe_lone "Compile with \`--allow-unsafe-modules\`"
+run unsafe_lone_flag --check --allow-unsafe-modules lone.tr
+expect_rc "single file, unsafe module with the flag" unsafe_lone_flag 0
 
 # --- graph validation -----------------------------------------------------------
 bad() { # bad <label> <json> <expected fragment>

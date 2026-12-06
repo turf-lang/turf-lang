@@ -127,6 +127,14 @@ int getNextToken() {
   return P.CurTok = contextualKeyword(Prev, P.CurTok);
 }
 
+SourceLocation MissingSemicolonLoc() {
+  const LexerState &L = Lex();
+  if (L.PrevTokEndLine > 0 && L.PrevTokEndCol > 1 && L.CurLoc.Line > L.PrevTokEndLine)
+    return SourceLocation{L.PrevTokEndLine, L.PrevTokEndCol, L.CurLoc.Filename,
+                          L.PrevTokEndLine, L.PrevTokEndCol + 1};
+  return L.CurLoc;
+}
+
 SLM::DiagnosticHints MissingSemicolonHints() {
   SLM::DiagnosticHints Hints;
   // Only an unambiguous missing ';': the next token begins a later line (the
@@ -230,6 +238,8 @@ bool IsTopLevelBoundaryToken(int Tok) {
 }
 
 void SkipToNextTopLevelBoundary() {
+  // The declaration being skipped failed to parse; its lambdas go with it.
+  DiscardHoistedLambdas();
   // Every call site is a top-level per-statement recovery loop (main.cpp's
   // pre-pass/main-pass, the query facade's entry-file loop in
   // AnalysisFacade.cpp), so this runs where nesting should be top level.
@@ -271,8 +281,12 @@ void SkipToNextTopLevelBoundary() {
   // single bad token (e.g. an unsupported operator symbol, rejected before
   // any '(') to a whole signature and body (e.g. the unary 'operator -'
   // above, with its ': Vec2 { return a; }' tail never parsed). Skip forward,
-  // tracking nesting via g_braceDepth (kept by getNextToken()), until back at
-  // depth 0 AND on a real boundary. At least one token is always consumed.
+  // tracking nesting by the `{` count (CurlyDepth, kept by getNextToken()),
+  // until back at depth 0 AND on a real boundary. Only braces count: a `(`
+  // the failed statement left open (`apply((x) => x + 1, 2);` fails inside
+  // `apply(`) is closed by a `)` the skip walks over, and counting it would
+  // reach depth 0 inside the function body, at its next `;`. At least one
+  // token is always consumed.
   //
   // A lexer error in the skipped text is reported and skipped too: this runs
   // inside a recovery point's catch block, and letting the error propagate
@@ -283,13 +297,49 @@ void SkipToNextTopLevelBoundary() {
     } catch (const RecoverUnwind &) {
     }
   } while (Parser().CurTok != TOK_EOF &&
-           (Parser().BraceDepth > 0 || !IsTopLevelBoundaryToken(Parser().CurTok)));
+           (Parser().CurlyDepth > 0 || !IsTopLevelBoundaryToken(Parser().CurTok)));
 
   // Stopped at a top-level boundary, so by definition no `{` is open -- even
   // if the skipped text closed a `(` with a `}` and left the counters
   // disagreeing, which must not leak into the next declaration.
   Parser().BraceDepth = 0;
   Parser().CurlyDepth = 0;
+}
+
+void SkipToNextStatement(int BlockDepth, const SourceLocation &StmtStart) {
+  auto StartsStatement = [](int Tok) {
+    return Tok == TOK_MUTABLE || Tok == TOK_IMMUTABLE || Tok == TOK_IF || Tok == TOK_WHILE ||
+           Tok == TOK_FOR || Tok == TOK_DO || Tok == TOK_RETURN || Tok == TOK_COMPARE;
+  };
+  // At least one token is consumed unless the failed statement already
+  // did, so a statement that fails on its first token cannot stop here again.
+  bool Moved = Lex().CurLoc.Line != StmtStart.Line || Lex().CurLoc.Col != StmtStart.Col;
+  // A lexer error in the skipped text is reported and skipped, never fatal.
+  struct RecoverScope {
+    bool Saved = g_recoverActive;
+    RecoverScope() { g_recoverActive = true; }
+    ~RecoverScope() { g_recoverActive = Saved; }
+  } Scope;
+  while (Parser().CurTok != TOK_EOF && Parser().CurlyDepth >= BlockDepth) {
+    if (Parser().CurlyDepth == BlockDepth) {
+      if (Parser().CurTok == '}')
+        return; // the block's own `}`: ParseBlock() consumes it
+      if (Parser().CurTok == ';') {
+        try {
+          getNextToken();
+        } catch (const RecoverUnwind &) {
+        }
+        return;
+      }
+      if (Moved && StartsStatement(Parser().CurTok) && Lex().CurLoc.Line > StmtStart.Line)
+        return;
+    }
+    try {
+      getNextToken();
+    } catch (const RecoverUnwind &) {
+    }
+    Moved = true;
+  }
 }
 
 // Returns the priority of the current operator. If it's not an operator (like a
@@ -328,20 +378,21 @@ static std::string TakeSizeParamDim() {
 
 // Wraps Base in one array dimension: a number, `[]` (-1), or a size
 // parameter's name.
-static TurfTypePtr WrapArrayDim(TurfTypePtr Base, const std::pair<int, std::string> &Dim) {
-  if (!Dim.second.empty())
-    return std::make_shared<ArrayType>(std::move(Base), Dim.second);
-  return makeArrayType(std::move(Base), Dim.first);
+static TypeReprPtr WrapArrayDim(TypeReprPtr Base, const std::pair<int, std::string> &Dim) {
+  SourceLocation Loc = Base->loc();
+  return std::make_shared<ArrayTypeRepr>(std::move(Base), Dim.second.empty() ? Dim.first : -1,
+                                         Dim.second, std::move(Loc));
 }
 
-static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base);
+static TypeReprPtr ParseTrailingArrayDims(TypeReprPtr Base);
 
 // LG-1: if the '<' at CurTok opens a list of type-shaped tokens that closes
 // with its '>', the kind of the token after that '>' (0 otherwise), and in
 // `SawTypeKeyword` whether the list names a built-in type (`int`, `string`,
 // ...), which no operand can be. Only tokens that can appear in a type are
 // read, at most a few dozen, and none is consumed (peekToken()).
-static int TypeArgListFollower(bool *SawTypeKeyword = nullptr) {
+static int TypeArgListFollower(bool *SawTypeKeyword = nullptr,
+                               size_t *FollowerAt = nullptr) {
   constexpr size_t MaxTokens = 64;
   int Depth = 1;
   bool Keyword = false;
@@ -368,6 +419,8 @@ static int TypeArgListFollower(bool *SawTypeKeyword = nullptr) {
     if (Depth == 0) {
       if (SawTypeKeyword)
         *SawTypeKeyword = Keyword;
+      if (FollowerAt)
+        *FollowerAt = I + 1;
       return peekToken(I + 1);
     }
     if (Depth < 0)
@@ -385,14 +438,42 @@ static bool TypeArgsThenScopeAhead() {
   return TypeArgListFollower() == TOK_SCOPE;
 }
 
+// LG-7: is the `(` at peekToken(At) an argument list no parenthesised
+// operand can be: `()`, or a `,` outside any nested bracket? Turf has no
+// tuples, so `less < P > (a, b)` cannot be a comparison.
+static bool ParenIsArgumentListAt(size_t At) {
+  constexpr size_t MaxTokens = 256;
+  if (peekToken(At + 1) == ')')
+    return true;
+  int Depth = 0;
+  for (size_t I = At; I < At + MaxTokens; ++I) {
+    switch (peekToken(I)) {
+    case '(': case '[': case '{': ++Depth; break;
+    case ')': case ']': case '}':
+      if (--Depth == 0)
+        return false;
+      break;
+    case ',':
+      if (Depth == 1)
+        return true;
+      break;
+    case ';': case TOK_EOF:
+      return false;
+    default:
+      break;
+    }
+  }
+  return false;
+}
+
 // A type-argument list, `<T1, T2, ...>`, CurTok at its '<'. Shared by a
 // generic type (`List<int>`) and the expression-position spellings
 // `List<int>::default()` (LG-1) and `identity::<int>` (LG-2), so all three
 // read type arguments the same way. False after reporting an error.
-bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs) {
+bool ParseTypeArgList(std::vector<TypeReprPtr> &TypeArgs) {
   getNextToken(); // consume '<'
   while (true) {
-    TurfTypePtr Arg = ParseType();
+    TypeReprPtr Arg = ParseType();
     if (!Arg)
       return false;
     TypeArgs.push_back(std::move(Arg));
@@ -437,7 +518,9 @@ bool ParseTypeArgList(std::vector<TurfTypePtr> &TypeArgs) {
   return true;
 }
 
-TurfTypePtr ParseType() {
+TypeReprPtr ParseType() {
+  // Where this type starts: every TypeRepr built below records it.
+  const SourceLocation TypeStart = Lex().CurLoc;
   // Recurses into itself directly (generic type args, `!T` error unions,
   // pointer types) without going back through ParseExpression(), so it needs
   // its OWN recursion guard: a deeply nested `list<list<list<...>>>` would
@@ -459,10 +542,10 @@ TurfTypePtr ParseType() {
   // annotations, struct/error-variant fields).
   if (Parser().CurTok == '!') {
     getNextToken(); // consume '!'
-    TurfTypePtr SuccessType = ParseType();
+    TypeReprPtr SuccessType = ParseType();
     if (!SuccessType)
       return nullptr;
-    return std::make_shared<TurfErrorUnionType>(std::move(SuccessType));
+    return std::make_shared<ErrorUnionTypeRepr>(std::move(SuccessType), TypeStart);
   }
 
   // `&T` -- a compiler-guaranteed non-null safe reference -- and `&?T` -- a
@@ -492,7 +575,7 @@ TurfTypePtr ParseType() {
           .raise();
       return nullptr;
     }
-    TurfTypePtr Elem = ParseType();
+    TypeReprPtr Elem = ParseType();
     if (!Elem)
       return nullptr;
     if (Parser().CurTok != ')') {
@@ -508,7 +591,7 @@ TurfTypePtr ParseType() {
                   "I accept parentheses in a type only around an array of references "
                   "or of functions, so I expected a `[` after the `)`.",
                   "Remove the parentheses around a single type and write `" +
-                      Elem->getName() + "`.")
+                      Elem->spelling() + "`.")
           .raise();
       return nullptr;
     }
@@ -522,12 +605,13 @@ TurfTypePtr ParseType() {
       IsNullable = true;
       getNextToken(); // consume '?'
     }
-    TurfTypePtr Pointee = ParseType();
+    TypeReprPtr Pointee = ParseType();
     if (!Pointee)
       return nullptr;
-    if (IsNullable)
-      return std::make_shared<TurfNullableReferenceType>(std::move(Pointee));
-    return std::make_shared<TurfReferenceType>(std::move(Pointee));
+    return std::make_shared<PointerTypeRepr>(IsNullable
+                                                 ? PointerTypeRepr::Which::NullableReference
+                                                 : PointerTypeRepr::Which::Reference,
+                                             std::move(Pointee), TypeStart);
   }
 
   // Function-value type: fn(T1, T2, ...): RetType -- e.g. the `f` parameter
@@ -544,10 +628,10 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume '('
-    std::vector<TurfTypePtr> ParamTypes;
+    std::vector<TypeReprPtr> ParamTypes;
     if (Parser().CurTok != ')') {
       while (true) {
-        TurfTypePtr ParamTy = ParseType();
+        TypeReprPtr ParamTy = ParseType();
         if (!ParamTy)
           return nullptr;
         ParamTypes.push_back(std::move(ParamTy));
@@ -568,10 +652,11 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume ':'
-    TurfTypePtr RetType = ParseType();
+    TypeReprPtr RetType = ParseType();
     if (!RetType)
       return nullptr;
-    return std::make_shared<FuncType>(std::move(RetType), std::move(ParamTypes));
+    return std::make_shared<FunctionTypeRepr>(std::move(ParamTypes), std::move(RetType),
+                                              TypeStart);
   }
 
   if (Parser().CurTok != TOK_IDENTIFIER && Parser().CurTok != TOK_TYPE_INT &&
@@ -589,6 +674,7 @@ TurfTypePtr ParseType() {
   // the same way.
   const bool IsBuiltinType = Parser().CurTok != TOK_IDENTIFIER;
   std::string BaseName;
+  SourceLocation NameLoc = Lex().CurLoc;
   if (Parser().CurTok == TOK_TYPE_INT)
     BaseName = "int";
   else if (Parser().CurTok == TOK_TYPE_INT32)
@@ -606,7 +692,7 @@ TurfTypePtr ParseType() {
   else if (Parser().CurTok == TOK_PTR) {
     // `ptr` is a terminal type — no generics, no arrays (for now)
     getNextToken(); // consume 'ptr'
-    return TurfPtr();
+    return std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Ptr, TypeStart);
   }
   else if (Parser().CurTok == TOK_GUESS) {
     // `guess` is a terminal type-position placeholder (FREEZE.md §6.3)
@@ -631,7 +717,7 @@ TurfTypePtr ParseType() {
       return nullptr;
     }
     getNextToken(); // consume 'guess'
-    return TurfGuess();
+    return std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, TypeStart);
   }
   else
     BaseName = Lex().IdentifierStr; // user-defined
@@ -642,7 +728,7 @@ TurfTypePtr ParseType() {
   // BaseName parsed above was actually the module qualifier; re-bind it to
   // the real type name that follows '::', and carry the qualifier forward
   // into the NamedType/GenericType built below. The Resolver validates it
-  // (Resolver::validateModuleQualifier(), reached from validateNamedType())
+  // (Resolver::validateModuleQualifier(), reached from resolveWritten())
   // after its first pass has registered every module, which cannot be known
   // here while the program is still being parsed.
   std::string ModuleQualifier;
@@ -656,20 +742,21 @@ TurfTypePtr ParseType() {
     // identity (ModuleKeyFor(), ParserModule.cpp).
     ModuleQualifier = ModuleKeyFor(BaseName);
     BaseName = Lex().IdentifierStr;
+    NameLoc = Lex().CurLoc;
     getNextToken();
   }
 
   // Check for generic parameter: BaseName<T1, T2, ...>
   if (Parser().CurTok == '<' && !IsBuiltinType) {
-    std::vector<TurfTypePtr> TypeArgs;
+    std::vector<TypeReprPtr> TypeArgs;
     if (!ParseTypeArgList(TypeArgs))
       return nullptr;
     // Arrays of generics are rare but allowed: parse trailing [N]
-    TurfTypePtr GenBase =
-        std::make_shared<GenericType>(BaseName, std::move(TypeArgs), ModuleQualifier);
+    TypeReprPtr GenBase = std::make_shared<NamedTypeRepr>(
+        ModuleQualifier, BaseName, std::move(TypeArgs), TypeStart, NameLoc);
     while (Parser().CurTok == '*') {
       getNextToken();
-      GenBase = std::make_shared<TurfPointerType>(GenBase);
+      GenBase = std::make_shared<PointerTypeRepr>(PointerTypeRepr::Which::Raw, GenBase, TypeStart);
     }
     std::vector<std::pair<int, std::string>> GenArraySizes;
     while (Parser().CurTok == '[') {
@@ -704,29 +791,25 @@ TurfTypePtr ParseType() {
     return GenBase;
   }
 
-  // Primitive / named type
-  TurfTypePtr Base;
-  if (BaseName == "int")
-    Base = TurfInt();
-  else if (BaseName == "int32")
-    Base = TurfInt32();
-  else if (BaseName == "double")
-    Base = TurfDouble();
-  else if (BaseName == "bool")
-    Base = TurfBool();
-  else if (BaseName == "char")
-    Base = TurfChar();
-  else if (BaseName == "string")
-    Base = TurfString();
-  else if (BaseName == "void")
-    Base = TurfVoid();
-  else {
-    Base = std::make_shared<NamedType>(BaseName, ModuleQualifier);
-  }
+  // Primitive / named type. A keyword followed by `::` is a module
+  // qualifier like any other name (ModuleQualifier is set), never the
+  // keyword's type.
+  TypeReprPtr Base;
+  using Which = BuiltinTypeRepr::Which;
+  static const std::pair<const char *, Which> Keywords[] = {
+      {"int", Which::Int},   {"int32", Which::Int32},   {"double", Which::Double},
+      {"bool", Which::Bool}, {"char", Which::Char},     {"string", Which::String},
+      {"void", Which::Void}};
+  for (const auto &[Word, W] : Keywords)
+    if (BaseName == Word)
+      Base = std::make_shared<BuiltinTypeRepr>(W, TypeStart);
+  if (!Base)
+    Base = std::make_shared<NamedTypeRepr>(ModuleQualifier, BaseName,
+                                           std::vector<TypeReprPtr>{}, TypeStart, NameLoc);
 
   while (Parser().CurTok == '*') {
     getNextToken();
-    Base = std::make_shared<TurfPointerType>(Base);
+    Base = std::make_shared<PointerTypeRepr>(PointerTypeRepr::Which::Raw, Base, TypeStart);
   }
 
   return ParseTrailingArrayDims(std::move(Base));
@@ -735,7 +818,7 @@ TurfTypePtr ParseType() {
 // The `[N]` / `[]` suffixes after an element type: int[5], int[5][10], and
 // int[] (an unsized slice parameter, size -1). Returns Base unchanged when
 // none follow.
-static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base) {
+static TypeReprPtr ParseTrailingArrayDims(TypeReprPtr Base) {
   std::vector<std::pair<int, std::string>> ArraySizes;
   while (Parser().CurTok == '[') {
     getNextToken(); // eat '['
@@ -799,28 +882,250 @@ static TurfTypePtr ParseTrailingArrayDims(TurfTypePtr Base) {
  * this on types parsed for a variable/field/parameter position, never on the
  * return-type ParseType() call.
  */
-bool isDisallowedVoidType(const TurfType *T) {
+bool isDisallowedVoidType(const TypeRepr *T) {
   if (!T)
     return false;
-  if (T->isVoid())
+  if (isVoidRepr(T))
     return true;
-  if (isArrayType(T))
-    return isDisallowedVoidType(getArrayElementType(T));
+  if (const auto *A = reprAs<ArrayTypeRepr>(T))
+    return isDisallowedVoidType(A->element().get());
   return false;
 }
 
 
+const char *const TurfLambdaExample = "`fn(x: int): int { return x + 1; }`";
+
+void ReportForeignLambda(SourceLocation At, const std::string &Shape) {
+  LogErrorAt(At, ErrCode::UnexpectedToken,
+             "I cannot read `" + Shape + "` as a function value, because Turf writes a "
+             "lambda with `fn`.\n  Hint: Write it as " + std::string(TurfLambdaExample) +
+             ": each parameter with its type, then `:` and the return type, then a block.",
+             SLM::ErrorCategory::SYNTAX_ERROR);
+}
+
+// `->` or `=>` at lookahead position @p N: the arrow of another language's lambda.
+static bool lambdaArrowAt(size_t N) {
+  const int T = peekToken(N);
+  return T == TOK_ARROW || (T == TOK_ASSIGN && peekToken(N + 1) == '>');
+}
+
+
+// ─── DX-7: expressions written another language's way ───────────────────────
+//
+// A C cast `(int)x` or `int(x)`, `and`/`or`/`not` for `&&`/`||`/`!`, and
+// `{1, 2}` for an array: each recognized where the parser would otherwise
+// report an unexpected token (the SL-3 corpus kinds `foreign_cast_c`,
+// `foreign_cast_call`, `foreign_logic_word`, `foreign_array_brace`,
+// docs/development/changes/DX-7.md). Each fix is checked like any other.
+
+namespace {
+
+struct CompilerFixText {
+  std::string Text;
+};
+
+bool StartsExpression(int Tok) {
+  return Tok == TOK_IDENTIFIER || Tok == TOK_NUMBER || Tok == TOK_INT_LITERAL ||
+         Tok == TOK_STRING_LITERAL || Tok == TOK_BOOL_LITERAL || Tok == TOK_CHAR_LITERAL ||
+         Tok == TOK_SELF || Tok == '(' || Tok == '[' || Tok == '!' || Tok == '-';
+}
+
+bool IsCastTypeToken(int Tok) {
+  return Tok == TOK_TYPE_INT || Tok == TOK_TYPE_INT32 || Tok == TOK_TYPE_DOUBLE ||
+         Tok == TOK_TYPE_BOOL || Tok == TOK_TYPE_CHAR || Tok == TOK_TYPE_STRING;
+}
+
+// The index of the bracket that closes the one at Open, on this line only.
+size_t MatchingOnLine(const std::string &Line, size_t Open) {
+  const char O = Line[Open], C = O == '(' ? ')' : O == '[' ? ']' : '}';
+  int Depth = 0;
+  bool InString = false;
+  for (size_t I = Open; I < Line.size(); ++I) {
+    const char Ch = Line[I];
+    if (Ch == '"' && (I == 0 || Line[I - 1] != '\\'))
+      InString = !InString;
+    if (InString)
+      continue;
+    if (Ch == O)
+      ++Depth;
+    else if (Ch == C && --Depth == 0)
+      return I;
+  }
+  return std::string::npos;
+}
+
+// The word at 1-based Col of Line.
+std::string WordAt(const std::string &Line, int Col) {
+  size_t B = static_cast<size_t>(Col - 1), E = B;
+  while (E < Line.size() && (std::isalnum(static_cast<unsigned char>(Line[E])) || Line[E] == '_'))
+    ++E;
+  return Line.substr(B, E - B);
+}
+
+// `Operand to Type`, replacing [From, To) of Line (0-based, To exclusive),
+// in parentheses unless the text is already the whole of a pair of them.
+CompilerFixText ToConversion(const std::string &Line, size_t From, size_t To,
+                             const std::string &Operand, const std::string &Type) {
+  const bool Wrapped = From > 0 && Line[From - 1] == '(' && To < Line.size() && Line[To] == ')';
+  return {Wrapped ? Operand + " to " + Type : "(" + Operand + " to " + Type + ")"};
+}
+
+} // namespace
+
+// `(int)x`, with CurTok at the `(`. True when it reported.
+static bool ReportCStyleCast() {
+  if (!IsCastTypeToken(peekToken(0)) || peekToken(1) != ')' || !StartsExpression(peekToken(2)))
+    return false;
+  const SourceLocation Open = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(Open);
+  const std::string Type = Line ? WordAt(*Line, Lex().Lookahead[0].Loc.Col) : "";
+  SyntaxError E(Open, ErrCode::CStyleCast,
+                "Turf converts a value with `to`, not with a cast in parentheses.",
+                "Write the value, then `to` and the type: `x to " + (Type.empty() ? "int" : Type) + "`.");
+  E.withLabel("write `to` and the type after the value instead");
+  const LexedToken &OperandTok = Lex().Lookahead[2];
+  if (Line && !Type.empty() && OperandTok.Loc.Line == Open.Line) {
+    const size_t From = static_cast<size_t>(Open.Col - 1);
+    size_t OpStart = static_cast<size_t>(OperandTok.Loc.Col - 1), OpEnd = std::string::npos;
+    if (OperandTok.Tok == '(') {
+      const size_t Close = MatchingOnLine(*Line, OpStart);
+      if (Close != std::string::npos)
+        OpEnd = Close + 1;
+    } else if (OperandTok.Tok != '[' && OperandTok.Tok != '!' && OperandTok.Tok != '-') {
+      // One token: what follows it must not continue it (`f(`, `a.b`, `a[`).
+      const int After = peekToken(3);
+      const LexedToken &Next = Lex().Lookahead[3];
+      if (After != '(' && After != '.' && After != '[' && After != TOK_SCOPE) {
+        OpEnd = Next.Loc.Line == Open.Line ? static_cast<size_t>(Next.Loc.Col - 1) : Line->size();
+        while (OpEnd > OpStart && ((*Line)[OpEnd - 1] == ' ' || (*Line)[OpEnd - 1] == '\t'))
+          --OpEnd;
+      }
+    }
+    if (OpEnd != std::string::npos && OpEnd > OpStart) {
+      const auto Text = ToConversion(*Line, From, OpEnd, Line->substr(OpStart, OpEnd - OpStart), Type);
+      E.withFixIt(Open.Line, Open.Col, static_cast<int>(OpEnd) + 1, Text.Text)
+          .withFixReason("`to` converts a value to the type after it.");
+    }
+  }
+  E.raise();
+  return true;
+}
+
+// `int(x)`, with CurTok at the type. True when it reported.
+static bool ReportCallStyleCast() {
+  if (peekToken(0) != '(')
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(At);
+  if (!Line)
+    return false;
+  const std::string Type = WordAt(*Line, At.Col);
+  SyntaxError E(At, ErrCode::CStyleCast,
+                "Turf converts a value with `to`, not by calling the type `" + Type + "`.",
+                "Write the value, then `to` and the type: `x to " + Type + "`.");
+  E.withLabel("write `to` and the type after the value instead");
+  const LexedToken &Paren = Lex().Lookahead[0];
+  if (Paren.Loc.Line == At.Line) {
+    const size_t OpenIdx = static_cast<size_t>(Paren.Loc.Col - 1);
+    const size_t Close = MatchingOnLine(*Line, OpenIdx);
+    if (Close != std::string::npos && Close > OpenIdx + 1) {
+      const size_t From = static_cast<size_t>(At.Col - 1);
+      const auto Text = ToConversion(*Line, From, Close + 1,
+                                     Line->substr(OpenIdx + 1, Close - OpenIdx - 1), Type);
+      E.withFixIt(At.Line, At.Col, static_cast<int>(Close) + 2, Text.Text)
+          .withFixReason("`to` converts a value to the type after it.");
+    }
+  }
+  E.raise();
+  return true;
+}
+
+// `{1, 2, 3}` where an expression starts, CurTok at the `{`. Turf has no
+// expression that begins with `{`. True when it reported.
+static bool ReportBraceArray() {
+  const SourceLocation At = Lex().CurLoc;
+  const std::string *Line = FixItSourceLine(At);
+  if (!Line)
+    return false;
+  const size_t Open = static_cast<size_t>(At.Col - 1);
+  const size_t Close = MatchingOnLine(*Line, Open);
+  if (Close == std::string::npos || Line->find(';', Open) < Close ||
+      Line->find_first_not_of(" \t", Open + 1) == Close)
+    return false;
+  // Only where a value goes: after `=`, `(`, `,`, `[` or `return`. A `{`
+  // after `defer` or a keyword is a misplaced block, not an array.
+  size_t Before = Open;
+  while (Before > 0 && ((*Line)[Before - 1] == ' ' || (*Line)[Before - 1] == '\t'))
+    --Before;
+  const bool ValuePlace =
+      Before > 0 && (std::string("=(,[").find((*Line)[Before - 1]) != std::string::npos ||
+                     (Before >= 6 && Line->compare(Before - 6, 6, "return") == 0));
+  if (!ValuePlace)
+    return false;
+  SyntaxError E(At, ErrCode::BraceArrayLiteral,
+                "Turf writes an array with `[` and `]`, not with braces.",
+                "Write the elements between `[` and `]`, as in `[1, 2, 3]`.");
+  E.withLabel("write `[` here, and `]` at the end");
+  E.withFixIt(At.Line, At.Col, At.Col + 1, "[")
+      .withFixIt(At.Line, static_cast<int>(Close) + 1, static_cast<int>(Close) + 2, "]")
+      .withFixReason("An array literal is written between `[` and `]`.");
+  E.raise();
+  return true;
+}
+
+// `and`/`or` after a complete expression, CurTok at the word. A word never
+// follows a complete expression in Turf, so this is the operator. True when
+// it reported.
+static bool ReportWordOperator() {
+  if (Parser().CurTok != TOK_IDENTIFIER)
+    return false;
+  const std::string Word = Lex().IdentifierStr;
+  const char *Symbol = Word == "and" ? "&&" : Word == "or" ? "||" : nullptr;
+  if (!Symbol || !StartsExpression(peekToken(0)))
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  SyntaxError E(At, ErrCode::WordOperator,
+                "Turf writes `" + std::string(Symbol) + "` for `" + Word + "`.",
+                "Write `" + std::string(Symbol) + "` instead of `" + Word + "`.");
+  E.withLabel("write `" + std::string(Symbol) + "` here");
+  E.withTokenFixIt(At, Word, Symbol).withFixReason("`" + std::string(Symbol) + "` is Turf's `" + Word + "`.");
+  E.raise();
+  return true;
+}
+
 // Parse Parentheses
 static std::unique_ptr<ExprAST> ParseParenExpr() {
+  if (ReportCStyleCast())
+    return nullptr;
+  // `(x) => x + 1`, `(a, b) -> a + b`, `() -> {}`: a parenthesised list
+  // followed by an arrow is another language's lambda. Looked for before the
+  // parse, so the mistake is one error at the `(`, not a stray `=>`.
+  {
+    size_t Depth = 0, N = 0;
+    for (; N < 64; ++N) {
+      const int T = peekToken(N);
+      if (T == TOK_EOF || T == ';' || T == '{' || T == '}')
+        break;
+      if (T == '(') ++Depth;
+      if (T == ')') {
+        if (Depth == 0) break;
+        --Depth;
+      }
+    }
+    if (N < 64 && peekToken(N) == ')' && lambdaArrowAt(N + 1)) {
+      const char *Arrow = peekToken(N + 1) == TOK_ARROW ? "->" : "=>";
+      ReportForeignLambda(Lex().CurLoc, std::string(N == 0 ? "()" : "(...)") + " " + Arrow + " ...");
+      return nullptr;
+    }
+  }
+  const SourceLocation OpenLoc = Lex().CurLoc;
   getNextToken(); // eat '('
   auto V = ParseExpression();
   if (!V)
     return nullptr;
 
   if (Parser().CurTok != ')') {
-    SyntaxError(Lex().CurLoc, ErrCode::UnclosedDelimiter,
-                "I did not find the `)` that closes this `(`.")
-        .raise();
+    ReportUnclosedParen(OpenLoc, "I did not find the `)` that closes this `(`.");
     return nullptr;
   }
   getNextToken(); // eat ')'
@@ -832,7 +1137,13 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
 static std::unique_ptr<ExprAST> ParsePrimaryBase() {
   switch (Parser().CurTok) {
   default:
-
+    if (Parser().CurTok == '{' && ReportBraceArray())
+      return nullptr;
+    // `|x| x + 1` and `|| 0`: another language's closure bars.
+    if (Parser().CurTok == '|' || Parser().CurTok == TOK_OR) {
+      ReportForeignLambda(Lex().CurLoc, Parser().CurTok == '|' ? "|x| ..." : "|| ...");
+      return nullptr;
+    }
     LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
                "I expected an expression here but found an unexpected token."
                        "\n  Hint: Remove the stray token, or write an expression "
@@ -849,15 +1160,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
       return nullptr;
     }
     getNextToken(); // eat '('
-    TurfTypePtr Ty = ParseType();
+    SourceLocation TypeLoc = Lex().CurLoc;
+    TypeReprPtr Ty = ParseType();
     if (!Ty)
       return nullptr;
+    TypeLoc.EndLine = Lex().PrevTokEndLine;
+    TypeLoc.EndCol = Lex().PrevTokEndCol;
     if (Parser().CurTok != ')') {
       LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close `sizeof`.", SLM::ErrorCategory::SYNTAX_ERROR);
       return nullptr;
     }
     getNextToken(); // eat ')'
-    return std::make_unique<SizeOfExprAST>(Loc, Ty);
+    auto SizeOf = std::make_unique<SizeOfExprAST>(Loc, Ty);
+    SizeOf->TypeLoc = TypeLoc;
+    return SizeOf;
   }
 
   case TOK_CALLER_LOCATION: {
@@ -877,6 +1193,20 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // Snapshot the identifier, then advance so CurTok reflects what follows.
     std::string IdName = Lex().IdentifierStr;
     SourceLocation IdLoc = Lex().CurLoc;
+    // `lambda x: x + 1` (Python), and `function(x: int): int { ... }` as a
+    // value (`function` spells `fn` only where a declaration starts, SY-3):
+    // a typed first parameter, or `()` then `:`, tells it from a call to a
+    // function the program happens to name `function`.
+    if (IdName == "lambda" && (peekToken(0) == TOK_IDENTIFIER || peekToken(0) == TOK_COLON)) {
+      ReportForeignLambda(IdLoc, "lambda x: ...");
+      return nullptr;
+    }
+    if (IdName == "function" && peekToken(0) == '(' &&
+        ((peekToken(1) == TOK_IDENTIFIER && peekToken(2) == TOK_COLON) ||
+         (peekToken(1) == ')' && peekToken(2) == TOK_COLON))) {
+      ReportForeignLambda(IdLoc, "function(...)");
+      return nullptr;
+    }
     getNextToken(); // consume the identifier; CurTok now = next token
 
     // Struct brace-init (`Identifier '{' ... '}'`) is not valid syntax: a
@@ -909,20 +1239,23 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // where the type is used, in its type-position spelling. Taken only when
     // the list closes with `>` immediately followed by `::`
     // (TypeArgsThenScopeAhead()); otherwise this '<' is less-than.
-    TurfTypePtr LeftType;
+    TypeReprPtr LeftType;
     if (Parser().CurTok == '<' && !Parser().InPatternHeader && TypeArgsThenScopeAhead()) {
-      std::vector<TurfTypePtr> TypeArgs;
+      std::vector<TypeReprPtr> TypeArgs;
       if (!ParseTypeArgList(TypeArgs))
         return nullptr;
-      LeftType = std::make_shared<GenericType>(IdName, std::move(TypeArgs));
+      LeftType = std::make_shared<NamedTypeRepr>("", IdName, std::move(TypeArgs), IdLoc, IdLoc);
     }
 
     // LG-7: `identity<int>(3)`, a generic function's type arguments without
     // the `::`. A list naming a built-in type cannot be operands of `<` and
-    // `>`, so this is never a comparison; the fix writes the `::`.
+    // `>`, and neither can `less<P>(a, b)`, whose `(...)` holds a `,` or
+    // nothing, so this is never a comparison; the fix writes the `::`.
     if (!LeftType && Parser().CurTok == '<' && !Parser().InPatternHeader) {
       bool SawTypeKeyword = false;
-      if (TypeArgListFollower(&SawTypeKeyword) == '(' && SawTypeKeyword) {
+      size_t ParenAt = 0;
+      if (TypeArgListFollower(&SawTypeKeyword, &ParenAt) == '(' &&
+          (SawTypeKeyword || ParenIsArgumentListAt(ParenAt))) {
         SyntaxError(Lex().CurLoc, ErrCode::ExpectedKeyword,
                     "I read `" + IdName + "<` as a comparison, but the type arguments of a "
                     "generic function are written after `::`.",
@@ -1005,7 +1338,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
       // three-name chain below (`Module::Name::member`), with the type
       // arguments on the middle name.
       if (Parser().CurTok == '<' && !Parser().InPatternHeader && TypeArgsThenScopeAhead()) {
-        std::vector<TurfTypePtr> TypeArgs;
+        std::vector<TypeReprPtr> TypeArgs;
         if (!ParseTypeArgList(TypeArgs))
           return nullptr;
         getNextToken(); // eat '::' (TypeArgsThenScopeAhead() saw it)
@@ -1017,8 +1350,8 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
             IdLoc, RightName, RightLoc, Lex().IdentifierStr, Lex().CurLoc,
             /*ModuleQualifier=*/IdName);
         getNextToken(); // eat the member name
-        Node->LeftType =
-            std::make_shared<GenericType>(RightName, std::move(TypeArgs), IdName);
+        Node->LeftType = std::make_shared<NamedTypeRepr>(IdName, RightName, std::move(TypeArgs),
+                                                         IdLoc, RightLoc);
         return Node;
       }
 
@@ -1060,15 +1393,33 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // SY-3: another language's word for `fn` (`func main()`, `def main()`,
     // `fun main()`) followed by the function's name. Without this, `func`
     // and `def` read as a name and the next token as a missing `;` (E102).
-    if ((IdName == "func" || IdName == "def" || IdName == "fun") &&
-        Parser().CurTok == TOK_IDENTIFIER &&
+    if (IsForeignFunctionWord(IdName) && Parser().CurTok == TOK_IDENTIFIER &&
         !(Symbols() && Symbols()->LookupSymbol(IdName))) {
       TurfError Err(IdLoc,
                     "`" + IdName + "` is not a Turf keyword, and a function "
                     "declaration starts with `fn`.",
                     "Write `fn` instead of `" + IdName + "`.");
       Err.withCode(ErrCode::UnknownKeyword);
-      Err.withTokenFixIt(IdLoc, IdName, "fn").raise();
+      Err.withTokenFixIt(IdLoc, IdName, "fn");
+      // DX-7: the rest is a function; read it as one, so its name is
+      // declared and its body is not reported again token by token (the
+      // recovery would otherwise stop at the body's `return` and report the
+      // closing `}`, then every call of the function as unknown).
+      Err.report();
+      return ParseFuncDef(false, {}, false, IdLoc);
+    }
+
+    // DX-7: `not x` for `!x`, unless something named `not` is in scope. `not(`
+    // is a call's shape: a function named `not` may be declared further down,
+    // where the parser cannot see it yet, so it stays a name.
+    if (IdName == "not" && Parser().CurTok != '(' && StartsExpression(Parser().CurTok) &&
+        !(Symbols() && Symbols()->LookupSymbol(IdName))) {
+      SyntaxError E(IdLoc, ErrCode::WordOperator, "Turf writes `!` for `not`.",
+                    "Write `!` instead of `not`, with no space before the value: `!done`.");
+      E.withLabel("write `!` here");
+      E.withTokenFixIt(IdLoc, "not", "!", TurfError::EatBlanks::After)
+          .withFixReason("`!` is Turf's `not`.");
+      E.raise();
       return nullptr;
     }
 
@@ -1212,6 +1563,8 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     // a shape LG-1/LG-2 do not read (`List<int>.f()`, `x < int`) -- say how
     // type arguments are written instead of leaving the user to guess from
     // "begin a declaration".
+    if (ReportCallStyleCast())
+      return nullptr;
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword,
                "I expected `mutable` or `immutable` to begin a declaration."
                "\n  Hint: To write a generic type argument in an expression, put a "
@@ -1226,6 +1579,9 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     return nullptr;
 
   case TOK_FN:
+    // `fn(` is a lambda (F-1 phase 1); `fn name(` and `fn<T> name(` declare.
+    if (peekToken(0) == '(')
+      return ParseFuncDef(false, {}, /*AsLambda=*/true);
     return ParseFuncDef();
 
   case TOK_STATIC:
@@ -1243,7 +1599,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
     const SourceLocation MutLoc = Lex().CurLoc;
     const std::string *Line = FixItSourceLine(MutLoc);
     std::string Word = "mut";
-    if (Line && Line->compare(MutLoc.Col - 1, 7, "mutable") == 0)
+    if (LineReadsAt(Line, MutLoc.Col, "mutable"))
       Word = "mutable";
     TurfError Err(MutLoc,
                   "I cannot accept `" + Word +
@@ -1251,6 +1607,7 @@ static std::unique_ptr<ExprAST> ParsePrimaryBase() {
                   "Write `immut` for a module constant (`pub immut` to share it), "
                   "or move the variable into the function that changes it.");
     Err.withCode(ErrCode::MisplacedVisibility);
+    Err.withLabel("a module-level variable cannot be `" + Word + "`");
     Err.withTokenFixIt(MutLoc, Word, "immut");
     // Past the `mut` first: recovery stops AT a `mut` (main.cpp), so raising
     // on it would find the same token again, forever.
@@ -1316,6 +1673,16 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
   auto Base = ParsePrimaryBase();
   if (!Base)
     return nullptr;
+  // A declaration is no value: `fn f(): void { }(...)` is not a call of `f`,
+  // and what follows its `}` starts something new. (A lambda reaches here as
+  // the name of its hoisted function, so `fn(x: int): int { ... }(2)` calls.)
+  if (dynamic_cast<FuncDefExprAST *>(Base.get()) ||
+      dynamic_cast<StructDeclExprAST *>(Base.get()) ||
+      dynamic_cast<EnumDeclExprAST *>(Base.get()) ||
+      dynamic_cast<ErrorDeclExprAST *>(Base.get()) ||
+      dynamic_cast<MachineDeclExprAST *>(Base.get()) ||
+      dynamic_cast<ExternFuncDeclExprAST *>(Base.get()))
+    return Base;
   return ParsePostfixExpression(std::move(Base));
 }
 
@@ -1331,6 +1698,8 @@ static SourceLocation spanFrom(const SourceLocation &Start) {
 static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
                                               std::unique_ptr<ExprAST> LHS) {
   while (true) {
+    if (ReportWordOperator())
+      return nullptr;
     // Look at the next operator
     int TokPrec = GetTokPrecedence();
 
@@ -1690,4 +2059,32 @@ static std::unique_ptr<ExprAST> ParseUnaryImpl() {
     return std::make_unique<UnaryExprAST>(Loc, Opc, std::move(Operand));
 
   return nullptr;
+}
+
+bool IsForeignFunctionWord(const std::string &Word) {
+  return Word == "func" || Word == "def" || Word == "fun";
+}
+
+bool AtForeignFunctionKeyword() {
+  return Parser().CurTok == TOK_IDENTIFIER && IsForeignFunctionWord(Lex().IdentifierStr) &&
+         peekToken(0) == TOK_IDENTIFIER &&
+         !(Symbols() && Symbols()->LookupSymbol(Lex().IdentifierStr));
+}
+
+// DX-7: an unclosed `(` is reported where it opened, which is the bracket
+// the writer has to find, with the place the parser gave up as a related
+// span. Where that place is a `;` on the same line (`f(a, b;`), the `)`
+// goes just before it; the re-check drops the fix when it is the wrong `)`,
+// as in `f(g(x);`.
+void ReportUnclosedParen(const SourceLocation &OpenLoc, const std::string &Msg) {
+  const SourceLocation Stop = Lex().CurLoc;
+  SyntaxError E(OpenLoc, ErrCode::UnclosedDelimiter, Msg,
+                "Add a `)` where the expression inside this `(` ends.");
+  E.withLabel("this `(` is never closed");
+  if (Stop.Line > 0)
+    E.withRelated(Stop, "I reached this without finding the `)`");
+  if (Parser().CurTok == ';' && Stop.Line == OpenLoc.Line)
+    E.withFixIt(Stop.Line, Stop.Col, Stop.Col, ")")
+        .withFixReason("The expression ends at the `;`, so its `(` closes there.");
+  E.raise();
 }

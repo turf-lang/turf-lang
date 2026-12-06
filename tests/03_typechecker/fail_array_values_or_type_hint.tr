@@ -1,7 +1,7 @@
 // EXPECT-DIAG: E004
-// EXPECT-DIAG: Declare `codes` as `int[3]`, or convert each value with `to char`.
-// #365: the written type and the values disagree, and either may be the
-// mistake, so the hint names both.
+// EXPECT-DIAG: `codes` holds `char` values: write `char` values, such as `'\0'`, or convert each one with `to char`.
+// The written type and the values disagree; the hint goes by the written
+// type, with a `to` where a conversion exists.
 fn main(): int {
     mut codes: char[3] = [10, 20, 30];
     return 0;

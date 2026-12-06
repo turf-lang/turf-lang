@@ -93,6 +93,10 @@ public:
     return ScopeTable_.isDeclaredInCurrentScope(Name);
   }
 
+  std::unordered_map<std::string, std::shared_ptr<VariableSymbol>>
+  getLocalVisibleSymbols() const {
+    return ScopeTable_.getLocalVisibleSymbols();
+  }
   std::vector<std::string> getAllVisibleNames() const {
     return ScopeTable_.getAllVisibleNames();
   }
@@ -340,6 +344,9 @@ public:
   bool isKnownStruct(const std::string &Name) const {
     return TypeRegistry_.isKnownStruct(Name);
   }
+  bool isStructDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const {
+    return TypeRegistry_.isStructDeclaredAt(Name, Loc);
+  }
 
   std::vector<std::string> getAllStructNames() const {
     return TypeRegistry_.getAllStructNames();
@@ -371,6 +378,13 @@ public:
                     std::shared_ptr<TurfUserErrorType> ET,
                     const std::string &ModuleName = "") {
     return TypeRegistry_.registerErrorType(Name, Loc, std::move(ET), ModuleName);
+  }
+  bool replaceErrorType(const std::string &Name, ResolverSourceLocation Loc,
+                        std::shared_ptr<TurfUserErrorType> ET) {
+    return TypeRegistry_.replaceErrorType(Name, Loc, std::move(ET));
+  }
+  bool isErrorTypeDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const {
+    return TypeRegistry_.isErrorTypeDeclaredAt(Name, Loc);
   }
   std::shared_ptr<TurfUserErrorType> lookupErrorType(const std::string& Name) const {
     return TypeRegistry_.lookupErrorType(Name);

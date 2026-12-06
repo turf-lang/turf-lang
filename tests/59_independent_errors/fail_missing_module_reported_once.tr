@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E027
+// EXPECT-DIAG: (1 error)
+// EXPECT-NO-DIAG: E031
+// EXPECT-NO-DIAG: E042
+// DX-8: an `import` that fails is the one error; the uses of the module it
+// names (types, calls, values) are not each reported again.
+import no_such_module_here;
+
+fn main(): int {
+    mut a: no_such_module_here::Point = no_such_module_here::Point::new(0, 0);
+    immut n: int = no_such_module_here::count(a);
+    return n;
+}

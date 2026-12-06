@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "frontend/TestAnnotation.h"
 #include "resolve/SymbolTable.h"
 
@@ -30,27 +31,60 @@
 #include <memory>
 #include <unordered_set>
 
+namespace {
+// Where `Qualifier` is written in `Qualifier::Left::Right`, given where
+// `Left` is: just before it and its `::`.
+SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier) {
+  const int Len = static_cast<int>(Qualifier.size());
+  if (Len == 0 || LeftLoc.Col <= Len + 2)
+    return LeftLoc;
+  LeftLoc.Col -= Len + 2;
+  LeftLoc.EndLine = LeftLoc.Line;
+  LeftLoc.EndCol = LeftLoc.Col + Len;
+  return LeftLoc;
+}
+} // namespace
 
-void Resolver::resolveWrittenTypeArgs(std::vector<TurfTypePtr> &Types,
+
+TurfTypePtr Resolver::resolveTypeAt(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
+                                    SourceLocation Loc, bool AllowBareGeneric) {
+  if (!Written)
+    return nullptr;
+  if (SuppressUnqualifiedVisibilityCheck_)
+    if (TurfTypePtr Recorded = sem::recordedWritten(Node, Slot)) {
+      checkResolvedType(Recorded, Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+      sem::setResolvedWritten(Node, Slot, Recorded);
+      return Recorded;
+    }
+  TurfTypePtr T = resolveWritten(Written.get(), Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+  sem::setResolvedWritten(Node, Slot, T);
+  return T;
+}
+
+const std::vector<ParamDecl> *Resolver::cloneSignature(const FuncDefExprAST &Node) const {
+  return SuppressUnqualifiedVisibilityCheck_ ? ReadModel().params(Node.getNodeID()) : nullptr;
+}
+
+void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
+                                      const TypeReprPtr &Written, SourceLocation Loc) {
+  resolveTypeAt(Node, Slot, Written, Loc);
+}
+
+void Resolver::resolveWrittenTypeArgs(const ExprAST &Node,
+                                      const std::vector<TypeReprPtr> &Written,
                                       SourceLocation Loc) {
-  for (auto &T : Types) {
-    validateNamedType(T, Loc, CurrentFuncTypeParams_);
-    T = substituteTypeParams(T, CurrentFuncTypeParams_);
-  }
+  for (size_t I = 0; I < Written.size(); ++I)
+    resolveWrittenTypeArgs(Node, sem::TypeSlot::listed(I), Written[I], Loc);
 }
 
 void Resolver::resolveWrittenTypeArgs(ExprAST *Expr) {
   if (auto *V = dynamic_cast<VariableExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(V->TypeArgs, V->getLoc());
+    resolveWrittenTypeArgs(*V, V->TypeArgs, V->getLoc());
   } else if (auto *S = dynamic_cast<ScopeAccessExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(S->TypeArgs, S->getLoc());
-    if (S->LeftType) {
-      std::vector<TurfTypePtr> Left{S->LeftType};
-      resolveWrittenTypeArgs(Left, S->getLeftLoc());
-      S->LeftType = Left.front();
-    }
+    resolveWrittenTypeArgs(*S, S->TypeArgs, S->getLoc());
+    resolveWrittenTypeArgs(*S, sem::TypeSlot::Left, S->LeftType, S->getLeftLoc());
   } else if (auto *M = dynamic_cast<MethodCallExprAST *>(Expr)) {
-    resolveWrittenTypeArgs(M->TypeArgs, M->getNameLoc());
+    resolveWrittenTypeArgs(*M, M->TypeArgs, M->getNameLoc());
   }
 }
 
@@ -58,7 +92,7 @@ void Resolver::resolveWrittenTypeArgs(ExprAST *Expr) {
 // call it (E173). Every candidate the call could reach is checked: a test
 // takes no arguments, so it is a candidate exactly when the call passes none.
 static void rejectTestCall(const FuncCallExprAST &Node) {
-  for (const auto &Cand : Node.ResolvedCandidates)
+  for (const auto &Cand : sem::callCandidates(Node))
     if (Cand && !Cand->annotationsNamed(TestAnnotation::Name).empty())
       TestFunctionUseError(Node.getLoc(), Cand->BaseName).raise();
 }
@@ -71,7 +105,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   for (const auto &Arg : Node.getArgs())
     visitChild(Arg.get());
 
-  Node.ResolvedCandidates.clear();
+  sem::mutCallCandidates(Node).clear();
 
   const auto *VarCallee = dynamic_cast<const VariableExprAST *>(Node.getCallee());
   // `Module::func(args)` -- a ScopeAccessExprAST callee explicitly naming
@@ -123,7 +157,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // never share a name in the same scope anyway (SymTable_.declareVariable
     // enforces one flat name per scope), so this can never misfire against a
     // genuine direct call. When it matches, resolve the callee exactly like
-    // an ordinary variable reference (ResolvedSymbol, not ResolvedCandidates/
+    // an ordinary variable reference (ResolvedSymbol, not callCandidates()/
     // ResolvedCallTarget) -- Codegen detects this shape from the callee's
     // own resolved symbol type and emits an indirect call instead of the
     // usual mangled-name lookup.
@@ -136,11 +170,14 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // "can never share a name" only holds within ONE scope -- a local lives in
     // an inner scope and so never collided with the global `fn`.) Reject it,
     // as every language where a local shadows a function does.
-    if (auto VarSym = SymTable_.lookupVariable(CalleeName)) {
+    auto VarSym = SymTable_.lookupVariable(CalleeName);
+    if (!VarSym)
+      VarSym = captureOuterLocal(CalleeName);
+    if (VarSym) {
       // An inferred local (`mut g = sq;`) is still `guess` here: the
       // TypeChecker infers it, and judges the call once it knows the type.
       if (VarSym->Type && (VarSym->Type->isFunc() || VarSym->Type->isGuess())) {
-        const_cast<VariableExprAST *>(VarCallee)->ResolvedSymbol = VarSym;
+        sem::setResolvedSymbol(*const_cast<VariableExprAST *>(VarCallee), VarSym);
         return;
       }
       const std::string VarType = VarSym->Type ? VarSym->Type->getName() : "unknown";
@@ -230,11 +267,11 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // here on (and for the TypeChecker and Codegen) -- every registry below
     // is keyed by identity.
     resolveScopeLeftType(*ScopeCallee, ScopeCallee->getLeftLoc());
-    const std::string &LeftName = ScopeCallee->getLeftName();
+    const std::string &LeftName = sem::leftName(*ScopeCallee);
 
     if (SymTable_.isEnumName(LeftName)) {
       // e.g. `Color::Red(...)` -- a real enum, but variants aren't callable.
-      ScopeCallee->ResolvedKind = ScopeAccessKind::EnumVariant;
+      sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::EnumVariant);
       TypeError(Node.getLoc(), ErrCode::NotCallable, "I cannot call `" + LeftName + "::" + CalleeName +
                                    "`, which is an enum variant and not a function.",
                 "Remove the `(...)`, because `" + LeftName + "::" + CalleeName +
@@ -272,13 +309,13 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
 
       if (FieldCount == 0) {
         if (ArgCount == 1) {
-          ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantConstruct;
+          sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ErrorVariantConstruct);
           return;
         }
         // e.g. `MathError::DivisionByZero(...)` with no message or several --
         // a variant with no fields is a value, not a function, exactly like a
         // plain `enum` variant just above.
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+        sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ErrorVariantRef);
         TypeError(Node.getLoc(), ErrCode::NotCallable, "I cannot call `" + Full + "`, which is an error variant and not a function.",
                   "Remove the `(...)`, or pass exactly one `string` message, as in `" +
                       Full + "(\"...\")`.")
@@ -287,7 +324,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       }
 
       if (ArgCount == FieldCount || ArgCount == FieldCount + 1) {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantConstruct;
+        sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ErrorVariantConstruct);
         return;
       }
 
@@ -295,7 +332,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       for (size_t I = 0; I < Info->Fields.size(); ++I)
         Sig += (I ? ", " : "") + Info->Fields[I].Name + ": " +
                Info->Fields[I].Type->getName();
-      ScopeCallee->ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+      sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ErrorVariantRef);
       ErrorPayloadError(
           Node.getLoc(),
           "`" + Full + "` declares " + std::to_string(FieldCount) + " field" +
@@ -323,7 +360,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // treated the same as naming its TYPE: bare (unqualified)
       // construction respects the same isTypeVisibleUnqualified() gate a
       // `mut r: Rect = ...` type annotation already goes through
-      // (validateNamedType(), visitVarDecl) -- this mirrors exactly what
+      // (resolveWritten(), visitVarDecl) -- this mirrors exactly what
       // the now-removed visitStructInit() enforced for the old brace-
       // literal form, so `Rect::new(...)`/`Rect::default()` still requires
       // `Rect` to be visible from this file/module, not merely to exist
@@ -338,13 +375,15 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
             return;
           }
         } else if (!validateModuleQualifier(ScopeCallee->getModuleQualifier(),
-                                            LeftName, Node.getLoc())) {
+                                            LeftName,
+                                            qualifierLoc(ScopeCallee->getLeftLoc(),
+                                                         ScopeCallee->getModuleQualifier()))) {
           return;
         }
       }
 
       if (CalleeName == "default") {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::DefaultConstruct;
+        sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::DefaultConstruct);
         const int DefaultArgCount = static_cast<int>(Node.getArgs().size());
         if (DefaultArgCount != 0) {
           DefaultConstructorArityError(Node.getLoc(), LeftName, DefaultArgCount).raise();
@@ -353,7 +392,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       }
 
       if (CalleeName == "new") {
-        ScopeCallee->ResolvedKind = ScopeAccessKind::ConstructorCall;
+        sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ConstructorCall);
         const int NewArgCount = static_cast<int>(Node.getArgs().size());
         const std::string OwningModule = SymTable_.getTypeOwningModule(LeftName);
         const std::string CtorKey = LeftName + ".new";
@@ -383,7 +422,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
         // own NamedType (its real declared return type is always 'void':
         // it mutates self in place, but the CALL EXPRESSION `StructName::
         // new(...)` itself evaluates to the constructed value). Pushing
-        // these into ResolvedCandidates lets EVERY downstream consumer --
+        // these into callCandidates() lets EVERY downstream consumer --
         // the shared arity/signature code just below, and TypeChecker's
         // own overload-narrowing in visitFuncCall -- treat this exactly
         // like an ordinary resolved call, entirely unmodified. Codegen
@@ -430,10 +469,10 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
         for (const auto &Cand : StrippedCandidates) {
           if (Cand->arity() == NewArgCount ||
               (Cand->isVarArg() && NewArgCount >= Cand->arity()))
-            Node.ResolvedCandidates.push_back(Cand);
+            sem::mutCallCandidates(Node).push_back(Cand);
         }
-        if (Node.ResolvedCandidates.size() == 1)
-          Node.ResolvedCallTarget = Node.ResolvedCandidates[0];
+        if (sem::callCandidates(Node).size() == 1)
+          sem::setResolvedCallTarget(Node, sem::callCandidates(Node)[0]);
         rejectTestCall(Node);
         return;
       }
@@ -450,7 +489,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // Qualified access is never gated by bare-type visibility (2.7.1 in
       // the architecture doc) -- isKnownStruct() alone (existence) is the
       // only requirement, exactly like a qualified type annotation.
-      ScopeCallee->ResolvedKind = ScopeAccessKind::StaticMethodRef;
+      sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::StaticMethodRef);
       // `Module::StructName::method(...)` -- the parser reinterprets a
       // second consecutive '::' the same way it does for
       // Module::EnumName::Variant (see ParsePrimaryBase()'s TOK_SCOPE
@@ -462,20 +501,33 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // consulted, so any qualifier (right or wrong) produced the same
       // result. Confirmed live before this check existed.
       if (!validateModuleQualifier(ScopeCallee->getModuleQualifier(), LeftName,
-                                   Node.getLoc()))
+                                   qualifierLoc(ScopeCallee->getLeftLoc(),
+                                                ScopeCallee->getModuleQualifier())))
         return;
-      const std::string OwningModule = SymTable_.getTypeOwningModule(LeftName);
+      // A method may be declared outside the struct's owning module: a
+      // file can add `static fn List.mine(...)` to a struct it imports
+      // (issue #374). So search the same places the instance-call path
+      // (`x.method()`, TypeChecker's MethodCallExprAST visit) searches --
+      // this file's own functions and every module's -- not only the
+      // owning module. Searching only the owning module left such a
+      // method declared but uncallable: `List::mine(...)` was E054 while
+      // `l.second()` on the same file's instance method worked.
       const std::string MethodKey = LeftName + "." + CalleeName;
-      if (OwningModule.empty()) {
-        CurrentFileMatches = SymTable_.lookupCurrentFileFunctions(MethodKey);
-      } else {
-        for (const auto &Match : SymTable_.findInModules(MethodKey))
-          if (Match.ModuleName == OwningModule)
-            ModuleMatches.push_back(Match);
+      CurrentFileMatches = SymTable_.lookupCurrentFileFunctions(MethodKey);
+      ModuleMatches = SymTable_.findInModules(MethodKey);
+      if (!CurrentFileMatches.empty()) {
+        // This file's own method is callable here, so a private one of
+        // another module with the same name is simply not a candidate,
+        // never a visibility error.
+        const std::string From = currentModuleName();
+        std::erase_if(ModuleMatches, [&](const auto &Match) {
+          return Match.ModuleName != From && !Match.Symbol->IsPublic;
+        });
+      } else if (!filterToVisibleOverloads(ModuleMatches,
+                                           ScopeCallee->getRightLoc(),
+                                           MethodKey)) {
         // LEC-002: `T::method(...)` on a method its module did not mark `pub`.
-        if (!filterToVisibleOverloads(ModuleMatches, ScopeCallee->getRightLoc(),
-                                      MethodKey))
-          return;
+        return;
       }
     } else if (!SymTable_.hasModule(LeftName)) {
       // Not an enum, struct, or module -- but if it's a real, declared
@@ -485,7 +537,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // learning static methods exist, and "isn't a known enum, struct,
       // or module" doesn't actually tell the user what they did wrong.
       if (SymTable_.lookupVariable(LeftName)) {
-        ScopeOperatorOnInstanceError(Node.getLoc(), LeftName, CalleeName).raise();
+        ScopeOperatorOnInstanceError(ScopeCallee->getLeftLoc(), LeftName, CalleeName).raise();
         return;
       }
       RankedSuggestions QualifierSuggestions;
@@ -497,6 +549,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // whole call expression's location (lands on the call's '(' for a
       // `nosuchmodule::foo()`-shaped call), not the unresolved qualifier
       // token itself.
+      abandonIfModuleMissing(LeftName);
       UnknownScopeQualifierError(ScopeCallee->getLeftLoc(), LeftName,
                                  QualifierSuggestions)
           .raise();
@@ -506,7 +559,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       if (!requireModuleImported(LeftName, currentModuleName(),
                                  ScopeCallee->getLeftLoc(), CalleeName))
         return;
-      ScopeCallee->ResolvedKind = ScopeAccessKind::ModuleFunctionRef;
+      sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::ModuleFunctionRef);
       // A 3-part `ModuleQualifier::LeftName::RightName` chain only has a
       // defined meaning when LeftName is an enum or struct (Module owns
       // it -- validated above/below); modules aren't nested inside other
@@ -516,7 +569,11 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // identically to `io::printline(...)` regardless of what the leading
       // qualifier said. Confirmed live before this check existed.
       if (!ScopeCallee->getModuleQualifier().empty()) {
-        TypeError(Node.getLoc(), ErrCode::InvalidModuleQualifier, "I cannot qualify the module `" + LeftName + "` with `" +
+        // The qualifier is what is wrong: `mem` in `mem::io::printline`,
+        // written just before `io::`.
+        const SourceLocation QualLoc =
+            qualifierLoc(ScopeCallee->getLeftLoc(), ScopeCallee->getModuleQualifier());
+        TypeError(QualLoc, ErrCode::InvalidModuleQualifier, "I cannot qualify the module `" + LeftName + "` with `" +
                                      ScopeCallee->getModuleQualifier() + "::`.",
                   "Remove the `" + ScopeCallee->getModuleQualifier() +
                       "::` prefix and write `" + LeftName + "::" + CalleeName +
@@ -546,8 +603,8 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // this shape (written for the old dot-based module-call syntax) but was
     // never actually wired up anywhere -- confirmed by grep, dead code until
     // now.
-    if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::ModuleFunctionRef) {
-      const std::string &LeftName = ScopeCallee->getLeftName();
+    if (ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ModuleFunctionRef) {
+      const std::string &LeftName = sem::leftName(*ScopeCallee);
       RankedSuggestions Suggestions;
       Suggestions.Local = SuggestionIndex::suggestVisible(
           CalleeName, SymTable_.getModuleFunctionNames(LeftName));
@@ -562,8 +619,8 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // Reuses StructMethodNotFoundError, the exact class the INSTANCE
     // (`instance.method()`) not-found path already raises, for one
     // consistent message regardless of which call form the user wrote.
-    if (ScopeCallee && ScopeCallee->ResolvedKind == ScopeAccessKind::StaticMethodRef) {
-      const std::string &LeftName = ScopeCallee->getLeftName();
+    if (ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::StaticMethodRef) {
+      const std::string &LeftName = sem::leftName(*ScopeCallee);
       const std::string Prefix = LeftName + ".";
       std::vector<std::string> AllNames = SymTable_.getAllCurrentFileFunctionNames();
       std::vector<std::string> ModuleNames = SymTable_.getAllModuleFunctionNames();
@@ -574,7 +631,10 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
           BareMethodNames.push_back(N.substr(Prefix.size()));
       RankedSuggestions Suggestions;
       Suggestions.Local = SuggestionIndex::suggestVisible(CalleeName, BareMethodNames);
-      StructMethodNotFoundError(Node.getLoc(), LeftName, CalleeName, Suggestions).raise();
+      StructMethodNotFoundError(
+          Node.getLoc(), LeftName, CalleeName, Suggestions,
+          SymTable_.isTypeVisibleUnqualified(currentModuleName(), LeftName))
+          .raise();
       return;
     }
 
@@ -611,11 +671,11 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     // the module's, an import's, the prelude's) has this name, so a program
     // that declares its own `heap`/`typeof`/`gc_alloc` never gets here and its
     // function is called like any other. The answer is recorded on the call
-    // (Node.ResolvedIntrinsic); no later pass compares the name again. The one
+    // (Node.resolvedIntrinsic()); no later pass compares the name again. The one
     // list of names is LookupIntrinsic() in src/sema/Intrinsics.h.
     if (BareIntrinsic Which = LookupIntrinsic(CalleeName); Which != BareIntrinsic::None) {
       // True bare intrinsic — skip error, TypeChecker validates arity/types.
-      Node.ResolvedIntrinsic = Which;
+      sem::setResolvedIntrinsic(Node, Which);
       return;
     }
 
@@ -733,17 +793,17 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
     return;
   }
 
-  // Populate ResolvedCandidates with only the arity-matching overloads.
+  // Populate callCandidates() with only the arity-matching overloads.
   // TypeChecker::visitFuncCall then narrows further by type compatibility.
   for (const auto *Sym : CurrentFileMatches) {
     if (Sym->arity() == ArgCount || (Sym->isVarArg() && ArgCount >= Sym->arity()))
-      Node.ResolvedCandidates.push_back(
+      sem::mutCallCandidates(Node).push_back(
           std::make_shared<ResolverFunctionSymbol>(*Sym));
   }
   for (const auto &Match : ModuleMatches) {
     if (Match.Symbol->arity() == ArgCount ||
         (Match.Symbol->isVarArg() && ArgCount >= Match.Symbol->arity()))
-      Node.ResolvedCandidates.push_back(
+      sem::mutCallCandidates(Node).push_back(
           std::make_shared<ResolverFunctionSymbol>(*Match.Symbol));
   }
 
@@ -756,8 +816,8 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   // Multiple arity-matching candidates means the function has type-overloads
   // (e.g. add(int,int) and add(double,double)).  In that case TypeChecker
   // narrows to one via type compatibility and sets ResolvedCallTarget itself.
-  if (Node.ResolvedCandidates.size() == 1) {
-    Node.ResolvedCallTarget = Node.ResolvedCandidates[0];
+  if (sem::callCandidates(Node).size() == 1) {
+    sem::setResolvedCallTarget(Node, sem::callCandidates(Node)[0]);
   }
   rejectTestCall(Node);
 }
@@ -781,7 +841,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
   // its full name shares the caller's "Struct." prefix.
   if (CurrentFuncDef_) {
     const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase());
-    const std::string &CallerName = CurrentFuncDef_->getName();
+    const std::string &CallerName = sem::functionName(*CurrentFuncDef_);
     const size_t Dot = CallerName.find('.');
     if (BaseVar && BaseVar->getName() == "self" && Dot != std::string::npos)
       SymTable_.noteSelfCall(CurrentFuncDef_, currentModuleName(),
@@ -816,10 +876,12 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       const_cast<ExprAST *>(Node.getBase()));
   if (BaseVar) {
     auto ExistingVar = SymTable_.lookupVariable(BaseVar->getName());
+    if (!ExistingVar)
+      ExistingVar = captureOuterLocal(BaseVar->getName());
     if (ExistingVar) {
       // Base is a declared variable — resolve it directly (equivalent to
       // what visitVariable() would do, without re-running its lookup).
-      BaseVar->ResolvedSymbol = ExistingVar;
+      sem::setResolvedSymbol(*BaseVar, ExistingVar);
       return;
     }
     if (SymTable_.hasModule(BaseVar->getName())) {
@@ -834,7 +896,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       // purely as defense-in-depth; they can no longer be reached in a
       // real compile now that this branch always raises and returns
       // instead of ever setting it.
-      DotOperatorOnNonInstanceError(Node.getLoc(), BaseVar->getName(),
+      DotOperatorOnNonInstanceError(BaseVar->getLoc(), BaseVar->getName(),
                                     "module", Node.getMethod())
           .raise();
       return;
@@ -859,7 +921,7 @@ void Resolver::visitMethodCall(MethodCallExprAST &Node) {
       // existed. IsStructName is left in place (TypeChecker.cpp/
       // Codegen.cpp still read it) as defense-in-depth only, same
       // rationale as ResolvedModuleName above.
-      DotOperatorOnNonInstanceError(Node.getLoc(), BaseVar->getName(),
+      DotOperatorOnNonInstanceError(BaseVar->getLoc(), BaseVar->getName(),
                                     "struct type", Node.getMethod())
           .raise();
       return;
@@ -880,7 +942,7 @@ void Resolver::visitFieldAccess(FieldAccessExprAST &Node) {
 
 
 // `<expr> recover ...` (docs/architecture/errors_and_recover.md). Resolves the
-// wrapped `!T` expression first (populating its callee's ResolvedCandidates/
+// wrapped `!T` expression first (populating its callee's callCandidates()/
 // ResolvedCallTarget, needed below), then dispatches on which of the three
 // forms this is.
 void Resolver::visitRecoverExpr(RecoverExprAST &Node) {
@@ -913,7 +975,7 @@ void Resolver::visitRecoverExpr(RecoverExprAST &Node) {
     // lists is not everything it can fail with -- the check would be guessing
     // from half the set. Skipped for it, the same conservative side as above.
     if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(Node.getWrapped())) {
-      if (const auto *Target = Call->getResolvedCallTarget();
+      if (const auto *Target = sem::getResolvedCallTarget(*Call);
           Target && !Target->ReturnsReboundError) {
         std::vector<std::string> RealErrorTypes;
         for (const auto &Name : Target->PossibleErrorTypeNames)
@@ -983,16 +1045,16 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   resolveWrittenTypeArgs(&Node);
   // FDN-003: see the identical call in visitFuncCall().
   resolveScopeLeftType(Node, Node.getLeftLoc());
-  const std::string &LeftName = Node.getLeftName();
+  const std::string &LeftName = sem::leftName(Node);
   const std::string &RightName = Node.getRightName();
 
   if (SymTable_.isEnumName(LeftName)) {
-    Node.ResolvedKind = ScopeAccessKind::EnumVariant;
+    sem::setResolvedKind(Node, ScopeAccessKind::EnumVariant);
     // Module::EnumName::Variant -- the parser already reinterpreted the
     // module-qualified enum name into ModuleQualifier/LeftName by the time
     // this runs; validate it the same way a qualified type/struct-literal
     // is (Resolver::validateModuleQualifier()).
-    if (!validateModuleQualifier(Node.getModuleQualifier(), LeftName, Node.getLoc()))
+    if (!validateModuleQualifier(Node.getModuleQualifier(), LeftName, qualifierLoc(Node.getLeftLoc(), Node.getModuleQualifier())))
       return;
     if (RightName != "COUNT" && RightName != "VALUES" && RightName != "NAMES") {
       auto ET = SymTable_.lookupEnumType(LeftName);
@@ -1013,7 +1075,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
     // Mirrors the EnumVariant branch above: a bare variant is a complete
     // value -- unless it declares payload fields (LEC-004), in which case it
     // has no value of its own, only an identity.
-    Node.ResolvedKind = ScopeAccessKind::ErrorVariantRef;
+    sem::setResolvedKind(Node, ScopeAccessKind::ErrorVariantRef);
     auto ET = SymTable_.lookupErrorType(LeftName);
     if (!ET)
       return; // Should not happen -- isErrorTypeName() just confirmed it.
@@ -1030,14 +1092,14 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
     // legal where only its identity is read -- `err == E::V`, never looking at
     // a payload -- which Resolver::visitBinary() marks, and as a pattern head.
     const ErrorVariantInfo *Info = ET->getVariantInfo(RightName);
-    if (Info && !Info->Fields.empty() && !Node.IsTagOperand) {
+    if (Info && !Info->Fields.empty() && !sem::isTagOperand(Node)) {
       const std::string Full = TypeIdentity::bareName(LeftName) + "::" + RightName;
       std::string Sig;
       for (size_t I = 0; I < Info->Fields.size(); ++I)
         Sig += (I ? ", " : "") + Info->Fields[I].Name + ": " +
                Info->Fields[I].Type->getName();
       ErrorPayloadError(
-          Node.getLoc(),
+          Node.getPathSpan(),
           "I cannot use `" + Full + "` on its own, because it declares payload fields (" + Sig + ").",
           "Construct it with its payload as `" + Full + "(...)`, or test for it "
           "in a `compare` with `matches " + Full + "(..):`.")
@@ -1047,7 +1109,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   }
 
   if (SymTable_.hasModule(LeftName)) {
-    if (!requireModuleImported(LeftName, currentModuleName(), Node.getLoc(), RightName))
+    if (!requireModuleImported(LeftName, currentModuleName(), Node.getLeftLoc(), RightName))
       return;
     // `module::CONST` -- a qualified reference to an `export immut`
     // constant. Checked BEFORE the "functions aren't first-class" fallback
@@ -1058,8 +1120,8 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
         raisePrivateConstant(Node.getLoc(), LeftName, *Const);
         return;
       }
-      Node.ResolvedKind = ScopeAccessKind::ModuleConstantRef;
-      Node.ResolvedConstant = Const;
+      sem::setResolvedKind(Node, ScopeAccessKind::ModuleConstantRef);
+      sem::setResolvedConstant(Node, Const);
       return;
     }
     // A module name IS real, but a function value is spelled by its bare
@@ -1077,7 +1139,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   if (SymTable_.isKnownStruct(LeftName)) {
     // A struct name IS real, but a static method is only ever called; it
     // has no value form.
-    Node.ResolvedKind = ScopeAccessKind::StaticMethodRef;
+    sem::setResolvedKind(Node, ScopeAccessKind::StaticMethodRef);
     TypeError(Node.getLoc(), ErrCode::NotAValue, "I cannot use `" + LeftName + "::" + RightName +
                                  "` as a value, because a static method can only be called.",
               "Wrap the call in a plain function and use that function's name "
@@ -1090,7 +1152,7 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
   // equivalent fallback -- see its comment for why this is worth
   // distinguishing from the generic "unknown qualifier" case below.
   if (SymTable_.lookupVariable(LeftName)) {
-    ScopeOperatorOnInstanceError(Node.getLoc(), LeftName, RightName).raise();
+    ScopeOperatorOnInstanceError(Node.getLeftLoc(), LeftName, RightName).raise();
     return;
   }
 
@@ -1099,5 +1161,6 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
       LeftName, unknownQualifierSuggestionCandidates());
   for (const auto &S : QualifierSugg)
     Suggestions.Local.push_back(S + "::" + RightName);
+  abandonIfModuleMissing(LeftName);
   UnknownScopeQualifierError(Node.getLoc(), LeftName, Suggestions).raise();
 }

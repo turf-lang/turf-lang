@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E201
+// EXPECT-DIAG: I found a declaration of `x` without `mut` or `immut`.
+// EXPECT-NO-DIAG: E102
+// EXPECT-NO-DIAG: Fix:
+// DX-7: a forgotten `mut`/`immut` was "I expected a `;`" at the `:`. `x` is
+// never assigned again, so both readings compile and the hint names both.
+
+fn main(): int {
+    x: int = 5;
+    return x - 5;
+}

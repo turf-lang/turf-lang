@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E202
+// EXPECT-FIX: replace 'const int limit' with 'immut limit: int'
+// EXPECT-NO-DIAG: E204
+// DX-7: `const int limit` is two mistakes, the word and the type before the
+// name; one edit mends both.
+
+fn main(): int {
+    const int limit = 3;
+    return limit - 3;
+}

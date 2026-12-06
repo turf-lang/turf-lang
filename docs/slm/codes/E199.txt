@@ -1,0 +1,31 @@
+TURF E199 -- LAMBDA CAPTURING A REFERENCE TO LOCAL STORAGE:
+
+CAUSE:
+  A lambda captures a reference into the creating function's own locals
+  (`&local`, or a struct or array value holding one), or a `T[]` slice. The
+  captured values live on the heap and the lambda can outlive the function,
+  so the reference would dangle.
+
+INCORRECT:
+    struct Point { x: int }
+
+    fn make(): fn(): int {
+        mut p: Point = Point::default();
+        immut r: &Point = &p;
+        return fn(): int { return r.x; };
+    }
+
+CORRECT:
+    struct Point { x: int }
+
+    fn make(): fn(): int {
+        immut r: &Point = heap(Point::default());
+        return fn(): int { return r.x; };
+    }
+
+FIX:
+  Capture the value itself, or `heap(value)` and the reference it returns.
+  For a `T[]`, copy the elements into a `List` or pass the array to the
+  lambda as an argument. A reference parameter may be captured.
+
+RELATED: E086 (the same rule for return, fields and collections), E198.

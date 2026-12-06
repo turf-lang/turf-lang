@@ -58,7 +58,12 @@ public:
   void visitChar(CharExprAST &) override {}
   void visitString(StringExprAST &) override {}
   void visitNull(NullExprAST &) override {}
-  void visitVariable(VariableExprAST &) override {}
+  // A lambda's reference (F-1 phase 2) reads every local the lambda
+  // captures, where it is written: VariableExprAST::CaptureReads.
+  void visitVariable(VariableExprAST &Node) override {
+    for (const auto &Read : Node.CaptureReads)
+      visitChild(Read.get());
+  }
   void visitBreak(BreakExprAST &) override {}
   void visitContinue(ContinueExprAST &) override {}
   void visitWildcardPattern(WildcardPatternExprAST &) override {}

@@ -1,0 +1,6 @@
+// DX-7: `not` is recognized as an operator only when nothing named `not` is
+// in scope; a variable may be called `not`.
+fn main(): int {
+    immut not: int = 0;
+    return not;
+}

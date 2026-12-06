@@ -183,7 +183,7 @@ fn first_val(n: &?Node): int {
 
 ```text
 I cannot access the field `val` of `n`, which might be `null` here.
-Hint: Add a null check first, for example `if (n != null) { ... }`, and access `.val` only inside it.
+Hint: Add a null check first, for example `if n != null { ... }`, and access `.val` only inside it.
 ```
 
 To turn a `&?T` into a `&T` you may cast with `to &T`, but only where the

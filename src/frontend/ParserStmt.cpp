@@ -31,6 +31,7 @@
 #include "llvm/Support/Path.h"
 #include <cstdlib>
 #include <map>
+#include <regex>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -111,6 +112,358 @@ std::unique_ptr<ExprAST> ParseIfExpr() {
 
 
 
+// ─── DX-7: declarations written another way ──────────────────────────────────
+//
+// The commonest ways a declaration goes wrong at the start of a statement,
+// each recognized before the parser would report "I expected a `;`" or an
+// unexpected token: no `mut`/`immut` (`x: int = 5;`), another language's word
+// (`let`, `var`, `const`, `val`, `auto`, `let mut`, `x := 5`), and the type
+// before the name (`int x = 5;`). Which mistakes are here, and why, is in
+// docs/development/changes/DX-7.md (chosen from the SL-3 corpus and
+// turf-fuzz's mutation kinds).
+//
+// Whether a variable is `mut` or `immut` is a reading of what the writer
+// meant, so where the mistake does not say, the fix is offered as two
+// alternatives. The compiler re-checks each (CompilerFix.h) and shows a fix
+// only when exactly one compiles: a variable assigned again later gets `mut`;
+// one never assigned again compiles either way, and gets the hint alone.
+
+namespace {
+
+bool IsSimpleTypeToken(int Tok) {
+  return Tok == TOK_TYPE_INT || Tok == TOK_TYPE_INT32 || Tok == TOK_TYPE_DOUBLE ||
+         Tok == TOK_TYPE_BOOL || Tok == TOK_TYPE_CHAR || Tok == TOK_TYPE_STRING ||
+         Tok == TOK_PTR;
+}
+
+// The current token's spelling, for a token that is a word.
+std::string CurrentWord() {
+  if (Parser().CurTok == TOK_IDENTIFIER)
+    return Lex().IdentifierStr;
+  if (const std::string *Line = FixItSourceLine(Lex().CurLoc)) {
+    size_t B = static_cast<size_t>(std::max(Lex().CurLoc.Col, 1) - 1), E = B;
+    while (E < Line->size() && (std::isalnum(static_cast<unsigned char>((*Line)[E])) ||
+                                (*Line)[E] == '_'))
+      ++E;
+    return Line->substr(B, E - B);
+  }
+  return "";
+}
+
+// Both readings of a declaration whose `mut`/`immut` the source does not say:
+// [From, To) on one line becomes `mut <Rest>` or `immut <Rest>` (the word
+// alone for an empty Rest).
+void OfferBothModifiers(TurfError &E, int Line, int From, int To, const std::string &Rest) {
+  for (const char *Kw : {"mut", "immut"}) {
+    SLM::DiagnosticHints::Alternative A;
+    A.FixIts.push_back({Line, From, To, Rest.empty() ? std::string(Kw) : std::string(Kw) + " " + Rest});
+    A.FixReason = std::string("`") + Kw + "` declares a variable " +
+                  (std::string(Kw) == "mut" ? "that is assigned again later."
+                                            : "that is never assigned again.");
+    E.withFixAlternative(A);
+  }
+}
+
+} // namespace
+
+// DX-8: a declaration recognized for what it means (`x: int = 5;`,
+// `let y = 3;`, `int x = 5;`) declares its name like a written `mut` would,
+// so ParseBlock() leaves a parse-failed declaration and a later use of the
+// name is not reported as unknown.
+static void NoteRecoveredDeclaration(const std::string &Name, const SourceLocation &NameLoc,
+                                     const SourceLocation &StmtLoc) {
+  Parser().LetNameSet = true;
+  Parser().LetName = Name;
+  Parser().LetNameLoc = NameLoc;
+  Parser().LetLoc = StmtLoc;
+  Parser().LetImmutable = false;
+}
+
+// `TypeTok Name` where Turf writes `Name: Type`, with CurTok the type. Called
+// at a statement's start (`int x = 5;`, no `mut`/`immut` written), after
+// `mut`/`immut` (`mut int x = 5;`), and where a parameter or a field begins.
+// `What` names the place for the message ("variable", "parameter",
+// "field"). Returns true when it reported.
+bool ReportTypeBeforeName(const char *What, bool ModifierWritten) { // ParserInternal.h
+  const std::string Kind = What;
+  // A named type is a word too. Two words in a row are never a parameter
+  // (`T x`), so there any word is the type; at a statement's start, only a
+  // capitalized one (`Point p`), because Turf's types are and its keywords
+  // are not, and `retrun x;` is a misspelled keyword, not a type.
+  const bool NamedType =
+      Parser().CurTok == TOK_IDENTIFIER && !Lex().IdentifierStr.empty() &&
+      (Kind == "parameter" || std::isupper(static_cast<unsigned char>(Lex().IdentifierStr[0])));
+  if ((!IsSimpleTypeToken(Parser().CurTok) && !NamedType) || peekToken(0) != TOK_IDENTIFIER)
+    return false;
+  const int After = peekToken(1);
+  // A statement goes on with `=` or `;`; a parameter with `,` or `)`; a field
+  // with `,`, `;` or `}`. Anything else is some other mistake.
+  const bool Fits = Kind == "parameter" ? (After == ',' || After == ')')
+                    : Kind == "field"   ? (After == ',' || After == ';' || After == '}')
+                                        : (After == TOK_ASSIGN || After == ';');
+  if (!Fits)
+    return false;
+  const SourceLocation TypeLoc = Lex().CurLoc;
+  const std::string Type = CurrentWord();
+  const LexedToken &NameTok = Lex().Lookahead[0];
+  const std::string Name = NameTok.IdentifierStr;
+  if (Type.empty() || NameTok.Loc.Line != TypeLoc.Line)
+    return false;
+  const int NameEnd = NameTok.Loc.Col + static_cast<int>(Name.size());
+  const std::string Written = Name + ": " + Type;
+  if (Kind == "variable")
+    NoteRecoveredDeclaration(Name, NameTok.Loc, TypeLoc);
+
+  SyntaxError E(TypeLoc, ErrCode::TypeBeforeName,
+                "I found the type `" + Type + "` before the " + Kind + " name `" + Name +
+                    "`; Turf writes the name first.",
+                Kind == "variable" && !ModifierWritten
+                    ? "Write `mut " + Written + "` if `" + Name + "` is assigned again later, or `immut " +
+                          Written + "` if it never is."
+                    : Kind == "variable"
+                          ? "Write `" + Written + "`."
+                          : "Write each " + Kind + "'s name first, then `:` and its type: `" +
+                                Written + "`.");
+  E.withLabel("the type goes after the name");
+  const std::string Reason = "Turf writes a " + Kind + "'s name, then `:`, then its type.";
+  if (Kind == "variable" && !ModifierWritten) {
+    OfferBothModifiers(E, TypeLoc.Line, TypeLoc.Col, NameEnd, Written);
+  } else if (Kind == "variable") {
+    E.withFixIt(TypeLoc.Line, TypeLoc.Col, NameEnd, Written).withFixReason(Reason);
+  } else {
+    // A parameter list or a struct written this way is usually written this
+    // way throughout, and the parser stops at the first: a fix for that one
+    // alone would meet the next as a new error on its re-check and never be
+    // shown. So the fix rewrites every one in the list (the rest of the
+    // parameter list on this line) or in the run of field lines from here.
+    static const std::string TypeWord = "(int|int32|double|float|bool|char|string|ptr)";
+    if (Kind == "parameter") {
+      const std::string *Line = FixItSourceLine(TypeLoc);
+      if (!Line)
+        return E.raise(), true;
+      const size_t From = static_cast<size_t>(TypeLoc.Col - 1);
+      const size_t Close = Line->find(')', From);
+      if (Close == std::string::npos)
+        return E.raise(), true;
+      // Any word then a name, up to `,` or `)`: never a Turf parameter.
+      static const std::regex Param(
+          "\\b([A-Za-z_][A-Za-z0-9_]*)\\s+([A-Za-z_][A-Za-z0-9_]*)(\\s*[,)])");
+      const std::string Old = Line->substr(From, Close + 1 - From);
+      const std::string New = std::regex_replace(Old, Param, "$2: $1$3");
+      E.withFixIt(TypeLoc.Line, TypeLoc.Col, static_cast<int>(Close) + 2, New)
+          .withFixReason(Reason);
+    } else {
+      static const std::regex Field("^(\\s*)((?:pub|public)\\s+)?" + TypeWord +
+                                    "\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*([,;]?)\\s*$");
+      for (int L = TypeLoc.Line;; ++L) {
+        SourceLocation At = TypeLoc;
+        At.Line = L;
+        const std::string *Line = FixItSourceLine(At);
+        std::smatch M;
+        if (!Line || !std::regex_match(*Line, M, Field))
+          break;
+        const std::string Sep = M[5].length() ? "," : "";
+        E.withFixIt(L, 1, static_cast<int>(Line->size()) + 1,
+                    M[1].str() + M[2].str() + M[4].str() + ": " + M[3].str() + Sep);
+      }
+      E.withFixReason(Reason + " Fields are separated by `,`.");
+    }
+  }
+  E.raise();
+  return true;
+}
+
+// A statement that begins like a declaration Turf does not write. Called with
+// CurTok at the statement's first token; returns true when it reported.
+static bool ReportDeclarationMistake() {
+  if (ReportTypeBeforeName("variable", false))
+    return true;
+  if (Parser().CurTok != TOK_IDENTIFIER)
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  const std::string Word = Lex().IdentifierStr;
+
+  // `x: int = 5;`: a name and a type, with no `mut`/`immut`. A name followed
+  // by `:` begins no Turf statement (Turf has no labels).
+  if (peekToken(0) == TOK_COLON && peekToken(1) != TOK_ASSIGN) {
+    SyntaxError E(At, ErrCode::MissingDeclarationKeyword,
+                  "I found a declaration of `" + Word + "` without `mut` or `immut`.",
+                  "Write `mut " + Word + "` if `" + Word + "` is assigned again later, or `immut " +
+                      Word + "` if it never is.");
+    E.withLabel("`mut` or `immut` goes before this");
+    OfferBothModifiers(E, At.Line, At.Col, At.Col + static_cast<int>(Word.size()), Word);
+    NoteRecoveredDeclaration(Word, At, At);
+    E.raise();
+    return true;
+  }
+
+  // `x := 5;` (Go): a declaration that does not say which it is.
+  if (peekToken(0) == TOK_COLON && peekToken(1) == TOK_ASSIGN) {
+    const LexedToken &Colon = Lex().Lookahead[0];
+    const LexedToken &Eq = Lex().Lookahead[1];
+    SyntaxError E(At, ErrCode::ForeignDeclaration,
+                  "Turf does not declare variables with `:=`.",
+                  "Write `mut " + Word + " = ...` if `" + Word +
+                      "` is assigned again later, or `immut " + Word + " = ...` if it never is.");
+    E.withLabel("write `mut` or `immut` here instead");
+    if (Colon.Loc.Line == At.Line && Eq.Loc.Line == At.Line && Eq.Loc.Col == Colon.Loc.Col + 1)
+      OfferBothModifiers(E, At.Line, At.Col, Eq.Loc.Col + 1, Word + " =");
+    NoteRecoveredDeclaration(Word, At, At);
+    E.raise();
+    return true;
+  }
+
+  // `let y: int = 3;`, `var y = 3;`, `let mut y = 3;`: another language's
+  // declaration word. Two names in a row begin no Turf statement. Where the
+  // word says which one it is, the fix is that one: `var` and `let mut`
+  // declare a variable assigned again, `const` and `val` one that never is.
+  // `let` and `auto` mean either, depending on the language.
+  static const std::map<std::string, std::string> Says = {
+      {"var", "mut"}, {"const", "immut"}, {"val", "immut"}, {"let", ""}, {"auto", ""}};
+  auto It = Says.find(Word);
+  if (It == Says.end())
+    return false;
+  const int Next = peekToken(0);
+  const bool LetMut = Word == "let" && Next == TOK_MUTABLE;
+  if (Next != TOK_IDENTIFIER && !LetMut && !IsSimpleTypeToken(Next))
+    return false;
+  // `const int x = 5;` is two mistakes; the type after the name is the next
+  // one reported, once this word is gone.
+  const std::string Spelled = LetMut ? "let mut" : Word;
+  // `const int x = 5;` is this mistake and the type before the name: one
+  // edit mends both, `immut x: int`.
+  std::string Rest;
+  int RestEnd = 0;
+  if (IsSimpleTypeToken(Next) && peekToken(1) == TOK_IDENTIFIER) {
+    const LexedToken &TypeTok = Lex().Lookahead[0], &NameTok = Lex().Lookahead[1];
+    const std::string *Line = FixItSourceLine(At);
+    if (Line && TypeTok.Loc.Line == At.Line && NameTok.Loc.Line == At.Line) {
+      size_t B = static_cast<size_t>(TypeTok.Loc.Col - 1), End = B;
+      while (End < Line->size() && (std::isalnum(static_cast<unsigned char>((*Line)[End])) ||
+                                    (*Line)[End] == '_'))
+        ++End;
+      Rest = NameTok.IdentifierStr + ": " + Line->substr(B, End - B);
+      RestEnd = NameTok.Loc.Col + static_cast<int>(NameTok.IdentifierStr.size());
+    }
+  }
+  SyntaxError E(At, ErrCode::ForeignDeclaration,
+                "Turf does not declare variables with `" + Spelled + "`.",
+                "Write `mut` for a variable that is assigned again later, or `immut` for one "
+                "that never is, as in `mut count = 0;` or `immut limit: int = 3;`.");
+  E.withLabel("write `mut` or `immut` here instead");
+  if (LetMut) {
+    const LexedToken &Mut = Lex().Lookahead[0];
+    if (Mut.Loc.Line == At.Line)
+      E.withFixIt(At.Line, At.Col, Mut.Loc.Col, "")
+          .withFixReason("`mut` alone declares a variable that is assigned again.");
+  } else if (!Rest.empty()) {
+    if (It->second.empty())
+      OfferBothModifiers(E, At.Line, At.Col, RestEnd, Rest);
+    else
+      E.withFixIt(At.Line, At.Col, RestEnd, It->second + " " + Rest)
+          .withFixReason("Turf declares a variable with `" + It->second +
+                         "`, then its name, `:` and its type.");
+  } else if (!It->second.empty()) {
+    E.withTokenFixIt(At, Word, It->second)
+        .withFixReason("Turf declares a variable that is " +
+                       std::string(It->second == "mut" ? "assigned again" : "never assigned again") +
+                       " with `" + It->second + "`.");
+  } else {
+    OfferBothModifiers(E, At.Line, At.Col, At.Col + static_cast<int>(Word.size()), "");
+  }
+  // The declared name: right after the word, or after `mut` / a type.
+  if (Next == TOK_IDENTIFIER)
+    NoteRecoveredDeclaration(Lex().Lookahead[0].IdentifierStr, Lex().Lookahead[0].Loc, At);
+  else if (peekToken(1) == TOK_IDENTIFIER)
+    NoteRecoveredDeclaration(Lex().Lookahead[1].IdentifierStr, Lex().Lookahead[1].Loc, At);
+  E.raise();
+  return true;
+}
+
+// DX-7: the block whose `}` is missing. The parser only notices at the end
+// of the file, against the outermost block still open (usually the
+// function's), because an inner block took the `}` meant for an outer one.
+// The source's indentation says which: going down from the outer block's
+// line, every `{` that ends a line opens a block and every line that starts
+// with `}` closes the innermost one, and the first `}` indented differently
+// from the line that opened what it closes most likely belongs further out,
+// so the block it closed is the one left open. With no such `}`, the outer
+// block is the one reported.
+static void ReportUnclosedBlock(const SourceLocation &OuterBrace) {
+  SourceLocation Open = OuterBrace;
+  SourceLocation Stray{}; // Line 0: no stray `}` found
+  auto IndentOf = [](const std::string &L) {
+    size_t I = 0;
+    while (I < L.size() && (L[I] == ' ' || L[I] == '\t'))
+      ++I;
+    return I;
+  };
+  struct Opener {
+    size_t Indent;
+    SourceLocation Brace;
+  };
+  std::vector<Opener> Stack;
+  for (int N = OuterBrace.Line;; ++N) {
+    SourceLocation At = OuterBrace;
+    At.Line = N;
+    At.Col = 1;
+    const std::string *Line = FixItSourceLine(At);
+    if (!Line)
+      break;
+    const size_t Indent = IndentOf(*Line);
+    std::string Text = *Line;
+    if (const size_t C = Text.find("//"); C != std::string::npos)
+      Text.erase(C);
+    while (!Text.empty() && (Text.back() == ' ' || Text.back() == '\t' || Text.back() == '\r'))
+      Text.pop_back();
+    const bool Closes = Indent < Text.size() && Text[Indent] == '}';
+    if (Closes && !Stack.empty()) {
+      const Opener Top = Stack.back();
+      Stack.pop_back();
+      if (Top.Indent != Indent) {
+        Open = Top.Brace;
+        Stray = At;
+        Stray.Col = static_cast<int>(Indent) + 1;
+        break;
+      }
+    }
+    if (!Text.empty() && Text.back() == '{') {
+      SourceLocation Brace = At;
+      Brace.Col = static_cast<int>(Text.size());
+      Stack.push_back({Indent, Brace});
+    }
+  }
+  SyntaxError E(Open, ErrCode::UnclosedDelimiter, "I did not find the `}` that closes this block.",
+                "Add a `}` where this block ends.");
+  E.withLabel("this `{` is never closed");
+  if (Stray.Line > 0)
+    E.withRelated(Stray, "this `}` is indented like an outer block");
+  E.raise();
+}
+
+// DX-7: `fn f() -> int`, CurTok at the `->` where the return type's `:`
+// goes. True when it reported.
+bool ReportArrowReturnType() { // ParserInternal.h
+  if (Parser().CurTok != TOK_ARROW)
+    return false;
+  const SourceLocation At = Lex().CurLoc;
+  SyntaxError E(At, ErrCode::ArrowReturnType,
+                "Turf writes a function's return type after `:`, not `->`.",
+                "Write `): int` instead of `) -> int`.");
+  E.withLabel("write `:` here");
+  if (const std::string *Line = FixItSourceLine(At);
+      Line && At.Col >= 1 && Line->compare(At.Col - 1, 2, "->") == 0) {
+    // `) -> int` becomes `): int`: the blanks before the arrow go with it.
+    size_t From = static_cast<size_t>(At.Col - 1);
+    while (From > 0 && ((*Line)[From - 1] == ' ' || (*Line)[From - 1] == '\t'))
+      --From;
+    E.withFixIt(At.Line, static_cast<int>(From) + 1, At.Col + 2, ":")
+        .withFixReason("A return type follows the parameter list after `:`.");
+  }
+  E.raise();
+  return true;
+}
+
 std::unique_ptr<ExprAST> ParseBlock() {
   ParseRecursionGuard RecursionGuard;
   if (RecursionGuard.tooDeep()) {
@@ -128,18 +481,17 @@ std::unique_ptr<ExprAST> ParseBlock() {
   SourceLocation OpenBraceLoc = Lex().CurLoc;
   getNextToken();
   std::vector<std::unique_ptr<ExprAST>> Exprs;
+  bool LostStatement = false; // DX-8: a statement failed to parse
+  // The block's own `{` depth: SkipToNextStatement() stays at it.
+  const int BlockDepth = Parser().CurlyDepth;
 
-  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
-    if (Parser().CurTok == ';') {
-      getNextToken();
-      continue;
-    }
-
+  // One statement; false when it failed to parse (the error is reported).
+  auto ParseStatement = [&]() -> bool {
     if (Parser().CurTok == TOK_MUTABLE || Parser().CurTok == TOK_IMMUTABLE) {
       auto Expr = ParseLetStatement(Parser().CurTok == TOK_IMMUTABLE);
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_EXPORT) {
       // `export` grammatically parses in any statement position (the
@@ -153,9 +505,9 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // fallback's OWN `if (CurTok != ';') error` check would immediately
       // misfire against the token that follows (already past the ';').
       auto Expr = ParseExportDecl();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_EXTERN) {
       // LANG-004 item 3: `extern fn` may now appear inside a function body,
@@ -168,9 +520,9 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // the following statement instead of anywhere near the real
       // `extern fn` line.
       auto Expr = ParseExternDecl();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
     if (Parser().CurTok == TOK_IF || Parser().CurTok == TOK_WHILE || Parser().CurTok == TOK_DO || Parser().CurTok == TOK_FOR ||
         Parser().CurTok == TOK_FN || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM || Parser().CurTok == TOK_MACHINE ||
@@ -180,25 +532,34 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // `pub`, it ends in a declaration that has already consumed its own
       // ';' (an extern) or needs none (a fn), so no ';' is expected here.
       auto Expr = ParseExpression();
-      if (!Expr) return nullptr;
+      if (!Expr) return false;
       if (Parser().CurTok == ';') {
         LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken, "I did not expect a `;` here.", SLM::ErrorCategory::SYNTAX_ERROR);
-        return nullptr;
+        return false;
       }
       Exprs.push_back(std::move(Expr));
-      continue;
+      return true;
     }
 
+    if (ReportDeclarationMistake())
+      return false;
+
     std::string PossibleKeyword = "";
+    // A name followed by `::`, `.`, `[` or `=` is used as one
+    // (`io::printline(...)`), so it is no misspelled keyword. A `(` is not
+    // a sign either way: `iff (x > 5)` is a misspelled `if`.
+    bool UsedAsName = false;
     if (Parser().CurTok == TOK_IDENTIFIER) {
       PossibleKeyword = Lex().IdentifierStr;
+      const int Next = peekToken(0);
+      UsedAsName = Next == TOK_SCOPE || Next == '.' || Next == '[' || Next == TOK_ASSIGN;
     }
 
     auto Expr = ParseExpression();
-    if (!Expr) return nullptr;
+    if (!Expr) return false;
     if (Parser().CurTok != ';') {
       std::string Hint = "";
-      if (!PossibleKeyword.empty()) {
+      if (!PossibleKeyword.empty() && !UsedAsName) {
         static const std::vector<std::string> Keywords = {
             "if", "while", "for", "mutable", "immutable", "mut", "immut", 
             "return", "compare", "do", "fn", "struct", "enum"};
@@ -216,19 +577,57 @@ std::unique_ptr<ExprAST> ParseBlock() {
       // trips it for `if`/`do`), so it does not make "the ';' is missing" a
       // guess: a statement that really starts with a misspelled keyword is an
       // unresolved name once the ';' is in, and the sandbox rejects that.
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement." + Hint, SLM::ErrorCategory::SYNTAX_ERROR,
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement." + Hint, SLM::ErrorCategory::SYNTAX_ERROR,
                  MissingSemicolonHints());
-      return nullptr;
+      return false;
     }
     getNextToken(); // eat ';'
     Exprs.push_back(std::move(Expr));
+    return true;
+  };
+
+  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
+    if (Parser().CurTok == ';') {
+      getNextToken();
+      continue;
+    }
+    if (!Parser().RecoverStatements) {
+      if (!ParseStatement())
+        return nullptr;
+      continue;
+    }
+    // DX-8: a statement that fails to parse is reported and skipped, and the
+    // block goes on at the next one.
+    const SourceLocation StmtStart = Lex().CurLoc;
+    Parser().LetNameSet = false;
+    bool Ok = false;
+    const bool SavedRecoverActive = g_recoverActive;
+    g_recoverActive = true;
+    try {
+      Ok = ParseStatement();
+    } catch (const RecoverUnwind &) {
+      Ok = false;
+    }
+    g_recoverActive = SavedRecoverActive;
+    if (Ok)
+      continue;
+    LostStatement = true;
+    // A `mut`/`immut` that failed after its name still declares it.
+    if (Parser().LetNameSet) {
+      auto Placeholder = std::make_unique<VarDeclExprAST>(
+          Parser().LetLoc, Parser().LetName, Parser().LetNameLoc,
+          std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, SourceLocation{0, 0}),
+          nullptr,
+          Parser().LetImmutable, /*HasExplicitInit=*/false);
+      Placeholder->setParseFailed();
+      Exprs.push_back(std::move(Placeholder));
+    }
+    Parser().LetNameSet = false;
+    SkipToNextStatement(BlockDepth, StmtStart);
   }
 
   if (Parser().CurTok != '}') {
-    LogErrorAt(OpenBraceLoc, ErrCode::UnclosedDelimiter,
-               "I did not find the `}` that closes this block."
-               "\n  Hint: Add a `}` to close the block opened on line " +
-                   std::to_string(OpenBraceLoc.Line) + ".", SLM::ErrorCategory::SYNTAX_ERROR);
+    ReportUnclosedBlock(OpenBraceLoc);
     return nullptr;
   }
   getNextToken();
@@ -236,6 +635,8 @@ std::unique_ptr<ExprAST> ParseBlock() {
   // From `{` to `}`: the empty-body warnings (E195-E197) read the source
   // between them for a comment.
   auto Block = std::make_unique<BlockExprAST>(std::move(Exprs));
+  if (LostStatement)
+    Block->setLostStatement();
   Block->setSpan(SourceLocation{OpenBraceLoc.Line, OpenBraceLoc.Col, OpenBraceLoc.Filename,
                                 Lex().PrevTokEndLine, Lex().PrevTokEndCol});
   return Block;
@@ -318,7 +719,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
 
   if (Parser().CurTok != '{') {
     LogErrorAt(
-        KeywordLoc, ErrCode::MissingOpeningDelimiter,
+        Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
         "I expected a `{` to open the body of this `do` loop."
         "\n  Hint: Wrap the body of a `do` loop in braces: `do { ... } while cond;`.", SLM::ErrorCategory::CONTROL_FLOW);
     return nullptr;
@@ -329,7 +730,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
     return nullptr;
 
   if (Parser().CurTok != TOK_WHILE) {
-    LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword, "I expected `while` after the body of this `do` loop.\n  Hint: End the loop with its condition: `do { ... } while (cond);`.", SLM::ErrorCategory::CONTROL_FLOW);
+    LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword, "I expected `while` after the body of this `do` loop.\n  Hint: End the loop with its condition: `do { ... } while cond;`.", SLM::ErrorCategory::CONTROL_FLOW);
     return nullptr;
   }
   getNextToken(); // eat 'while'
@@ -342,7 +743,7 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
     return nullptr;
 
   if (Parser().CurTok != ';') {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this `do ... while` loop.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+    LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this `do ... while` loop.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
     return nullptr;
   }
   getNextToken(); // eat ';'
@@ -365,8 +766,10 @@ std::unique_ptr<ExprAST> ParseForExpr() {
 
   std::string VarName;      // range-for's induction var, or for-each's value var
   std::string IndexVarName; // for-each paired form only; empty otherwise
+  SourceLocation VarLoc, IndexVarLoc;
   bool IsPairForm = false;
 
+  SourceLocation PairLoc = Lex().CurLoc; // `(index, value)`, when written
   if (Parser().CurTok == '(') {
     IsPairForm = true;
     getNextToken(); // eat '('
@@ -378,6 +781,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
       return nullptr;
     }
     IndexVarName = Lex().IdentifierStr;
+    IndexVarLoc = Lex().CurLoc;
     getNextToken();
 
     if (Parser().CurTok != ',') {
@@ -395,6 +799,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
       return nullptr;
     }
     VarName = Lex().IdentifierStr;
+    VarLoc = Lex().CurLoc;
     getNextToken();
 
     if (Parser().CurTok != ')') {
@@ -406,6 +811,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
     getNextToken(); // eat ')'
   } else if (Parser().CurTok == TOK_IDENTIFIER) {
     VarName = Lex().IdentifierStr;
+    VarLoc = Lex().CurLoc;
     getNextToken();
   } else {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
@@ -432,7 +838,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   // Range-based for: `for i in 0..10 step i += 1 { }`
   if (Parser().CurTok == TOK_RANGE) {
     if (IsPairForm) {
-      LogErrorAt(ForLoc, ErrCode::InvalidLoopForm,
+      LogErrorAt(PairLoc, ErrCode::InvalidLoopForm,
                  "I cannot use the `(index, value)` form in a range-based `for` loop."
                  "\n  Hint: Bind a single variable in a range-based `for` loop: "
                  "`for i in 0..10 step i += 1 { }`.", SLM::ErrorCategory::CONTROL_FLOW);
@@ -492,8 +898,11 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   if (!Body)
     return nullptr;
 
-  return std::make_unique<ForEachExprAST>(ForLoc, VarName, IndexVarName,
-                                          std::move(Start), std::move(Body));
+  auto Loop = std::make_unique<ForEachExprAST>(ForLoc, VarName, IndexVarName,
+                                               std::move(Start), std::move(Body));
+  Loop->ValueVarLoc = VarLoc;
+  Loop->IndexVarLoc = IndexVarLoc;
+  return Loop;
 }
 
 // ─── Patterns (LEC-003, FREEZE.md §6.17) ─────────────────────────────────────
@@ -589,7 +998,7 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
 // Parses `{ field, field: pattern, .. }` after the struct's name was read.
 // CurTok is the '{'.
 std::unique_ptr<ExprAST> ParseStructPatternBody(SourceLocation Loc,
-                                                TurfTypePtr TypeSpelling) {
+                                                TypeReprPtr TypeSpelling) {
   getNextToken(); // eat '{'
 
   std::vector<FieldPattern> Fields;
@@ -716,7 +1125,8 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
       return nullptr;
     }
     return ParseStructPatternBody(
-        Loc, std::make_shared<NamedType>(std::move(Name), std::move(Module)));
+        Loc, std::make_shared<NamedTypeRepr>(std::move(Module), std::move(Name),
+                                             std::vector<TypeReprPtr>{}, Loc, Loc));
   }
 
   if (Nested) {
@@ -848,7 +1258,7 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
         auto E = ParseExpression();
         if (!E) return nullptr;
         if (Parser().CurTok != ';') {
-          LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `otherwise` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+          LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `otherwise` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
           return nullptr;
         }
         getNextToken(); // eat ';'
@@ -999,7 +1409,7 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       auto E = ParseExpression();
       if (!E) return nullptr;
       if (Parser().CurTok != ';') {
-        LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `matches` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
+        LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement in the `matches` arm.", SLM::ErrorCategory::CONTROL_FLOW, MissingSemicolonHints());
         return nullptr;
       }
       getNextToken(); // eat ';'
@@ -1047,6 +1457,8 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   getNextToken(); // eat mutable or immutable
 
   if (Parser().CurTok != TOK_IDENTIFIER) {
+    if (ReportTypeBeforeName("variable", true))
+      return nullptr;
     if (RejectReservedWordAsName())
       return nullptr;
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName, "I expected a variable name after `mutable` or `immutable`.", SLM::ErrorCategory::DECLARATION);
@@ -1056,6 +1468,12 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   std::string Name = Lex().IdentifierStr;
   SourceLocation NameLoc = Lex().CurLoc;
   getNextToken();
+  // DX-8: if the rest fails, ParseBlock() still declares the name.
+  Parser().LetNameSet = true;
+  Parser().LetName = Name;
+  Parser().LetLoc = Loc;
+  Parser().LetNameLoc = NameLoc;
+  Parser().LetImmutable = IsImmutable;
 
   // SEM-003 (§11.2, FREEZE.md §6.3): omitting the ': Type' annotation
   // entirely is defined as EXACTLY 'mut x: guess = 5;', not a separate
@@ -1063,7 +1481,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   // TurfGuess()-typed VarDeclExprAST) so TypeChecker::visitVarDecl never
   // needs to know which spelling was used.
   SourceLocation TypeLoc = Lex().CurLoc; // points at the type token itself, for a precise caret below
-  TurfTypePtr Type;
+  TypeReprPtr Type;
   if (Parser().CurTok == TOK_COLON) {
     getNextToken();
     TypeLoc = Lex().CurLoc;
@@ -1079,7 +1497,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     TypeLoc.EndLine = Lex().PrevTokEndLine;
     TypeLoc.EndCol = Lex().PrevTokEndCol;
   } else {
-    Type = TurfGuess();
+    Type = std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, SourceLocation{0, 0});
   }
 
   // 'void' has no meaning as a variable's type (see isDisallowedVoidType's
@@ -1096,19 +1514,18 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   }
 
   if (Parser().CurTok != TOK_ASSIGN) {
-    if (isArrayType(Type.get())) {
-      const auto *AT = dynamic_cast<const ::ArrayType *>(Type.get());
-      int ArraySize = AT ? AT->getSize() : -1;
-      TurfTypePtr ElemType = AT ? AT->getElementTypePtr() : Type;
+    if (const auto *AT = reprAs<ArrayTypeRepr>(Type.get())) {
+      int ArraySize = AT->sizeParam().empty() ? AT->size() : ArrayType::kSymbolicSize;
+      TypeReprPtr ElemType = AT->element();
 
       if (Parser().CurTok != ';') {
-        LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this array declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
+        LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this array declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
         return nullptr;
       }
       getNextToken(); // eat ';'
       auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::vector<std::unique_ptr<ExprAST>>(), nullptr, IsImmutable);
-      if (AT && AT->hasSymbolicSize())
-        Decl->SizeParam = AT->getSizeParam();
+      Decl->TypeLoc = TypeLoc;
+      Decl->SizeParam = AT->sizeParam();
       return Decl;
     }
 
@@ -1122,7 +1539,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     // §11.6) against this same null-Init declaration.
     std::unique_ptr<ExprAST> Init = nullptr;
     if (Parser().CurTok != ';') {
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this variable declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this variable declaration.", SLM::ErrorCategory::DECLARATION, MissingSemicolonHints());
       return nullptr;
     }
     getNextToken(); // eat ';'
@@ -1130,10 +1547,9 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   }
   getNextToken(); // eat '='
 
-  if (isArrayType(Type.get())) {
-    const auto *AT = dynamic_cast<const ::ArrayType *>(Type.get());
-    int ArraySize = AT ? AT->getSize() : -1;
-    TurfTypePtr ElemType = AT ? AT->getElementTypePtr() : Type;
+  if (const auto *AT = reprAs<ArrayTypeRepr>(Type.get())) {
+    int ArraySize = AT->sizeParam().empty() ? AT->size() : ArrayType::kSymbolicSize;
+    TypeReprPtr ElemType = AT->element();
 
     std::vector<std::unique_ptr<ExprAST>> InitList;
     std::unique_ptr<ExprAST> InitExpr = nullptr;
@@ -1181,13 +1597,13 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
         return nullptr;
     }
     if (Parser().CurTok != ';') {
-      LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
+      LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
       return nullptr;
     }
     getNextToken(); // eat ';'
     auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::move(InitList), std::move(InitExpr), IsImmutable);
-    if (AT && AT->hasSymbolicSize())
-      Decl->SizeParam = AT->getSizeParam();
+    Decl->TypeLoc = TypeLoc;
+    Decl->SizeParam = AT->sizeParam();
     return Decl;
   }
 
@@ -1195,7 +1611,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   if (!Init) return nullptr;
 
   if (Parser().CurTok != ';') {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
+    LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
     return nullptr;
   }
   getNextToken(); // eat ';'
@@ -1236,6 +1652,23 @@ std::unique_ptr<ExprAST> ParseReturnExpr() {
 std::unique_ptr<ExprAST> ParseDeferStmt() {
   SourceLocation KeywordLoc = Lex().CurLoc;
   getNextToken(); // eat 'defer'
+
+  // `defer defer s;` would register `s` while the block is already leaving,
+  // at an exit that has passed: a deferred statement is never a `defer`.
+  if (Parser().CurTok == TOK_DEFER) {
+    SourceLocation InnerLoc = Lex().CurLoc;
+    getNextToken();
+    SyntaxError E(InnerLoc, ErrCode::UnexpectedToken,
+                  "I cannot defer a `defer`: a deferred statement runs while its "
+                  "block is leaving, too late to register another.",
+                  "Remove one `defer`, so the statement after it runs once when "
+                  "the block exits.");
+    E.withLabel("a second `defer`");
+    E.withTokenFixIt(InnerLoc, "defer", "", TurfError::EatBlanks::After)
+        .withFixReason("One `defer` already runs the statement at the block's exit.");
+    E.raise();
+    return nullptr;
+  }
 
   auto Stmt = ParseExpression();
   if (!Stmt)

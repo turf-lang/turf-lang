@@ -2,7 +2,7 @@ This function returns `!T` but can never fail
 
 A return type of `!int` promises that the function can fail with an error. Turf warns when a function declared that way never returns an error and nothing it calls can fail either:
 
-    fn double_it(n: int): !int {     // WARNING: never actually returns an error
+    fn double_it(n: int): !int {     // WARNING: never returns an error
         return n * 2;
     }
 

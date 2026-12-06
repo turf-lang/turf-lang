@@ -55,6 +55,16 @@ struct AnalysisFacts {
   // Issue #362: the function locations ("file:line:col") E196 already
   // reported, so a generic function's instantiations warn once.
   std::unordered_set<std::string> EmptyBodyReported;
+  // AN-4: a `&?T` variable or field path (`h.next`) the TypeChecker let
+  // through where it must not be null -- passed, returned or stored as a
+  // `&T`, or a field path read or called through. NullabilityPass proves it
+  // non-null at that point or reports it (E081/E082). A clone has new ids
+  // and is marked when it is checked.
+  std::unordered_set<uint64_t> NeedsNonNull;
+  // The `recover` expressions whose run block CFGBuilder made part of the
+  // function's CFG (a branch from just before the statement holding it); a
+  // pass walking that statement leaves the block to the CFG.
+  std::unordered_set<uint64_t> RecoverBlockInCFG;
 };
 
 // The current compilation's facts, or null outside any.
@@ -73,6 +83,23 @@ inline bool shadowChecked(uint64_t Id) {
 inline bool flowChecked(uint64_t Id) {
   const AnalysisFacts *F = Facts();
   return F && F->FlowChecked.count(Id);
+}
+inline bool needsNonNull(uint64_t Id) {
+  const AnalysisFacts *F = Facts();
+  return F && F->NeedsNonNull.count(Id);
+}
+// Records that the node with this id must be proven non-null (AN-4).
+inline void markNeedsNonNull(uint64_t Id) {
+  if (AnalysisFacts *F = Facts())
+    F->NeedsNonNull.insert(Id);
+}
+inline bool recoverBlockInCFG(uint64_t Id) {
+  const AnalysisFacts *F = Facts();
+  return F && F->RecoverBlockInCFG.count(Id);
+}
+inline void markRecoverBlockInCFG(uint64_t Id) {
+  if (AnalysisFacts *F = Facts())
+    F->RecoverBlockInCFG.insert(Id);
 }
 inline bool provenInBounds(uint64_t Id) {
   const AnalysisFacts *F = Facts();

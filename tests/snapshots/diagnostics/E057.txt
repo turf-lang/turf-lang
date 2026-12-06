@@ -1,13 +1,12 @@
 tests/03_typechecker/fail_logical_not_int.tr (1 error)
 
-── error at line 6, col 20 [E057 · operator applied to the wrong kind of value]
+● I cannot use `!` on an `int`: its operand must be a `bool`.
+  error [E057] operator applied to the wrong kind of value · tests/03_typechecker/fail_logical_not_int.tr:6:20
 
-  I cannot use `!` on an `int`: its operand must be a `bool`.
+  6 │     mut ok: bool = !5;
+    │                    ━ this operator does not apply to these operands
 
   Hint: Write a comparison, e.g. `n == 0` instead of `!n`.
 
-  6 │     mut ok: bool = !5;
-    │                    ^ this operator does not apply to these operands
-
-  Run `turf --explain E057` for more details.
+  More: turf explain E057
 

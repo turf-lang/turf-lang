@@ -1,0 +1,19 @@
+TURF E207 -- WORD WRITTEN FOR A LOGICAL OPERATOR:
+
+CAUSE:
+  `and`, `or` or `not` used as an operator. Turf writes `&&`, `||` and `!`.
+
+CORRECT:
+    fn main(): int {
+        immut a: int = 1;
+        immut ok: bool = a > 0 && a < 3;
+        if !ok || a == 2 {
+            return 1;
+        }
+        return 0;
+    }
+
+FIX:
+  `and` -> `&&`, `or` -> `||`, `not x` -> `!x`.
+
+RELATED: E107 (a `{` the parser expected), E103 (unexpected token).

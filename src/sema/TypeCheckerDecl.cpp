@@ -11,6 +11,7 @@
  */
 
 #include "sema/TypeChecker.h"
+#include "sema/Decisions.h"
 #include "sema/SpanLabels.h"
 #include "frontend/TestAnnotation.h"
 #include "frontend/TestRegistry.h"
@@ -91,26 +92,19 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
 // otherwise cause (see that function's comment).
 //
 // A bare `TurfGenericParamType` DOES reach here for a generic struct's own
-// field, as of OVH-006: Resolver::visitStructDecl() rewrites
-// NamedType("T") -> TurfGenericParamType("T") on the STRUCT DECLARATION AST
-// NODE's own field list (Node.getFieldsMut()) AND re-registers the
-// corrected field list into Symbols() at the same moment -- before
-// that fix, Symbols()'s registered TurfStructType was a SEPARATE
-// object, built from a snapshot of the fields at PARSE time (ParserDecl.cpp,
-// before the substitution ever ran) and never updated afterward, so a
-// generic struct's globally-registered field types stayed plain
-// NamedType(paramName) forever -- e.g. List<T>'s `data: T*` read back as
-// TurfPointerType(NamedType("T")), not TurfPointerType
-// (TurfGenericParamType("T")). That NamedType branch below still exists as
-// a defensive fallback (see OVH-006's change record, *Known pitfalls*, for
-// why it was kept rather than deleted), but it is no longer the one that
-// fires for an ordinary generic struct field.
+// field: Resolver::visitStructDecl() registers the struct's TurfStructType
+// with each of its own type parameters as a TurfGenericParamType("T"), and
+// that registered type is the one copy of the resolved field types (F-S3);
+// the declaration keeps NamedType("T") as written. List<T>'s `data: T*`
+// reads back as TurfPointerType(TurfGenericParamType("T")). The NamedType
+// branch below is a defensive fallback (OVH-006's change record, *Known
+// pitfalls*); an ordinary generic struct field never reaches it.
 //
 // External linkage (TypeCheckerInternal.h), not anonymous-namespace-local:
 // TypeCheckerCall.cpp's visitFuncCall/visitMethodCall need this too, as of
 // S14a -- see isFullyConcreteType()'s own doc comment just below for why.
 // SMP-002: thin wrapper over the shared walker (TypeWalk.h). The
-// NamedType-fallback logic (Resolver::validateNamedType() already
+// NamedType-fallback logic (Resolver::resolveWritten() already
 // guarantees, for every field of an already-declared struct, that a bare
 // field NamedType's name is exactly one of: a known primitive, a registered
 // struct/enum/error type, or one of the enclosing struct's OWN generic type
@@ -240,7 +234,7 @@ bool containsUninstantiatedGenericParam(const TurfType *Ty) {
 /// isFullyConcreteType() (not isOrWrapsGenericParam()) is the correct
 /// concreteness check here, same reasoning as visitVarDecl's own DeclGT
 /// gate just below: a generic STRUCT's own declaration (Resolver::
-/// visitStructDecl() already rewrote its field types to
+/// visitStructDecl() already registered its field types with
 /// TurfGenericParamType, per this file's own comment above) must NOT record
 /// a bogus non-concrete request for its own still-open type parameter (the
 /// S14a "inner<T>" bug this predicate exists to prevent -- see
@@ -272,76 +266,49 @@ void recordGenericFieldInstantiations(const TurfTypePtr &Ty, SourceLocation Loc,
   }
 }
 
-// LG-7: `mut b = Box::new(42);` builds a generic struct with nothing to name
-// its type arguments. When the constructor's arguments bind every one of
-// them, that is the only candidate, and the fix writes it where the value is
-// built (`Box<int>::new(42)`, LG-1); otherwise the hint shows both places a
-// type argument can go.
+// A generic struct with no type arguments: the template itself, which a
+// monomorphized instantiation never is (its TurfStructType lists no type
+// parameters). `struct Holder<T> { n: int }` has no field for
+// containsUninstantiatedGenericParam() to find open, so
+// `mut h = Holder::new(4);` is caught only here.
+bool TypeChecker::isGenericTemplate(const TurfTypePtr &Ty) const {
+  TurfTypePtr Struct = Ty;
+  if (const auto *NT = dynamic_cast<const NamedType *>(Ty.get()); NT && Symbols())
+    Struct = Symbols()->LookupType(NT->getName());
+  const auto *ST = dynamic_cast<const TurfStructType *>(Struct.get());
+  return ST && !ST->getTypeParams().empty();
+}
+
+// `mut l = List::default();` builds a generic struct with nothing to name
+// its type arguments. A `::new(...)` whose arguments bind every one of them
+// never gets here (LG-3, inferConstructedType()), so the hint shows the two
+// places a type argument can go.
 void TypeChecker::reportNothingToInferGeneric(const VarDeclExprAST &Node) {
   const auto *FC = dynamic_cast<const FuncCallExprAST *>(Node.getInitializer());
   const auto *SC = FC ? dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()) : nullptr;
   const std::string Struct =
-      SC ? TypeIdentity::bareName(SC->getLeftName()) : std::string("List");
+      SC ? TypeIdentity::bareName(sem::leftName(*SC)) : std::string("List");
   const std::string Member =
-      SC && SC->ResolvedKind == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
-
-  // The candidate: the constructor's parameters unified with its arguments.
-  std::string Written;
-  if (SC && SC->ResolvedKind == ScopeAccessKind::ConstructorCall && !SC->LeftType) {
-    const ResolverFunctionSymbol *Target = FC->getResolvedCallTarget();
-    if (Target && !Target->TypeParams.empty() &&
-        Target->Params.size() == FC->getArgs().size()) {
-      TypeWalk::SubstMap Subst;
-      for (size_t I = 0; I < Target->Params.size(); ++I)
-        if (TurfTypePtr ArgTy = getType(FC->getArgs()[I].get()))
-          TypeWalk::unify(Target->Params[I].Type, ArgTy, Subst);
-      for (const auto &TP : Target->TypeParams) {
-        auto It = Subst.find(TP);
-        if (It == Subst.end() || !It->second || !isFullyConcreteType(It->second.get()) ||
-            It->second->isNull()) {
-          Written.clear();
-          break;
-        }
-        Written += (Written.empty() ? "<" : ", ") + It->second->getName();
-      }
-      if (!Written.empty())
-        Written += ">";
-    }
-  }
-
-  SLM::DiagnosticHints Hints;
-  std::string Hint;
-  if (!Written.empty()) {
-    const std::string *Line = FixItSourceLine(SC->getLeftLoc());
-    const SourceLocation &At = SC->getLeftLoc();
-    if (Line && At.Col >= 1 &&
-        Line->compare(At.Col - 1, Struct.size(), Struct) == 0) {
-      const int Col = At.Col + static_cast<int>(Struct.size());
-      Hints.FixIts.push_back({At.Line, Col, Col, Written});
-      Hints.FixReason = "The arguments of `" + Struct + "::new` make every type "
-                        "argument of `" + Struct + "` " + Written + ", and "
-                        "nothing else says so; written where it is built, they "
-                        "give `guess` a type.";
-    }
-    Hint = "Write the type arguments where it is built, `" + Struct + Written +
-           "::new(...)`, or on the variable, `mut " + Node.getName() + ": " +
-           Struct + Written + " = ...;`.";
-  } else {
-    const std::string Example = SC && SC->ResolvedKind != ScopeAccessKind::Unresolved
-                                    ? Struct + "<int>"
-                                    : std::string("List<int>");
-    Hint = "Write the type argument where it is built, e.g. `" + Example + "::" +
-           Member + "`, or on the variable, e.g. `mut " + Node.getName() + ": " +
-           Example + " = ...;`: `guess` has nothing to infer it from here.";
-  }
-  reportError(Node.getLoc(), ErrCode::NothingToInfer,
-              "I cannot infer the type arguments of a generic type.", {}, Hint,
-              "", Hints);
+      SC && sem::resolvedKind(*SC) == ScopeAccessKind::ConstructorCall ? "new(...)" : "default()";
+  const std::string Example = SC && sem::resolvedKind(*SC) != ScopeAccessKind::Unresolved
+                                  ? Struct + "<int>"
+                                  : std::string("List<int>");
+  reportError(SpanLabels::spanOf(Node.getInitializer(),
+                                 Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc()),
+              ErrCode::NothingToInfer,
+              "I cannot infer the type arguments of a generic type.", {},
+              "Write the type argument where it is built, e.g. `" + Example + "::" +
+                  Member + "`, or on the variable, e.g. `mut " + Node.getName() + ": " +
+                  Example + " = ...;`: `guess` has nothing to infer it from here.");
 }
 
 void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
+  // Where each kind of diagnostic about a declaration points: its name, its
+  // type, or its initializer, never the `mut`/`immut` keyword.
+  const SourceLocation &NameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
+  const SourceLocation &TypeAt = Node.getTypeLoc().Line > 0 ? Node.getTypeLoc() : NameAt;
   if (Node.isImmutable() && !Node.hasExplicitInit()) {
-    reportError(Node.getLoc(), ErrCode::MissingInitializer,
+    reportError(NameAt, ErrCode::MissingInitializer,
                 "The immutable variable `" + Node.getName() + "` has no initial "
                 "value, and nothing can assign it one later.",
                 {},
@@ -353,14 +320,14 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
   // Visit the initializer first (bottom-up). A declared function type is what
   // a generic function named there is instantiated at.
   if (Node.getInitializer())
-    visitWithExpectedType(Node.getInitializer(), Node.getTypePtr());
+    visitWithExpectedType(Node.getInitializer(), sem::declaredTypePtr(Node));
 
-  TurfTypePtr DeclTy = Node.getTypePtr();
+  TurfTypePtr DeclTy = sem::declaredTypePtr(Node);
 
   // E140 (issue #260): `mut r: &int[]`, `mut l: List<int[]>`, ... A plain
   // `mut a: int[]` is an ArrayDeclExprAST instead (visitArrayDecl()).
   if (checkUnsizedArrayPlacement(DeclTy.get(), /*AllowAtTop=*/!Node.isExported(),
-                                 Node.getLoc(),
+                                 TypeAt,
                                  "The variable `" + Node.getName() + "`", "")) {
     setType(&Node, nullptr);
     return;
@@ -371,8 +338,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
   // both spellings, §11.2); Resolver::visitVarDecl declares the variable
   // with that same placeholder (it does no type inference itself -- see
   // its own comment). Inference happens now, from the initializer's type
-  // just computed above, and is written back onto BOTH the AST node
-  // (setTypePtr(), which Codegen reads directly) and the declaration's own
+  // just computed above, and is recorded as BOTH the declaration's type
+  // (setResolvedType(), in the SemanticModel, which Codegen reads through
+  // getTypePtr()) and the declaration's own
   // VariableSymbol (ResolvedSymbol->Type) so every later reference to this
   // variable -- resolved by the Resolver to the SAME shared_ptr, but not
   // yet visited by the TypeChecker at this point in the file, since the
@@ -387,7 +355,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       // declaration now (SEM-004, F-INIT-1 -- no type-specific default is
       // ever synthesized there any more), so this is the only place
       // 'mut x: guess;' is ever caught: nothing to infer the type from.
-      reportError(Node.getLoc(), ErrCode::MissingInitializer,
+      reportError(NameAt, ErrCode::MissingInitializer,
                   "`" + Node.getName() + "` is declared `guess` with no initial "
                   "value, so I have nothing to infer its type from.",
                   {}, "Give it an initial value, or write its type instead of `guess`.",
@@ -420,7 +388,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       return;
     }
     if (InitTy->isVoid()) {
-      reportError(Node.getLoc(), ErrCode::NothingToInfer,
+      reportError(SpanLabels::spanOf(Node.getInitializer(), NameAt), ErrCode::NothingToInfer,
                   "I cannot infer the type of `" + Node.getName() +
                       "` from an expression that is `void`.",
                   {},
@@ -430,7 +398,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       return;
     }
     if (InitTy->isNull()) {
-      reportError(Node.getLoc(), ErrCode::NothingToInfer,
+      reportError(SpanLabels::spanOf(Node.getInitializer(), NameAt), ErrCode::NothingToInfer,
                   "I cannot infer the type of `" + Node.getName() + "` from `null`.",
                   {},
                   "Write the reference type, e.g. `mut " +
@@ -457,7 +425,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
-    if (containsUninstantiatedGenericParam(InitTy.get())) {
+    if (containsUninstantiatedGenericParam(InitTy.get()) || isGenericTemplate(InitTy)) {
       reportNothingToInferGeneric(Node);
       setType(&Node, nullptr);
       return;
@@ -473,10 +441,10 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // now trivially agree) performs the representability check in exactly
     // that order for free.
     DeclTy = InitTy;
-    Node.setTypePtr(InitTy);
-    if (Node.ResolvedSymbol) {
-      Node.ResolvedSymbol->Type = InitTy;
-      Node.ResolvedSymbol->WasGuessInferred = true;
+    sem::setResolvedType(Node, InitTy);
+    if (sem::resolvedSymbol(Node)) {
+      sem::resolvedSymbol(Node)->Type = InitTy;
+      sem::resolvedSymbol(Node)->WasGuessInferred = true;
     }
   }
 
@@ -486,9 +454,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     if (Symbols()) {
       if (auto StructTy = Symbols()->LookupType(NT->getName())) {
         DeclTy = StructTy;
-        Node.setTypePtr(StructTy);
-        if (Node.ResolvedSymbol) {
-          Node.ResolvedSymbol->Type = StructTy;
+        sem::setResolvedType(Node, StructTy);
+        if (sem::resolvedSymbol(Node)) {
+          sem::resolvedSymbol(Node)->Type = StructTy;
         }
       }
     }
@@ -510,7 +478,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         MonoCollector_->record({Monomorphize::InstantiationKind::Struct,
                                DeclGT->getBaseName(),
                                TypeIdentity::owningModule(DeclGT->getBaseName()),
-                               DeclGT->getTypeArgs(), Node.getLoc()},
+                               DeclGT->getTypeArgs(), TypeAt},
                               &Node);
     }
   }
@@ -533,7 +501,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
   // dereference -- see FINAL_SPRINT.md's Track A). Checked after
   // NamedType resolution above so a struct-pointer field's real type is
   // seen here, not a placeholder.
-  checkUnsafeGate(DeclTy.get(), Node.getLoc(), &Node);
+  checkUnsafeGate(DeclTy.get(), TypeAt, &Node);
 
   // Optional: validate that the initializer type is compatible
   if (Node.getInitializer() && DeclTy) {
@@ -549,7 +517,9 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         if ((!DeclTy->isPointer() || DeclTy->isReference()) &&
             !DeclTy->isNamed("ptr") && !DeclTy->isNamed("void*")) {
 #ifndef TYPECHECKER_NO_ERRORS
-          NullAssignmentError(Node.getLoc(), Node.getName(), DeclTy->getName()).raise();
+          NullAssignmentError(SpanLabels::spanOf(Node.getInitializer(), NameAt), Node.getName(),
+                              DeclTy->getName())
+              .raise();
 #else
           throw std::runtime_error("NullAssignmentError: " + Node.getName());
 #endif
@@ -572,8 +542,8 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         std::string Hint = hintForMismatch(InitTy.get(), nullptr, "", DeclTy.get());
         // #365: name both sides; a copy-out or a `void` value keeps its own hint.
         if (Hint.empty())
-          Hint = hintForDeclarationMismatch(Node.getName(), InitTy.get(), InitTy->getName(),
-                                            DeclTy.get(), /*Plural=*/false);
+          Hint = hintForDeclarationMismatch(Node.getName(), InitTy.get(), DeclTy.get(),
+                                            /*Plural=*/false);
         // `mut a: &N[2] = [r1, r2];`: `&` takes the whole type after it, so
         // the declaration is a reference to an array, and the literal is an
         // array of references (turf-fuzz findings/wrong-message/
@@ -623,13 +593,13 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
         // succeeds) is a value already proven to fit `int`. Only for
         // exactly `int` -- `int32`/`double` locals are never referenced as
         // an operand of further int literal arithmetic.
-        if (Node.isImmutable() && DeclTy->isNamed("int") && Node.ResolvedSymbol) {
+        if (Node.isImmutable() && DeclTy->isNamed("int") && sem::resolvedSymbol(Node)) {
           if (auto Folded = tryFoldUntypedIntConstant(Node.getInitializer(),
                                                        /*IsTopLevel=*/true)) {
             llvm::SmallString<48> S;
             Folded->toString(S, 10, /*Signed=*/true);
-            Node.ResolvedSymbol->HasFoldedIntConstant = true;
-            Node.ResolvedSymbol->FoldedIntConstant = S.str().str();
+            sem::resolvedSymbol(Node)->HasFoldedIntConstant = true;
+            sem::resolvedSymbol(Node)->FoldedIntConstant = S.str().str();
           }
         }
       }
@@ -642,7 +612,7 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
 // inside a compile_error test's body ends only that declaration, and is the
 // test's (TestRegistry.h).
 void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
-  if (Node.TestBodyFailed)
+  if (sem::fact(Node, SemanticModel::Fact::TestBodyFailed))
     return;
   if (!TestAnnotation::isCompileErrorTest(Node)) {
     checkFuncDef(Node);
@@ -657,11 +627,16 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   const std::string SavedFuncName = CurrentFuncName_;
   const std::string SavedModule = CurrentModule_;
   const bool SavedRecover = g_recoverActive;
+  // A compile_error test's first error ends its body here (DX-8: no
+  // statement recovery inside it).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = false;
   g_recoverActive = true;
   try {
     checkFuncDef(Node);
   } catch (const RecoverUnwind &) {
     g_recoverActive = SavedRecover;
+    RecoverStatements_ = SavedRecoverStatements;
     if (!TestRegistry::lastErrorCaptured())
       throw;
     ReturnTypeStack_ = SavedReturns;
@@ -672,10 +647,11 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
     InCallerLocationFunc_ = SavedCallerLocation;
     CurrentFuncName_ = SavedFuncName;
     CurrentModule_ = SavedModule;
-    Node.TestBodyFailed = true;
+    sem::setFact(Node, SemanticModel::Fact::TestBodyFailed);
     return;
   }
   g_recoverActive = SavedRecover;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
@@ -687,18 +663,19 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
 
   // E140 (issue #260): `T[]` is legal as a parameter's own type -- that is
   // what it is for -- and nowhere else in a signature.
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     if (Param.Name == "self")
       continue;
     checkUnsizedArrayPlacement(
         Param.Type.get(), /*AllowAtTop=*/true,
-        Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getLoc(),
-        "The parameter `" + Param.Name + "` of `" + Node.getName() + "`", "");
+        Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
+        "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) + "`", "");
   }
   checkUnsizedArrayPlacement(
-      Node.getReturnType(), /*AllowAtTop=*/false, Node.getLoc(),
-      "The return type of `" + Node.getName() + "`",
-      "Return a sized array, e.g. `int[5]`, or a `List<T>` instead: a "
+      sem::returnType(Node), /*AllowAtTop=*/false,
+      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+      "The return type of `" + sem::functionName(Node) + "`",
+      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
       "returned slice would view storage that no longer exists.");
 
   // A generic type named only by this signature (`fn f(p: Box<int>)` with no
@@ -707,14 +684,31 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // compile died with "monomorphized struct instantiation 'Box_gen1_int' was
   // never given a real layout" (found by turf-fuzz: a helper taking a
   // `List<int>` that no local instantiates). Same census as a struct field's.
-  for (const auto &Param : Node.getParams())
+  for (const auto &Param : sem::params(Node))
     if (Param.Name != "self")
-      recordGenericFieldInstantiations(Param.Type, Node.getLoc(), &Node, MonoCollector_);
-  recordGenericFieldInstantiations(Node.getReturnTypePtr(), Node.getLoc(), &Node,
-                                   MonoCollector_);
+      recordGenericFieldInstantiations(Param.Type,
+                                       Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
+                                       &Node, MonoCollector_);
+  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
+                                   Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+                                   &Node, MonoCollector_);
+
+  // F-1 phase 2 (#368): a lambda's own copy of each local it captures has
+  // the type of the value read where the lambda is written (checked first:
+  // the lambda comes after the declaration it is written in). A captured
+  // value is the lambda's own; only what a captured handle refers to is
+  // shared, so only that may be written, and as the local was declared.
+  for (auto &C : sem::mutCaptures(Node)) {
+    if (!C.Inner)
+      continue;
+    if (!C.Type && C.Outer)
+      C.Type = C.Outer->Type;
+    C.Inner->Type = C.Type;
+    C.Inner->IsImmutable = C.OuterImmutable || !isHandleType(C.Type.get());
+  }
 
   // Push the declared return type so visitReturn() can validate it
-  ReturnTypeStack_.push_back(Node.getReturnTypePtr());
+  ReturnTypeStack_.push_back(sem::returnTypePtr(Node));
   FuncStack_.push_back(&Node);
 
   // STD-002: save/restore rather than a blind push/pop pair, since a `fn`
@@ -726,7 +720,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   bool SavedInCallerLocationFunc = InCallerLocationFunc_;
   InCallerLocationFunc_ = Node.hasCallerLocation();
   const std::string SavedFuncName = CurrentFuncName_;
-  CurrentFuncName_ = Node.getName();
+  CurrentFuncName_ = sem::functionName(Node);
 
   // LEC-002: this body was WRITTEN in the function's own declaring module.
   // A monomorphized clone has had its SourceModule CLEARED on purpose
@@ -735,7 +729,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // empty SourceModule therefore means "keep the context I was given", not
   // "the main file". (A main-file function's context is "" anyway.)
   const std::string SavedModule = CurrentModule_;
-  if (const auto *Def = Node.getResolvedDef())
+  if (const auto *Def = sem::getResolvedDef(Node))
     if (!Def->SourceModule.empty())
       CurrentModule_ = Def->SourceModule;
 
@@ -796,7 +790,8 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
   // instantiation request, so its layout would never be built (TYPE-002 S15/D2;
   // see recordGenericFieldInstantiations()).
   bool Gated = false;
-  for (const auto &Variant : Node.getVariantInfos()) {
+  // The payloads as resolved (F-S3b): the declaration's own are as written.
+  for (const auto &Variant : resolvedVariantsOf(Node)) {
     for (const auto &Field : Variant.Fields) {
       checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
                                  Node.getLoc(),
@@ -818,27 +813,30 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
 
 
 void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
+  const auto &Fields = resolvedFieldsOf(Node);
   // `unsafe { }` gate (issue #238): a raw ptr/T*-typed FIELD is a gated
   // use, but unlike a var-decl/cast, the diagnostic is raised once against
   // the struct's OWN location (not each field) -- the resolved design
   // (FINAL_SPRINT.md's Track A) requires the ENTIRE struct declaration to
   // be lexically inside `unsafe { }` if it has even one raw pointer field,
   // so "which field" isn't the actionable part of the message.
-  for (const auto &Field : Node.getFields()) {
+  for (const auto &Field : Fields) {
     if (isRawPointer(Field.Type.get())) {
-      checkUnsafeGate(Field.Type.get(), Node.getLoc(), &Node);
+      // Pointed at the field's type, which the message names.
+      checkUnsafeGate(Field.Type.get(), Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getNameLoc(),
+                      &Node);
       break; // one diagnostic per struct is enough
     }
   }
 
   // E140 (issue #260): a field outlives any one call, so it can't hold a
   // slice of someone else's array.
-  for (const auto &Field : Node.getFields())
+  for (const auto &Field : Fields)
     checkUnsizedArrayPlacement(
         Field.Type.get(), /*AllowAtTop=*/false,
         Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
         "The field `" + Field.Name + "` of `" + Node.getName() + "`",
-        "Give the field a size, e.g. `int[5]`, or use a `List<T>` for a "
+        "Give the field a size, e.g. `{E}[5]`, or use a `List<{E}>` for a "
         "collection that grows.");
 
   // TYPE-002 (S15/D2): a generic type used only as a struct FIELD (no
@@ -849,8 +847,10 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
   // (every struct in the program, generic templates included -- the
   // concreteness gate inside the helper skips a template's own
   // still-open type parameters).
-  for (const auto &Field : Node.getFields())
-    recordGenericFieldInstantiations(Field.Type, Node.getLoc(), &Node, MonoCollector_);
+  for (const auto &Field : Fields)
+    recordGenericFieldInstantiations(Field.Type,
+                                     Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getNameLoc(),
+                                     &Node, MonoCollector_);
 
   setType(&Node, TurfVoid());
 }
@@ -861,8 +861,8 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
 void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   for (const auto &Init : Node.getInitList())
     Init->accept(*this);
-  const TurfTypePtr DeclArrTy =
-      makeArrayType(Node.getElementTypePtr(), Node.getSize());
+  const TurfTypePtr ElemTy = sem::elementType(Node); // as resolved (F-S3b)
+  const TurfTypePtr DeclArrTy = makeArrayType(ElemTy, Node.getSize());
   if (Node.getInitExpr())
     visitWithExpectedType(Node.getInitExpr().get(), DeclArrTy);
 
@@ -887,8 +887,8 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
     if (SrcTy && !typesCompatible(SrcTy.get(), DeclArrTy.get())) {
       const auto *SrcArr = dynamic_cast<const ArrayType *>(SrcTy.get());
       const bool SameElem =
-          SrcArr && SrcArr->getElementType()->isEquivalent(Node.getElementType());
-      reportError(Node.getLoc(),
+          SrcArr && SrcArr->getElementType()->isEquivalent(ElemTy.get());
+      reportError(SpanLabels::spanOf(Node.getInitExpr().get(), Node.getLoc()),
                   SameElem ? ErrCode::ArraySizeMismatch : ErrCode::ArrayTypeMismatch,
                   "I cannot initialize `" + Node.getName() + "`, " +
                       SpanLabels::aType(DeclArrTy) + ", from " +
@@ -896,7 +896,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
                   {},
                   SrcArr && SrcArr->getSize() < 0
                       ? "Declare `" + Node.getName() + "` as `" +
-                            Node.getElementTypePtr()->getName() +
+                            ElemTy->getName() +
                             "[]` to view the slice, or copy the elements in a "
                             "loop: a slice's length is known only when the "
                             "program runs."
@@ -916,7 +916,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
                   "Give it one, e.g. `immut " + Node.getName() +
                   ": " + DeclArrTy->getName() + " = other[1..];`, or give an "
                   "array of your own a size: `mut " +
-                  Node.getName() + ": " + Node.getElementTypePtr()->getName() +
+                  Node.getName() + ": " + ElemTy->getName() +
                   "[5];`.",
                   "");
       setType(&Node, nullptr);
@@ -925,7 +925,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
     if (const ExprAST *Src = Node.getInitExpr().get()) {
       TurfTypePtr SrcTy = getType(Src);
       if (SrcTy && !typesCompatible(SrcTy.get(), DeclArrTy.get())) {
-        reportError(Node.getLoc(), ErrCode::ArrayTypeMismatch,
+        reportError(SpanLabels::spanOf(Src, Node.getLoc()), ErrCode::ArrayTypeMismatch,
                     "I cannot make the slice `" + Node.getName() + "`, " +
                         SpanLabels::aType(DeclArrTy) + ", from " +
                         SpanLabels::aType(SrcTy.get()) + ".",
@@ -952,7 +952,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   // carries a `&U` inside it, `H[2]` with `H { own: &U }` (owner decision
   // 2026-10-12, found by turf-fuzz: `a[1].own` was null).
   if (Node.getSize() >= 0 && Node.getInitList().empty() && !Node.getInitExpr()) {
-    const TurfType *Elem = Node.getElementType();
+    const TurfType *Elem = ElemTy.get();
     while (const auto *Inner = dynamic_cast<const ::ArrayType *>(Elem))
       Elem = Inner->getElementType();
     std::string Holder; // "H.own" when the reference is a field of Elem
@@ -1012,7 +1012,7 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
     // own, inconsistently), so this uses the array declaration's own
     // location rather than each individual initializer's -- matching what
     // visitArrayLiteral does just below for its own analogous mismatch.
-    TurfTypePtr DeclaredElemTy = Node.getElementTypePtr();
+    TurfTypePtr DeclaredElemTy = ElemTy;
     // #365: when every value has one type, the declaration may be the
     // mistake as well as the values; the hint names both.
     TurfTypePtr CommonTy;
@@ -1030,14 +1030,12 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
         if (!typesCompatible(InitTy.get(), DeclaredElemTy.get())) {
           std::string Hint;
           if (CommonTy && !literalAcquiresType(Init.get(), DeclaredElemTy.get()))
-            Hint = hintForDeclarationMismatch(
-                Node.getName(), CommonTy.get(),
-                CommonTy->getName() + "[" + std::to_string(Node.getInitList().size()) + "]",
-                DeclaredElemTy.get(), /*Plural=*/true);
+            Hint = hintForDeclarationMismatch(Node.getName(), CommonTy.get(),
+                                              DeclaredElemTy.get(), /*Plural=*/true);
           if (Hint.empty() && !conversionExists(InitTy.get(), DeclaredElemTy.get()))
             Hint = "Write `" + DeclaredElemTy->getName() + "` values: there is no "
                    "conversion from `" + InitTy->getName() + "`.";
-          reportError(Node.getLoc(), ErrCode::ArrayTypeMismatch,
+          reportError(SpanLabels::spanOf(Init.get(), Node.getLoc()), ErrCode::ArrayTypeMismatch,
                       "I cannot put " + SpanLabels::aType(InitTy.get()) +
                           " in an array of `" + DeclaredElemTy->getName() + "`.",
                       {}, Hint);
@@ -1055,7 +1053,11 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
 
 void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
   if (Node.getElements().empty()) {
-    TypeError(Node.getLoc(), ErrCode::NothingToInfer, "Cannot infer type of empty array literal").raise();
+    TypeError(Node.getLoc(), ErrCode::NothingToInfer,
+              "I cannot tell what this empty array `[]` holds, and an array needs at least one element.",
+              "Write at least one element, e.g. `[0]`, or use a `List<T>` for a collection that "
+              "starts empty: `mut xs: List<int> = List::default();`.")
+        .raise();
     return;
   }
 
@@ -1095,9 +1097,9 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
       AnyNullable |= T->isNullableReference();
     }
     if (AllRefs && Pointee && AnyNullable) {
-      ElemType = std::make_shared<TurfNullableReferenceType>(Pointee);
+      ElemType = TypeTable::nullableReference(Pointee);
       auto ArrTy = makeArrayType(ElemType, Node.getElements().size());
-      Node.CachedType = ArrTy;
+      sem::setTypeFor(Node, SemanticModel::TypeRole::Literal, ArrTy);
       setType(&Node, ArrTy);
       return;
     }
@@ -1106,7 +1108,7 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
     TurfTypePtr ElemIType = getType(Node.getElements()[i].get());
     if (!ElemIType || ElemIType->getName() != ElemType->getName()) {
       std::string gotName = ElemIType ? ElemIType->getName() : "unknown";
-      TypeError(Node.getLoc(), ErrCode::ArrayTypeMismatch, "Array literal type mismatch: expected " + ElemType->getName() + ", got " + gotName).raise();
+      TypeError(SpanLabels::spanOf(Node.getElements()[i].get(), Node.getLoc()), ErrCode::ArrayTypeMismatch, "Array literal type mismatch: expected " + ElemType->getName() + ", got " + gotName).raise();
     } else {
       // SEM-002 -- see visitVarDecl()'s identical comment. Element 0 also
       // establishes ElemType itself, so it's checked against that same
@@ -1118,7 +1120,7 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
   checkLiteralRepresentable(Node.getElements()[0].get(), ElemType.get(), Node.getLoc());
 
   auto ArrTy = makeArrayType(ElemType, Node.getElements().size());
-  Node.CachedType = ArrTy;
+  sem::setTypeFor(Node, SemanticModel::TypeRole::Literal, ArrTy);
   setType(&Node, ArrTy);
 }
 
@@ -1144,8 +1146,8 @@ void TypeChecker::visitSizeOf(SizeOfExprAST &Node) {
   // Reject it here so the program never reaches Codegen. `void*` is fine: a
   // pointer is sized. Every other type the parser accepts after `sizeof(`
   // lowers to a sized LLVM type.
-  if (Node.getTypeArg() && Node.getTypeArg()->isVoid()) {
-    reportError(Node.getLoc(), ErrCode::UnsupportedOperation,
+  if (const TurfTypePtr T = sem::typeArg(Node); T && T->isVoid()) {
+    reportError(Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(), ErrCode::UnsupportedOperation,
                 "`sizeof(void)` has no answer: `void` has no size.",
                 {},
                 "Use `sizeof` on a type with a size, e.g. `sizeof(int)`, or "
@@ -1178,24 +1180,27 @@ void TypeChecker::visitExternFuncDecl(ExternFuncDeclExprAST &Node) {
     (void)Context;
   };
 
-  checkType(Node.getReturnType(), "return type");
-  for (const auto &[PName, PType] : Node.getParams())
-    checkType(PType, "parameter `" + PName + "`");
+  // The signature as resolved (F-S3b): the declaration's own is as written.
+  checkType(sem::externReturnType(Node), "return type");
+  for (size_t I = 0; I < Node.getParams().size(); ++I)
+    checkType(sem::externParamType(Node, I), "parameter `" + Node.getParams()[I].first + "`");
 
   // E140 (issue #260): C has no slice type, so an `extern fn` can't take or
   // return a `T[]` at all -- not even as a parameter's own type.
   const std::string ExternHint =
-      "Declare the C parameter as a pointer, `T*`, plus a separate length, "
-      "and pass `arr to T*` inside `unsafe { }`: C has no unsized-array type.";
-  for (const auto &[PName, PType] : Node.getParams())
-    if (checkUnsizedArrayPlacement(PType.get(), /*AllowAtTop=*/false,
-                                   Node.getLoc(),
+      "Declare the C parameter as a pointer, `{E}*`, plus a separate length, "
+      "and pass `arr to {E}*` inside `unsafe { }`: C has no unsized-array type.";
+  for (size_t I = 0; I < Node.getParams().size(); ++I)
+    if (const auto &PName = Node.getParams()[I].first;
+        checkUnsizedArrayPlacement(sem::externParamType(Node, I).get(), /*AllowAtTop=*/false,
+                                   I < Node.ParamTypeLocs.size() ? Node.ParamTypeLocs[I]
+                                                                 : Node.getNameLoc(),
                                    "The parameter `" + PName + "` of `extern fn " +
                                        Node.getName() + "`",
                                    ExternHint))
       break;
-  checkUnsizedArrayPlacement(Node.getReturnType().get(), /*AllowAtTop=*/false,
-                             Node.getLoc(),
+  checkUnsizedArrayPlacement(sem::externReturnType(Node).get(), /*AllowAtTop=*/false,
+                             Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
                              "The return type of `extern fn " + Node.getName() + "`",
                              ExternHint);
 

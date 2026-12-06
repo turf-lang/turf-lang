@@ -38,11 +38,11 @@ INCORRECT:
     @ownership(acquires) fn n(): int { ... }   // ERROR [E146]: does not return a pointer
     @ownership(releases: q) extern fn f(p: int*): void;  // ERROR [E146]: q is not a parameter
     @ffi(macos: malloc_size) fn g(): int { ... }         // ERROR [E146]: only on an extern fn
-    @test(compile_eror, E041, "x") fn t(): void { }      // ERROR [E146]: `compile_eror` is not an outcome of `@test`
-    @test fn t(n: int): void { }                         // ERROR [E146]: A test takes no parameters
-    @test fn t(): int { return 1; }                      // ERROR [E146]: A test returns `void` or `!void`, not `int`.
-    @test(exit, 256) fn t(): void { }                    // ERROR [E146]: `256` is not an exit status
-    @test(retries: 3) fn t(): void { }                   // ERROR [E146]: `@test` has no option `retries:`
+    @test(compile_eror, E041, "x") fn t(): void { }      // ERROR [E146]: I do not know the `@test` outcome `compile_eror`
+    @test fn t(n: int): void { }                         // ERROR [E146]: I cannot call a test that takes parameters
+    @test fn t(): int { return 1; }                      // ERROR [E146]: I cannot run a test that returns `int`.
+    @test(exit, 256) fn t(): void { }                    // ERROR [E146]: I cannot use `256` as an exit status
+    @test(retries: 3) fn t(): void { }                   // ERROR [E146]: I do not know the `@test` option `retries:`
 
 FIX:
   Correct the misspelt name or argument (the message suggests one), make the

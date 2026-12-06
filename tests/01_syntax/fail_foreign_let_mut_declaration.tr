@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E202
+// EXPECT-DIAG: Turf does not declare variables with `let mut`.
+// EXPECT-FIX: remove 'let'
+// DX-7: Rust's `let mut` is Turf's `mut`.
+
+fn main(): int {
+    let mut count = 0;
+    count = count + 1;
+    return count - 1;
+}

@@ -1,0 +1,22 @@
+TURF E201 -- DECLARATION WITHOUT `mut` OR `immut`:
+
+CAUSE:
+  A statement starts with `name: Type` (often `= value`), the shape of a declaration,
+  with no `mut` or `immut` before the name:
+    x: int = 5;
+  Turf has no declaration without one of the two words.
+
+CORRECT:
+    fn main(): int {
+        mut count: int = 0;      // assigned again below
+        immut limit: int = 3;    // never assigned again
+        count = count + limit;
+        return count;
+    }
+
+FIX:
+  Put `mut` before the name if the variable is assigned again later, `immut` if it
+  never is. Keep the rest of the line as it is.
+
+RELATED: E202 (another language's declaration word), E204 (type before the name),
+  E060 (assignment to an `immut` variable).

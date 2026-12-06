@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E205
+// EXPECT-DIAG: Turf converts a value with `to`, not with a cast in parentheses.
+// EXPECT-FIX: replace '(string)n' with '(n to string)'
+// EXPECT-NO-DIAG: E110
+// DX-7: a C cast was E110 "I expected `mutable` or `immutable`" with a hint
+// about generic type arguments.
+
+fn main(): int {
+    immut n: int = 4;
+    io::printline("n=" + (string)n);
+    return 0;
+}

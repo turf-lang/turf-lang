@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E129
+// EXPECT-DIAG: Write it, `make::<int>(...)`, or store the result where its type is written, e.g. `mut x: int = make(...);`.
+// LG-4 (TDP-2-010): E129 is reported at the call that leaves `T` unbound,
+// never at `make`'s declaration, and the hint names both ways to give it.
+fn<T> make(): T {
+    mut a: T[1];
+    return a[0];
+}
+
+fn main(): int {
+    mut c = make();
+    return 0;
+}

@@ -113,6 +113,16 @@ inline constexpr const char *ExternFunctionBody = "E116";
 inline constexpr const char *InvalidErrorDeclaration = "E117";
 inline constexpr const char *StatementOutsideFunction = "E118";
 inline constexpr const char *MissingEntryPoint = "E119";
+// DX-7 (TDP-2-028, issue #371): a declaration or a condition written the way
+// another language writes it, recognized before "I expected a `;`".
+inline constexpr const char *MissingDeclarationKeyword = "E201";
+inline constexpr const char *ForeignDeclaration = "E202";
+inline constexpr const char *AssignmentInCondition = "E203";
+inline constexpr const char *TypeBeforeName = "E204";
+inline constexpr const char *CStyleCast = "E205";
+inline constexpr const char *ArrowReturnType = "E206";
+inline constexpr const char *WordOperator = "E207";
+inline constexpr const char *BraceArrayLiteral = "E208";
 inline constexpr const char *InvalidLoopForm = "E120";
 inline constexpr const char *InternalCompilerError = "E121";
 inline constexpr const char *NonAddressableExpression = "E122";
@@ -453,7 +463,7 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     // EmitDefaultValue()).
     {ErrCode::DefaultThroughReferenceCycle, "DefaultThroughReferenceCycleError", "No default through a reference cycle", SLM::ErrorCategory::DECLARATION},
     // `S<int>` on a struct that declares no type parameters, or `Box<int,
-    // int>` on one that declares one (ResolverDecl.cpp's validateNamedType()).
+    // int>` on one that declares one (ResolverDecl.cpp's resolveWritten()).
     {ErrCode::WrongTypeArgumentCount, "WrongTypeArgumentCountError", "Wrong number of type arguments", SLM::ErrorCategory::DECLARATION},
     // `"abc" to int`, `"x" to double`, `"Purple" to Color`: a string literal
     // that the run-time conversion would always reject
@@ -570,6 +580,19 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {"E195", "EmptyLoopBodyWarning", "Empty loop body", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
     {"E196", "EmptyFunctionBodyWarning", "Empty function body", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
     {"E197", "EmptyRecoverBlockWarning", "Empty `recover` block", SLM::ErrorCategory::CONTROL_FLOW, false, 3},
+    // F-1 phase 2 (issue #368, FREEZE.md §6.32): closures.
+    {"E198", "CapturedVariableAssignmentError", "Assignment to a variable a lambda captured", SLM::ErrorCategory::DECLARATION, false, 4},
+    {"E199", "StackReferenceCaptureError", "Lambda capturing a reference to local storage", SLM::ErrorCategory::MEMORY_ERROR, true, 4},
+    {"E200", "CapturingLambdaToCError", "Capturing lambda passed to an `extern fn`", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
+    // DX-7 (TDP-2-028, issue #371): mistakes recognized for what they mean.
+    {ErrCode::MissingDeclarationKeyword, "MissingDeclarationKeywordError", "Declaration without `mut` or `immut`", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::ForeignDeclaration, "ForeignDeclarationError", "Declaration written in another language's way", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::AssignmentInCondition, "AssignmentInConditionError", "`=` where a condition compares", SLM::ErrorCategory::TYPE_MISMATCH, false, 4},
+    {ErrCode::TypeBeforeName, "TypeBeforeNameError", "Type written before the name", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::CStyleCast, "CStyleCastError", "Conversion written as a cast", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::ArrowReturnType, "ArrowReturnTypeError", "`->` before a return type", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::WordOperator, "WordOperatorError", "Word written for a logical operator", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    {ErrCode::BraceArrayLiteral, "BraceArrayLiteralError", "Array written with braces", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
 };
 
 inline constexpr size_t AllErrorCodesCount = sizeof(AllErrorCodes) / sizeof(AllErrorCodes[0]);

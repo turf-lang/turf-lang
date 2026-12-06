@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E205
+// EXPECT-FIX: replace '(string)n' with 'n to string'
+// DX-7: already inside parentheses, the conversion needs no more of them.
+
+fn main(): int {
+    immut n: int = 4;
+    io::printline("n=" + ((string)n));
+    return 0;
+}

@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E202
+// EXPECT-DIAG: Turf does not declare variables with `:=`.
+// EXPECT-FIX: replace 'total :=' with 'mut total ='
+// DX-7: Go's `:=` says nothing about `mut`; `total` is assigned again, so
+// only `mut` compiles.
+
+fn main(): int {
+    total := 2;
+    total = total - 2;
+    return total;
+}

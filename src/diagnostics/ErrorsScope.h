@@ -15,7 +15,7 @@ inline std::string typeUsedAsValueHint(const std::string &Name,
                                        const std::string &TypeKind,
                                        bool Called) {
   const std::string Is = "`" + Name + "` is " +
-                         (TypeKind == "enum" ? "an " : "a ") + TypeKind;
+                         (TypeKind == "enum" || TypeKind == "error type" ? "an " : "a ") + TypeKind;
   if (TypeKind == "struct")
     return "Build one with `" + Name + "::default()`, or `" + Name +
            "::new(...)` if it declares a `.new` method, for example `mut v: " +
@@ -93,8 +93,7 @@ public:
     Hint_ = KnownSignatures.empty()
                 ? "Call `" + Name + "` with a different number of arguments "
                   "than " + std::to_string(Got) + "."
-                : "Call `" + Name + "` the way one of the overloads above is "
-                  "declared, for example `" + KnownSignatures.front() + "`.";
+                : "Pass the arguments one of the overloads above takes.";
   }
 };
 class NestedFunctionError : public TurfError {

@@ -120,9 +120,13 @@ struct ParserCompileState {
   // (splice the unsafe block's own children directly into the file's
   // top-level list, tag each one here) means none of those consumers need
   // to change at all; only the TypeChecker's unsafe-gate checks consult this
-  // set. Keyed by raw ExprAST* identity, the same idiom TypeChecker's own
-  // NodeTypes_ map already uses for per-node side-state.
+  // set. Keyed by raw ExprAST* identity.
   std::unordered_set<const ExprAST *> UnsafeTopLevelDecls;
+
+  // F-1 phase 1: lambdas parsed in the current top-level declaration, in the
+  // order they start (Parser.h, ReserveHoistedLambda()). A null slot is a
+  // lambda that failed to parse.
+  std::vector<std::unique_ptr<ExprAST>> HoistedLambdas;
 
   // LANG-002/STD-001: files that parsed a leading `unsafe module;` capability
   // pragma (ParseLeadingUnsafeModuleDecl() below), keyed by the SAME
@@ -175,7 +179,30 @@ void ClearParsedTopLevelASTs() {
   // parser caches so a stale entry can't survive into the next compile in
   // the same process (a long-lived embedder, e.g. an LSP).
   Compile.UnsafeTopLevelDecls.clear();
+  Compile.HoistedLambdas.clear();
 }
+
+std::string LambdaName(const SourceLocation &FnLoc) {
+  return "lambda@" + std::to_string(FnLoc.Line) + ":" + std::to_string(FnLoc.Col);
+}
+
+bool IsLambdaName(const std::string &Name) {
+  // `@` never appears in an identifier, so only LambdaName() makes one.
+  return Name.rfind("lambda@", 0) == 0 ||
+         Name.find("::lambda@") != std::string::npos;
+}
+
+size_t ReserveHoistedLambda() {
+  Compile.HoistedLambdas.emplace_back();
+  return Compile.HoistedLambdas.size() - 1;
+}
+
+void FillHoistedLambda(size_t Slot, std::unique_ptr<ExprAST> Def) {
+  if (Slot < Compile.HoistedLambdas.size())
+    Compile.HoistedLambdas[Slot] = std::move(Def);
+}
+
+void DiscardHoistedLambdas() { Compile.HoistedLambdas.clear(); }
 
 
 static std::string CanonicalOrOriginal(const std::string &Path);
@@ -235,8 +262,24 @@ bool WasDeclaredInsideTopLevelUnsafe(const ExprAST *Node) {
 void AppendFlattenedTopLevelDecl(std::unique_ptr<ExprAST> AST,
                                  std::vector<std::unique_ptr<ExprAST>> &Target,
                                  bool RecordForSandbox) {
-  if (!AST)
+  if (!AST) {
+    DiscardHoistedLambdas();
     return;
+  }
+  // The lambdas written in this declaration follow it, outer before inner.
+  // Taken first: the declaration's own checks below may return early.
+  std::vector<std::unique_ptr<ExprAST>> Lambdas = std::move(Compile.HoistedLambdas);
+  Compile.HoistedLambdas.clear();
+  struct AppendLambdas {
+    std::vector<std::unique_ptr<ExprAST>> &Lambdas;
+    std::vector<std::unique_ptr<ExprAST>> &Target;
+    bool Record;
+    ~AppendLambdas() {
+      for (auto &L : Lambdas)
+        if (L)
+          AppendFlattenedTopLevelDecl(std::move(L), Target, Record);
+    }
+  } Append{Lambdas, Target, RecordForSandbox};
   // Every top-level declaration passes through here before any pass recurses
   // over it (the sandbox clone just below is the first). A tree deeper than
   // the parser's own nesting limit was built from pieces that were each within
@@ -548,7 +591,7 @@ static std::unique_ptr<ExprAST> ParseFileDeclarations(const std::string &Path) {
       continue;
     }
 
-    if (Parser().CurTok == TOK_FN || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_IMMUTABLE || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
+    if (Parser().CurTok == TOK_FN || AtForeignFunctionKeyword() || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_IMMUTABLE || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
         Parser().CurTok == TOK_MACHINE || Parser().CurTok == TOK_AT ||
         Parser().CurTok == TOK_EXTERN || Parser().CurTok == TOK_EXPORT || Parser().CurTok == TOK_OPERATOR ||
         Parser().CurTok == TOK_ERROR || Parser().CurTok == TOK_UNSAFE || Parser().CurTok == TOK_PUB) {
@@ -763,6 +806,21 @@ bool HasRawPointerCapability(const std::string &Path) {
     return P && P->AllowUnsafe;
   }
   return g_AllowUnsafeModules;
+}
+
+std::string RawPointerHintFor(const std::string &Path, std::string Fallback) {
+  if (Path.empty() || !Compile.UnsafeModuleFiles.count(CanonicalOrOriginal(Path)) ||
+      HasRawPointerCapability(Path))
+    return Fallback;
+  if (g_PackageGraph.Active) {
+    const PackageInfo *P = g_PackageGraph.packageOf(Path);
+    if (!P)
+      return Fallback;
+    return "List `" + P->Name + "` in the root `turf.toml` as `[unsafe] allow = [\"" + P->Name +
+           "\"]`: a dependency's `unsafe module;` counts only when the root package allows it.";
+  }
+  return "Compile with `--allow-unsafe-modules`: outside the standard library, a file's "
+         "`unsafe module;` counts only with that flag.";
 }
 
 // LANG-002: called as the very first thing after a top-level parse loop's
@@ -1155,6 +1213,16 @@ DescribeModuleCandidate(const ModuleCandidate &C, const std::string &ImportingFi
 // a real import resolves to. Existence is checked on disk, not by attempting a
 // parse -- a module that exists but has a syntax error still resolves to a
 // real path here (this function answers "where", not "is it valid").
+static std::map<std::string, std::string> &LoadedModuleFiles() {
+  static std::map<std::string, std::string> Files;
+  return Files;
+}
+
+std::string LoadedModuleFile(const std::string &Identity) {
+  auto It = LoadedModuleFiles().find(Identity);
+  return It == LoadedModuleFiles().end() ? "" : It->second;
+}
+
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile) {
   auto Candidates = CollectModuleCandidates(
@@ -1300,6 +1368,8 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
                         ImportMode Mode = ImportMode::Bare,
                         std::vector<ImportedSymbolRef> RequestedSymbols = {},
                         bool StdlibOnly = false) {
+  // A diagnostic about the import points at the module's name.
+  const SourceLocation NameAt = NameLoc.Line > 0 ? NameLoc : Loc;
   // Every search root is examined (CollectModuleCandidates()): stdlib,
   // installed user package, the importing file's directory, the cwd. Exactly
   // one must hold the module. More than one is E090, raised at the module
@@ -1325,13 +1395,13 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
           return nullptr;
         // Genuinely absent: the hint names the three places a package build
         // looks, not single-file mode's "your current directory".
-        ModuleNotFoundError::inPackage(Loc, ModuleName, P->Name).raise();
+        ModuleNotFoundError::inPackage(NameAt, ModuleName, P->Name).raise();
         return nullptr;
       }
     }
     // Single-file mode only: in a package build the graph already decided what
     // is reachable, so a manifest somewhere above is beside the point.
-    ModuleNotFoundError(Loc, ModuleName,
+    ModuleNotFoundError(NameAt, ModuleName,
                         g_PackageGraph.Active ? "" : ProjectManifestHint(ImportingFile))
         .raise();
     return nullptr;
@@ -1354,18 +1424,20 @@ ParseModuleImportByName(const std::string &ModuleName, SourceLocation Loc,
       Candidates.front().Key.empty() ? ModuleName : Candidates.front().Key;
   if (Identity != ModuleName)
     Parser().ModuleAliases[ModuleName] = Identity;
-  size_t DiagCountBefore = DiagnosticEngine::getDiagnosticCount();
-  std::unique_ptr<ExprAST> Block = ParseFile(ResolvedPath, Identity, Loc);
+  size_t ErrorsBefore = DiagnosticEngine::getErrorsRaised();
+  std::unique_ptr<ExprAST> Block = ParseFile(ResolvedPath, Identity, NameAt);
   if (!Block) {
-    // Found on disk but not parsed. Usually a syntax error inside it, already
-    // reported there -- adding "module not found" on top would contradict the
-    // real diagnostic. Only an unreadable file (no diagnostic recorded) is
-    // reported as not found.
-    if (DiagnosticEngine::getDiagnosticCount() == DiagCountBefore)
-      ModuleNotFoundError(Loc, ModuleName).raise();
+    // Found on disk but not parsed. Usually a syntax error or an import cycle
+    // inside it, already reported there (perhaps by the pre-pass, so the
+    // main pass's copy was dropped as a repeat) -- adding "module not found"
+    // on top would contradict the real diagnostic. Only an unreadable file
+    // (no error raised at all) is reported as not found.
+    if (DiagnosticEngine::getErrorsRaised() == ErrorsBefore)
+      ModuleNotFoundError(NameAt, ModuleName).raise();
     return nullptr;
   }
 
+  LoadedModuleFiles()[Identity] = ResolvedPath;
   return std::make_unique<ModuleImportExprAST>(Loc, Identity, NameLoc, ResolvedPath,
                                                 std::move(Block), Mode,
                                                 std::move(RequestedSymbols));
@@ -1665,5 +1737,10 @@ std::unique_ptr<ExprAST> ParseImport() {
     }
   }
 
-  return ParseModuleImportByName(ModuleName, Loc, NameLoc, Mode, std::move(RequestedSymbols));
+  // Recorded before the attempt: a failure raises and may not return here.
+  Parser().MissingModules.insert(ModuleName);
+  auto Import = ParseModuleImportByName(ModuleName, Loc, NameLoc, Mode, std::move(RequestedSymbols));
+  if (Import)
+    Parser().MissingModules.erase(ModuleName);
+  return Import;
 }

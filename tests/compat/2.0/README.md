@@ -12,7 +12,7 @@ minor that edits a file here to make it pass is a 3.0 change.
 | `**/*.tr.expected` | what the program printed on 2.0.0 (stdout and stderr, one stream); absent when it printed nothing |
 | `RUNS` | `<exit status> <path>` for every program that compiled and ran on 2.0.0 (134 is an abort) |
 | `SHA256SUMS` | the hash of every file above; any edit, addition or removal fails the check |
-| `RELAXED.txt` | the register of programs 2.0.0 *rejected* that a later minor deliberately accepts, each with its commit and reason |
+| `RELAXED.txt` | the register of programs 2.0.0 *rejected* that a later minor deliberately accepts, each with its commit and reason; a line naming codes after the path accepts only the part 2.0.0 rejected with those codes, and the program must still be rejected with the rest |
 | `REWORDED.txt` | the register of programs 2.0.0 *ran* whose output a later minor deliberately rewords: a substitution per line, after which the output must still be 2.0.0's byte for byte |
 
 ## Running it

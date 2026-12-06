@@ -1,0 +1,32 @@
+// EXPECT-DIAG: E040
+// EXPECT-DIAG: E057
+// EXPECT-DIAG: (5 errors)
+// EXPECT-DIAG: I cannot find anything named `nothing_here`.
+// EXPECT-DIAG: I cannot use `+` on an `int` and a `string`.
+// EXPECT-DIAG: I cannot find anything named `unknown_arg`.
+// EXPECT-DIAG: I cannot find anything named `nope`.
+// EXPECT-DIAG: I cannot use `+` on an `int` and a `bool`.
+// DX-8: statements recover inside loops, lambdas and `if` bodies too; a
+// variable or lambda whose declaration failed is not reported again.
+fn<T> id(v: T): T { return v; }
+
+fn f(n: int): int {
+    mut total = 0;
+    for i in 0..n {
+        immut q = nothing_here;
+        total = total + q;
+        total = total + "s";
+    }
+    while total < 10 {
+        immut w = id(unknown_arg);
+        total = total + w;
+    }
+    immut add = fn(a: int): int { return a + nope; };
+    immut r: int = add(1);
+    if n > 1 {
+        total = total + true;
+    }
+    return total + r;
+}
+
+fn main(): int { return f(3); }

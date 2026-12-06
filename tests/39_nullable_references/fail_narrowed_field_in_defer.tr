@@ -1,4 +1,5 @@
 // EXPECT-DIAG: E082
+// EXPECT-DIAG: defer if h.next != null { ... h.next to &Node ... }
 // EXPECT-DIAG: I cannot use `h.next` as a non-null reference in a `defer`, because it might be `null`.
 // A deferred statement runs at the scope's exits, where a check made before
 // them is not known to hold.

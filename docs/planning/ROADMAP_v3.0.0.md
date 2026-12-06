@@ -74,10 +74,10 @@ dependencies, `turf.lock` with tree hashes, `turf graph`, and a reserved
 | See where the unsafe code is | LB-2: per-package report of `unsafe module` files, `unsafe { }` blocks and `extern fn`s | 2.1 |
 | Write fewer unsafe lines | LB-3: boundary contracts on `extern fn` parameters (nullability, length pairs, ownership) that the compiler turns into checks, so many bindings need no hand-written `unsafe` | 2.6 |
 | Build C with the package | LB-1: a `[native]` table in `turf.toml` for C sources and system libraries | 2.6 |
-| Catch a wrapper that leaks unsafety | LB-4: a raw pointer in a package's `pub` API; LB-5: method calls through a raw receiver (a known gap in `pointers_and_references.md` §1.2). Warnings in 2.x | 2.2, 2.6 |
+| Catch a wrapper that leaks unsafety | LB-4: a raw pointer in a package's `pub` API, a warning in 2.x (LB-5's raw-receiver method calls are E130 outside `unsafe { }` since 2.0.0) | 2.2, 2.6 |
 | Test the unsafe core | RT-5: opt-in runtime checks for the manual heap; `turf test --debug-checks` | 2.5 |
 | Ship and depend | PK-1 … PK-4: registry, semver ranges, `turf publish` with checks, workspaces, generated package docs | 2.6 |
-| Make it the rule | B-12, B-13: LB-4 and LB-5 become errors; B-2: RT-5 on by default at `-O0` | 3.0 |
+| Make it the rule | B-12: LB-4 becomes an error; B-2: RT-5 on by default at `-O0` | 3.0 |
 
 **"Guarantee safety" means this, and no more.** The compiler cannot prove C
 code correct. The guarantee 3.0 makes is: *safe Turf code cannot corrupt memory,
@@ -163,7 +163,7 @@ any change to default output.
 |---|---|
 | Fixes without a model | SL-7 rule-engine coverage beyond the 18 codes DX-1 shipped with in 2.1 |
 | Measured `--smart` | SL-3 corpus, SL-2 scoreboard, SL-1 Fix Score v2, SL-5 suggestion checks, SL-4 model checks, SL-6 prompt context (in that order) |
-| Analysis (warnings only) | AN-1 `unsafe` checks, AN-2 loops, AN-3 (a)(b) recursion, AN-4 nullability, AN-5 manual-heap leaks, AN-6 precision lint, AN-7 dead code, LB-5 raw-receiver method calls |
+| Analysis (warnings only) | AN-1 `unsafe` checks, AN-2 loops, AN-3 (a)(b) recursion, AN-4 nullability, AN-5 manual-heap leaks, AN-6 precision lint, AN-7 dead code |
 | Numeric speed | NM-2 proof-based elision over ranges |
 | Repositories | IF-2 versioned schemas for diagnostics and package-graph JSON; IF-3 website error pages generated from V-5 |
 | Syntax | SY-2 (b) decimal-literal receiver warning, SY-3 `function`, SY-4 `static fn`, SY-5 `pub immut`, each old spelling with a warning and a `Fix:` |
@@ -171,8 +171,8 @@ any change to default output.
 | Tests | F-11f test options (TDP-2-026) |
 | Diagnostics | DX-9 the wording guide and every message rewritten to it, DX-10 a snapshot of every diagnostic, DX-5 labelled spans (TDP-2-028) |
 
-The AN warnings and LB-5 land here so that each has at least two minors in the
-field before 3.0 can promote it (B-1, B-13).
+The AN warnings land here so that each has at least two minors in the
+field before 3.0 can promote it (B-1).
 
 ### 2.3.x — Closures and generics
 
@@ -181,7 +181,7 @@ field before 3.0 can promote it (B-1, B-13).
 | Closures | F-1 phases 1–2 (capture-free, then `{code, env}` with captures), G-1, B-7 decided in phase 1 |
 | Inference | LG-3 struct type arguments from constructor arguments, LG-4 return-only type parameters, LG-6 `List::from` / `Set::from` |
 | Diagnostics | DX-6 notes that show the related code, DX-7 messages that recognize the intent, DX-8 every independent error in one run (on F-S2 and F-S3) (TDP-2-028) |
-| Internal | F-S3 `SemanticModel` |
+| Internal | F-S3 `SemanticModel`; F-S3b type syntax separate from semantic types |
 
 ### 2.4.x — Iteration, views, patterns, errors
 
@@ -253,7 +253,7 @@ published on the website; TDP-2-020 is accepted.
 ### 3.0.0
 
 The register in Part 7: the pure compiler's removals (B-14, B-15), the
-safe-library rules (B-12, B-13), the promoted warnings (B-1), debug checks on at
+safe-library rule (B-12), the promoted warnings (B-1), debug checks on at
 `-O0` (B-2), deprecated items removed (B-3), old lint-set pins retired (B-10), compact struct layout by default (B-22).
 The others (B-4 … B-9, B-11) are expected to be empty.
 
@@ -309,12 +309,12 @@ written in this order; this table is updated if they are not.
 | TDP | Title | Items | Line |
 |---|---|---|---|
 | TDP-2-001 | Fixes in diagnostics without `--smart` (landed in 2.1) | DX-1, SL-0, SL-7 | 2.1 (DX-1, SL-0 label), 2.2 (SL-7) |
-| TDP-2-002 | Checked arithmetic and auto-vectorization (draft) | NM-1 … NM-6 | 2.1, 2.2 |
+| TDP-2-002 | Checked arithmetic and auto-vectorization (implemented) | NM-1 … NM-6 | 2.1, 2.2 |
 | TDP-2-003 | Lint levels, deprecation and the 2.x compatibility contract (landed in 2.2) | V-1, V-2, V-4, V-5, B-10 | 2.1 |
 | TDP-2-004 | Machine-readable diagnostics and applying fixes | DX-2, IF-2 (diagnostics schema), DX-4 | 2.1, 2.7 |
 | TDP-2-005 | Type arguments at the use site (landed in 2.2) | LG-1, LG-2, LG-7 | 2.1 |
 | TDP-2-006 | Tests in source files (landed in 2.2) | F-11d | 2.1 |
-| TDP-2-007 | Analysis warnings for unsafe code, loops, recursion and leaks | AN-1 … AN-7, LB-5 (warning) | 2.2 |
+| TDP-2-007 | Analysis warnings for unsafe code, loops, recursion and leaks | AN-1 … AN-7 | 2.2 |
 | TDP-2-008 | Measured suggestions: the Fix Score and the benchmark | SL-1 … SL-6, DX-3 | 2.2 |
 | TDP-2-009 | Closures and function values | F-1, G-1, B-7, LG-5 | 2.3, 2.4, 2.5 |
 | TDP-2-010 | Generic inference from arguments and return types | LG-3, LG-4, LG-6 | 2.3 |
@@ -325,7 +325,7 @@ written in this order; this table is updated if they are not.
 | TDP-2-015 | Runtime debug checks | RT-5, B-2 | 2.5, 3.0 |
 | TDP-2-016 | Native code in packages and checked boundaries | LB-1, LB-3 | 2.6 |
 | TDP-2-017 | The package registry, publishing and workspaces | PK-1 … PK-4, F-7c, B-9 | 2.6 |
-| TDP-2-018 | Safe library interfaces | LB-2, LB-4, LB-5, B-12, B-13 | 2.6, 3.0 |
+| TDP-2-018 | Safe library interfaces | LB-2, LB-4, B-12 | 2.6, 3.0 |
 | TDP-2-019 | A pure compiler: `turfc`, `libturf` and the assistant | PC-1 … PC-4, IF-4, B-14, B-15 | 2.7, 3.0 |
 | TDP-2-020 | TurfLang 3.0.0 and the end of 2.x | Part 7, B-1, B-3, D-8 | 2.8, 3.0 |
 | TDP-2-021 | Iterating over a string (landed in 2.2) | SY-1 | 2.1 |
@@ -394,8 +394,8 @@ loosen it:
 | ID | Item | Line |
 |---|---|---|
 | **IF-1** | **Interface manifest.** `turfc --version --json` reports the driver interface major/minor, the diagnostics-JSON schema version, the package-graph schema version and a feature list. `turf`, `turf-lsp` and `turf-fuzz` check it instead of assuming a compiler revision. | 2.1 |
-| **IF-2** | **Formats are versioned documents.** Diagnostics JSON (DX-2), the package graph (`--package-graph`), `turf graph`'s output and the registry index (PK-1) each have a published schema and fixture files. Consumers test against the fixtures; a producer may add fields in a minor and changes a meaning only with a schema major. | 2.2 onward |
-| **IF-3** | **Generated reference.** The website's error pages come from V-5's registry and its stdlib reference from F-11c, both shipped in the release archive, so the website builds from a released compiler instead of a compiler checkout. | 2.2 (errors), 2.6 (stdlib) |
+| **IF-2** | **Formats are versioned documents.** Diagnostics JSON (DX-2), the package graph (`--package-graph`), `turf graph`'s output and the registry index (PK-1) each have a published schema and fixture files. Consumers test against the fixtures; a producer may add fields in a minor and changes a meaning only with a schema major. **Shipped in 2.3.0 (issue #355).** | 2.2 onward |
+| **IF-3** | **Generated reference.** The website's error pages come from V-5's registry and its stdlib reference from F-11c, both shipped in the release archive, so the website builds from a released compiler instead of a compiler checkout. **Shipped in 2.3.0 (issue #341, interface 1.14).** | 2.2 (errors), 2.6 (stdlib) |
 | **IF-4** | **`turf-lsp` links `libturf`** (PC-1) from a release through its versioned API, not by `add_subdirectory` of the compiler's sources. | 2.7 |
 | **IF-5** | **Consumer fixtures live in the producer's CI.** The compiler's CI runs each consumer's fixture tests (`turf`'s driver expectations, the LSP's API tests, the fuzzer's oracles against the IF-2 schemas), so a compiler change that would break a consumer fails in the compiler repository, and consumers test against the latest release plus a nightly. | 2.1 onward |
 
@@ -554,13 +554,13 @@ All are `W` unless stated. None may reject a program that compiled.
 
 | ID | Item | Cx | Notes |
 |---|---|---|---|
-| **AN-1** | **More `unsafe` checks (compile time).** Candidates, each its own change record: a raw-pointer dereference not provably non-null (reuse `NullabilityPass`'s narrowing for `T*`); `mem::free` of a pointer not derived from `mem::alloc` in the same function (extends `AliasAnalysisPass`'s use-after-free/double-free tracking); a write through a `T*` derived from an immutable array; pointer arithmetic with no bounds evidence from `ValueRangePass`; integer-to-pointer `to` casts; an `unsafe { }` block that contains no unsafe operation; a very large `unsafe` block. | M–L | Promotion to errors is B-1. |
-| **AN-2** | **Better infinite-loop detection.** Today `Cfg.hasUnbreakableLoop()` is purely structural (a back-edge cycle with no `break`/`return` and no successor outside the cycle) plus `Lint.cpp`'s `SuspiciousInfiniteLoopWarning`. Add, using liveness/def information already in the CFG: a loop whose condition variables are never written in the body; a loop whose every exit is guarded by a condition `ValueRangePass` proves false; a loop whose only exit is behind a call that cannot return. | M | Warning only, forever: loop termination is undecidable, so there is no rung 2. |
-| **AN-3** | **Better infinite-recursion detection.** Today only **self**-recursion on all paths is detected (`allPathsRecurse()`) and it is a fatal error. Add, as *warnings*: (a) mutual recursion where every path through a call-graph cycle recurses (needs a call graph: `CallGraphPass` was deleted by OPT-002, so AN-3 either rebuilds one or waits for F-S4's IR; prefer rebuilding a small one over blocking); (b) a base case that `ValueRangePass` proves unreachable; (c) in an opt-in `pedantic` group, "no argument decreases along the recursive call" (a heuristic, never promoted). | M–L | (a) and (b) are *proven* cases and are the B-1 promotion candidates, making them consistent with today's self-recursion error. (c) never leaves the opt-in group. |
-| **AN-4** | **Pointer nullability, full** (F-5): fields, arguments, returns of a narrowed `&?T`, across calls. | M | **Increases acceptance**: programs that needed a local cast no longer do. Additive. The pass stays sound. |
-| **AN-5** | **Manual-heap leak detection** (F-6): "malloc'd and never freed" on the manual heap only. | M | |
-| **AN-6** | **Opt-in `int → double` precision-loss lint** (F-22). | S | Never an error (§10.5 of the Overhaul). |
-| **AN-7** | **Dead-code family:** unused private function, unused import, unused `pub` item in a binary root. Needs the module graph. | S–M | Depends on V-1. |
+| **AN-1** | **More `unsafe` checks (compile time).** Candidates, each its own change record: a raw-pointer dereference not provably non-null (reuse `NullabilityPass`'s narrowing for `T*`); `mem::free` of a pointer not derived from `mem::alloc` in the same function (extends `AliasAnalysisPass`'s use-after-free/double-free tracking); a write through a `T*` derived from an immutable array; pointer arithmetic with no bounds evidence from `ValueRangePass`; integer-to-pointer `to` casts; an `unsafe { }` block that contains no unsafe operation; a very large `unsafe` block. **Shipped in 2.3.0 (issue #349).** | M–L | Promotion to errors is B-1. |
+| **AN-2** | **Better infinite-loop detection.** Today `Cfg.hasUnbreakableLoop()` is purely structural (a back-edge cycle with no `break`/`return` and no successor outside the cycle) plus `Lint.cpp`'s `SuspiciousInfiniteLoopWarning`. Add, using liveness/def information already in the CFG: a loop whose condition variables are never written in the body; a loop whose every exit is guarded by a condition `ValueRangePass` proves false; a loop whose only exit is behind a call that cannot return. **Shipped in 2.3.0 (issue #350).** | M | Warning only, forever: loop termination is undecidable, so there is no rung 2. |
+| **AN-3** | **Better infinite-recursion detection.** Today only **self**-recursion on all paths is detected (`allPathsRecurse()`) and it is a fatal error. Add, as *warnings*: (a) mutual recursion where every path through a call-graph cycle recurses (needs a call graph: `CallGraphPass` was deleted by OPT-002, so AN-3 either rebuilds one or waits for F-S4's IR; prefer rebuilding a small one over blocking); (b) a base case that `ValueRangePass` proves unreachable; (c) in an opt-in `pedantic` group, "no argument decreases along the recursive call" (a heuristic, never promoted). **Shipped in 2.3.0: (a) issue #332, (b) issue #333.** | M–L | (a) and (b) are *proven* cases and are the B-1 promotion candidates, making them consistent with today's self-recursion error. (c) never leaves the opt-in group. |
+| **AN-4** | **Pointer nullability, full** (F-5): fields, arguments, returns of a narrowed `&?T`, across calls. **Shipped in 2.3.0 (issue #351).** | M | **Increases acceptance**: programs that needed a local cast no longer do. Additive. The pass stays sound. |
+| **AN-5** | **Manual-heap leak detection** (F-6): "malloc'd and never freed" on the manual heap only. **Shipped in 2.3.0 (issue #352).** | M | |
+| **AN-6** | **Opt-in `int → double` precision-loss lint** (F-22). **Shipped in 2.3.0 (issue #353).** | S | Never an error (§10.5 of the Overhaul). |
+| **AN-7** | **Dead-code family:** unused private function, unused import, unused `pub` item in a binary root. Needs the module graph. **Shipped in 2.3.0 (issue #334).** | S–M | Depends on V-1. |
 | **AN-8** | **Panic backtraces** (F-6b), symbolized with the DWARF `-g` already emits. | M | Runtime change; output goes to stderr after the panic line, which §6.21 treats as non-contract. |
 | **AN-9** | **Error return traces** (F-15, first half): record `@caller_location` of each `try`. Closed error sets in signatures (second half) are `A` only if optional. | M | The open union `!T` is the frozen design and does not change. |
 
@@ -579,7 +579,7 @@ collector and "write barriers in preparation".
 | **RT-2′** | Same goal with **compiler-emitted write barriers** on pointer-typed field stores. | **B** | XL | A store made by `unsafe` code or by C into a GC object skips the barrier, so a pointer hidden from the collector is freed live. That makes the FFI contract stricter (B-4). Only chosen if RT-2 is measured not to work. |
 | **RT-7** | **Runtime in pieces.** `libturfrt` split into one object per facility (net, fs, time, signals, …), built with `-ffunction-sections`, linked with `--gc-sections`, so a program or library carries only what it calls; symbols hidden for library builds (EX-3). | I | S–M | Smaller binaries and Python wheels. Unobservable. |
 | **RT-3** | **Per-thread allocation buffers and lock-free fast path.** | I | M | Prerequisite of CC-1; also lowers single-thread cost. |
-| **RT-4** | **Checked arithmetic vs vectorization** (F-24). Specified as NM-1 … NM-6 in 6.9 (draft TDP-2-002). The default stays checked. | I / A | M | `INV-OPT-2` (elision only when proven) is not weakened. |
+| **RT-4** | **Checked arithmetic vs vectorization** (F-24). Specified as NM-1 … NM-6 in 6.9 (TDP-2-002, implemented). The default stays checked. | I / A | M | `INV-OPT-2` (elision only when proven) is not weakened. |
 | **RT-5** | **Opt-in runtime check mode** (`turf build --debug-checks`, building on the existing `TURF_RT_SANITIZE`): red zones around `mem::alloc` blocks, poison on `mem::free`, double-free/invalid-free, `mem::copy`/`mem::set` bounds when the block size is known, uninitialised-read of a manual-heap block. Panics with a named diagnostic, exit 134. | A | M–L | Default off in 2.x. Default on at `-O0` is B-2. |
 | **RT-6** | **Stack-overflow headroom and depth reporting.** A recursion-depth hint in the `panic: stack overflow` text. | I | S | |
 
@@ -597,8 +597,8 @@ collector and "write barriers in preparation".
 | **F-15b** | Closed error sets in signatures, error conversion. | A | M | AN-9 |
 | **F-16** | Circular imports. A module-system change, but it only *accepts* programs that are rejected today. | A | M | none |
 | **F-11d** | In-source `@test` functions and their outcomes (TDP-2-006): none (returns), `compile_error, E<code>, "text"` (optionally `fix: "text"`), `warning, E<code>, "text"`, `no_warnings`, `panic, "text"`, `exit, <status>`, `error, T::V` (a `!void` test). `compile_error`, not `Error::E041`, so a program's own error type named `Error` is never shadowed (Principle V). **Shipped in 2.2.0 (issue #299, driver interface 1.11, `test-functions`).** A test is never part of a build and nothing may call one (E173). | A | S–M | `turf test` (§6.22) |
-| **F-11f** | **Test options** (TDP-2-026): `skip: "reason"`, `timeout: <ms>`, `levels: all \| [O0, …]`, `stdout: "…"`, `tag: "…"`, `serial`, after the outcome as `name: value`. Literals only; no retries, no setup hooks. | A | S–M | F-11d |
-| **F-11e** | **Test-suite cleanup.** Move the compiler's own `tests/**/fail_*.tr` whose expected error lies inside one function body, and the `EXPECT-RUNTIME` panics, to `@test(Error::…)` / `@test(panic, …)` functions, several to a file; the file-name and `// EXPECT-*` conventions stay for what a function cannot express (syntax errors, declaration-level errors, exit statuses, `EXPECT-FIX`). `tests/compat/2.0/` is never touched. | I | M | F-11d |
+| **F-11f** | **Test options** (TDP-2-026): `skip: "reason"`, `timeout: <ms>`, `levels: all \| [O0, …]`, `stdout: "…"`, `tag: "…"`, `serial`, after the outcome as `name: value`. Literals only; no retries, no setup hooks. **Shipped in 2.3.0 (issue #340).** | A | S–M | F-11d |
+| **F-11e** | **Test-suite cleanup.** Move the compiler's own `tests/**/fail_*.tr` whose expected error lies inside one function body, and the `EXPECT-RUNTIME` panics, to `@test(Error::…)` / `@test(panic, …)` functions, several to a file; the file-name and `// EXPECT-*` conventions stay for what a function cannot express (syntax errors, declaration-level errors, exit statuses, `EXPECT-FIX`). `tests/compat/2.0/` is never touched. **Shipped in 2.3.0 (issue #354).** | I | M | F-11d |
 
 ### 6.5 Concurrency and async (CC)
 
@@ -632,8 +632,9 @@ document calls for.
 |---|---|---|---|---|
 | **F-S0** | `LexerState`: the 18 lexer globals become an owned struct. | I | S–M | Concurrent tokenization, F-11b. |
 | **F-S1** | `ParserState`. | I | M | |
-| **F-S2** | Remove the `GlobalSymbolTable` singleton; delete `CompileBuffer.cpp`'s and `Sandbox.cpp`'s save/restore dances. | I | M–L | Needed by CC-1's global-state audit, F-7a, and a concurrent LSP. |
+| **F-S2** | Remove the `GlobalSymbolTable` singleton; delete `CompileBuffer.cpp`'s and `Sandbox.cpp`'s save/restore dances. **Shipped in 2.3.0 (issue #356).** | I | M–L | Needed by CC-1's global-state audit, F-7a, and a concurrent LSP. |
 | **F-S3** | A real `SemanticModel` separate from AST mutation; folds in D18 (two type-inference engines). Decision first: mutate-in-place vs immutable trees (Simplification §9). | I | L–XL | The generic-substitution split-brain (§1 of that document) is resolved as a side effect; phase 0★ (`isOrWrapsGenericParam` reuse) is a patch-level fix and can ship in 2.0.x if reproduced. |
+| **F-S3b** | Type syntax separate from semantic types: resolution builds new immutable types and records them in the `SemanticModel` or the registries instead of rewriting parsed types in place; then a `TypeRepr` type-syntax layer on the AST and interned semantic types. | I | M–L | AST + `SemanticModel` keep the HIR role (D-20); gives F-S4d the immutable type table struct layout needs. Issue #375. |
 | **F-S4** | Promote the CFG to a lowering IR ("TIR"); Codegen emits from it; folds in D19 (the double-parse pre-pass) and INV-CG-1. Staged as F-S4a … F-S4e below. | I | L–XL | Gives AN-3(a) a call graph and a home for NM-2's check elision, F-5's interprocedural nullability and F-1 phase 4's stack environments. |
 | **F-S5** | Dependency layering: frontend library independent of Codegen/LLVM. | I | M | `turf-fmt`/`turf-lsp` link only what they need. |
 
@@ -668,7 +669,7 @@ minor and keeps `test_runner.sh` green.
 
 | Stage | What changes | Unlocks | Gate |
 |---|---|---|---|
-| **F-S4a — analysis leaves Codegen** | `runFunctionFlowPasses()` (already callable without Codegen through the query facade) runs as its own whole-program phase **before** Codegen. Its results go into a side table keyed by node id (`AnalysisFacts`: proven-no-overflow, proven-in-bounds, escape provenance), not into AST flags. | `--check` without Codegen; the call graph AN-3(a) needs; interprocedural passes (F-5); deterministic diagnostic order independent of code-generation order (allowed by D-6). | Emitted LLVM is byte-identical on the whole corpus; diagnostic *codes* identical. |
+| **F-S4a — analysis leaves Codegen** | `runFunctionFlowPasses()` (already callable without Codegen through the query facade) runs as its own whole-program phase **before** Codegen. Its results go into a side table keyed by node id (`AnalysisFacts`: proven-no-overflow, proven-in-bounds, escape provenance), not into AST flags. **Shipped in 2.3.0 (issue #357).** | `--check` without Codegen; the call graph AN-3(a) needs; interprocedural passes (F-5); deterministic diagnostic order independent of code-generation order (allowed by D-6). | Emitted LLVM is byte-identical on the whole corpus; diagnostic *codes* identical. |
 | **F-S4b — one CFG, built once** | The CFG that analysis builds is the only one: OPT-002's second CFG is deleted. Expression-level control flow (`&&`, `||`, `try`, `matches`-expression, `recover`) gets real blocks. | A CFG that agrees with what runs, so a fact proven on it is true of the emitted code. | Same as F-S4a, plus the flow-pass test areas unchanged. |
 | **F-S4c — TIR** | A typed, per-function IR of basic blocks of instructions: loads and stores, calls, conversions with their source and target types, operator **identity** (`IntAddChecked`, `IntAddNoOverflow`, `DoubleAdd`), `CheckIndex`, `Panic(location)`, `Alloc(descriptor)`, `DeferRun`, `Return`. Checks are **instructions**, so "elide this check" means "delete this instruction, justified by the fact table". | The place INV-OPT-2 is enforced structurally; NM-2's range proofs and NM-3's wrapping operations become instruction kinds; F-1 phase 4 (stack-allocated non-escaping closure environments) and bounds-check hoisting have somewhere to live. | A TIR verifier (typed operands, every block terminated, every check dominates its use) runs under `TURF_GC_STRESS` CI. |
 | **F-S4d — Codegen from TIR, function by function** | Lowering AST (+ SemanticModel from F-S3) → TIR, and TIR → LLVM, for a growing subset (straight-line integer code first, then control flow, then calls, then `defer`/`try`). Functions outside the subset still use the AST path. | Codegen stops re-deriving semantics; struct layout becomes a property of the module (the TIR module's type table), which is how the double-parse pre-pass (D19) goes away. | **Differential test:** for every function lowered via TIR, the LLVM it emits equals what the AST path emits for it (identical text, or equal after normalization), at `-O0` and `-O2`; `-g` debug locations and `@caller_location` panic text preserved instruction by instruction. |
@@ -752,12 +753,12 @@ cheapest first step and is sequenced in 2.2.
 | **DX-2** | **Machine-readable diagnostics** (`--diagnostics=json`, SARIF-shaped): code, severity, spans, hint, related locations, and the DX-1 fix as a list of `{span, replacement}`. TDP-2-001 lists this as an open question. | A | M | `TurfcInterfaceMinor` bump. Gives `turf-lsp` quick fixes (F-11), the benchmark (SL-2) and tools a contract other than scraping text, which D-6 puts outside the compatibility promise. **Owner decision (2026-10-16):** DX-2 lands after DX-1, in a later 2.x minor. 2.1.0 prints `Fix:` lines in default output with no JSON form for tools to read instead; the release notes tell tool authors that diagnostic text is outside the promise. |
 | **DX-3** | **Hint backfill.** TDP-2-001 counts 20 codes whose hint is only general advice and 5 with none (E105, E106, E115, E116, E118). A fix builds on a concrete hint, so these come first. | A | S–M | The count is the TDP's; recompute it with the checked-in script DX-1 requires. |
 | **DX-4** | **`--fix` apply mode** (later proposal). Applies only validated edits, atomically, on explicit request, with the same verified-result guarantee `turf fmt` has (§6.23). | A | M | Not before DX-1 and DX-2. |
-| **DX-5** | **Labelled spans** (TDP-2-028). The primary span underlines the code that is wrong, with a label ("this is an `int`"); secondary spans underline where an expectation came from ("`s` is a `string` because of this"). Type mismatches and duplicate declarations first; every code gets a primary label. | A | M | Diagnostics schema 1.1 adds the primary `label`; `related` already carries the secondary spans. |
-| **DX-6** | **Notes that show the related code** (TDP-2-028): a related location is printed with its own source line, in place of "(line X, col Y)" inside the message. | A | S–M | |
-| **DX-7** | **Messages that recognize the intent** (TDP-2-028): the commonest parse mistakes (a declaration without `mut`/`immut`, `let`/`var`/`func`/`def`, `=` for `==`, an unclosed bracket reported where it opened, a type before its name), each with its own code and a `Fix:` when one edit is right. | A | M | The set is chosen from SL-3's corpus and `turf-fuzz`'s mutation kinds. A forgotten `mut` is E102 "Expected ';'" today. |
+| **DX-5** | **Labelled spans** (TDP-2-028). The primary span underlines the code that is wrong, with a label ("this is an `int`"); secondary spans underline where an expectation came from ("`s` is a `string` because of this"). Type mismatches and duplicate declarations first; every code gets a primary label. **Shipped in 2.3.0 (issue #338, diagnostics schema 1.1).** | A | M | Diagnostics schema 1.1 adds the primary `label`; `related` already carries the secondary spans. |
+| **DX-6** | **Notes that show the related code** (TDP-2-028): a related location is printed with its own source line, in place of "(line X, col Y)" inside the message. **Shipped in 2.4.0 (issue #371, `docs/development/changes/DX-6.md`).** | A | S–M | |
+| **DX-7** | **Messages that recognize the intent** (TDP-2-028): the commonest parse mistakes (a declaration without `mut`/`immut`, `let`/`var`/`func`/`def`, `=` for `==`, an unclosed bracket reported where it opened, a type before its name), each with its own code and a `Fix:` when one edit is right. **Shipped in 2.4.0 (issue #371, E201–E204, `docs/development/changes/DX-7.md`).** | A | M | The set is chosen from SL-3's corpus and `turf-fuzz`'s mutation kinds. A forgotten `mut` is E102 "Expected ';'" today. |
 | **DX-8** | **Every independent error in one run** (TDP-2-028): resolution and type checking continue after an error, an undecidable expression gets an error type that produces no further diagnostic, `--error-limit <n>` (default 20). | A | L | A file with three independent type errors prints `(1 error)` today (checked 2026-10-25). Needs F-S2 and F-S3. |
-| **DX-9** | **The wording guide** (TDP-2-028, D-28): `docs/development/DIAGNOSTICS_STYLE.md`, and every message rewritten to it. First person; one idea per sentence; name the types, never "value"; no exclamation marks; every hint is something the reader can do. Headings print the code's registered name, never the `--smart` category. | A | M | D-6 keeps text outside the promise. `EXPECT-DIAG` lines and tools quoting text move with it. |
-| **DX-10** | **A snapshot of every diagnostic** (TDP-2-028): each V-5 code has a test whose expected output is the full rendered text (colour stripped) and its JSON line; the registry check fails for a code without one. | A | S–M | Depends on V-5. |
+| **DX-9** | **The wording guide** (TDP-2-028, D-28): `docs/development/DIAGNOSTICS_STYLE.md`, and every message rewritten to it. First person; one idea per sentence; name the types, never "value"; no exclamation marks; every hint is something the reader can do. Headings print the code's registered name, never the `--smart` category. **Shipped in 2.3.0: (a) issue #335, (b) issue #337.** | A | M | D-6 keeps text outside the promise. `EXPECT-DIAG` lines and tools quoting text move with it. |
+| **DX-10** | **A snapshot of every diagnostic** (TDP-2-028): each V-5 code has a test whose expected output is the full rendered text (colour stripped) and its JSON line; the registry check fails for a code without one. **Shipped in 2.3.0 (issue #336).** | A | S–M | Depends on V-5. |
 
 #### The SLM: scoring and checks on the model itself
 
@@ -770,13 +771,13 @@ item preserves F-DIAG-1 (sandbox verification is never removed) and F-DIAG-2
 | ID | Item | Kind | Cx | Notes |
 |---|---|---|---|---|
 | **SL-0** | **Provenance.** Every suggestion carries `rule | model | cache`; output says `Compiler fix` for a rule, `Model suggestion` for a model, never `[AI Suggestion]` for a rule. | A | XS | Prerequisite for SL-1 and DX-1. The label is output text (D-6). **Landed in 2.1.0 in part:** a model suggestion is labelled `[Model Suggestion]` and a rule fix is a `Fix:` line, so `[AI Suggestion]` is no longer printed for a rule. The per-suggestion `rule | model | cache` field is not recorded. |
-| **SL-1** | **Fix Score v2: a decomposed score replaces the binary one.** See below. | A | M | |
-| **SL-2** | **Benchmark scoring: a utility score with a confidence interval**, per-code and per-category tables, and a rules-only baseline. See below. | A | M | |
-| **SL-3** | **Corpus growth and a held-out split.** From 22 to several hundred cases. See below. | A | M | F-9's "corpus growth" item. |
-| **SL-4** | **Checks on the model itself.** Qualification, drift, determinism, resource bounds. See below. | A | M–L | |
-| **SL-5** | **Checks on what a suggestion does** (beyond "it compiles"): capability diff, deletion detection, API-surface stability, warning delta. See below. | A | M | Feeds SL-1. |
-| **SL-6** | **Richer prompt context.** `known_types` covers one call site today (SLM-001 *Known pitfalls*: variable-initializer mismatches and operator mismatches have none). Add: the declaration of each struct a diagnostic names, the signature of a called function, the enclosing function's parameter types. | A | M | Easier after F-S3 (a queryable `SemanticModel`). |
-| **SL-7** | **Coverage of the rule layer.** Today 11 rename classes. Add the classes DX-1 identifies (E060 make `mut`, E102 insert `;`, arity, missing return type …), each re-derived (not assumed) the way SLM-001 excluded `UseBeforeDeclarationError`. | A | M | Shared with DX-1: one rule engine (`src/diagnostics/CompilerFix.*`, outside `src/slm/`). DX-1 shipped E060 and E102 and 16 more codes; arity and missing return type remain. |
+| **SL-1** | **Fix Score v2: a decomposed score replaces the binary one.** See below. **Shipped in 2.3.0 (issue #344).** | A | M | |
+| **SL-2** | **Benchmark scoring: a utility score with a confidence interval**, per-code and per-category tables, and a rules-only baseline. See below. **Shipped in 2.3.0 (issue #343).** | A | M | |
+| **SL-3** | **Corpus growth and a held-out split.** From 22 to several hundred cases. See below. **Shipped in 2.3.0 (issue #342).** | A | M | F-9's "corpus growth" item. |
+| **SL-4** | **Checks on the model itself.** Qualification, drift, determinism, resource bounds. See below. **Shipped in 2.3.0 (issue #346).** | A | M–L | |
+| **SL-5** | **Checks on what a suggestion does** (beyond "it compiles"): capability diff, deletion detection, API-surface stability, warning delta. See below. **Shipped in 2.3.0 (issues #345, #363).** | A | M | Feeds SL-1. |
+| **SL-6** | **Richer prompt context.** `known_types` covers one call site today (SLM-001 *Known pitfalls*: variable-initializer mismatches and operator mismatches have none). Add: the declaration of each struct a diagnostic names, the signature of a called function, the enclosing function's parameter types. **Shipped in 2.3.0 (issue #347).** | A | M | Easier after F-S3 (a queryable `SemanticModel`). |
+| **SL-7** | **Coverage of the rule layer.** Today 11 rename classes. Add the classes DX-1 identifies (E060 make `mut`, E102 insert `;`, arity, missing return type …), each re-derived (not assumed) the way SLM-001 excluded `UseBeforeDeclarationError`. **Shipped in 2.3.0 (issue #339).** | A | M | Shared with DX-1: one rule engine (`src/diagnostics/CompilerFix.*`, outside `src/slm/`). DX-1 shipped E060 and E102 and 16 more codes; arity and missing return type remain. |
 | **SL-8** | ~~`@slm { }` blocks~~ **Dropped** (4.2): model-generated code entering a program at compile time puts a model in the compilation path, which the Constitution's Non-Goals rule out. The assistant may *suggest* source that a person commits. | — | — | |
 
 **SL-1 — Fix Score v2.** Today a sandbox pass is worth 0.9 whatever the edit
@@ -901,7 +902,7 @@ All are computed by the sandbox on the patched source and are conservative
    the `Fix:` lines and has no JSON to read instead. DX-3 (hint backfill, 5
    codes with no hint) is still open.
 
-### 6.9 Numeric speed (NM) — draft **TDP-2-002**, checked arithmetic and vectorization
+### 6.9 Numeric speed (NM) — **TDP-2-002** (implemented), checked arithmetic and vectorization
 
 The default does not change: integer overflow traps in every build at every
 `-O` level. The measured cost (F-24: `structs`, 53% slower than `clang -O3`;
@@ -912,10 +913,10 @@ wrapping by default in optimized builds, and undefined overflow.
 
 | ID | Item | Kind | Cx | Notes |
 |---|---|---|---|---|
-| **NM-1** | **Baseline benchmark first.** Check in the program behind the 53% figure beside its C twin under `bench/`, record the result with the others. | A | S | The TDP's first deliverable. `bench/structs.tr` exists but is a different program. |
-| **NM-2** | **Wider proof-based elision.** Extend `ValueRangePass::markElidableChecks()` (it marks `ProvenNoOverflow` today) from constants to **ranges and loop-carried values**: counters bounded by the loop condition, values reduced by `%` or masked, sums of those. | I | M–L | Unobservable (INV-OPT-2). The TDP says plainly it will **not** help a sum of array elements, the motivating loop. Verification: the same program with elision on and off gives identical results (extend `scripts/dev/fuzz/` to compare); a mistaken range silently removes a needed check, which is the worst failure here. |
-| **NM-3** | **`math::wrapping_add`, `wrapping_sub`, `wrapping_mul`** (`int` only), defined modulo 2^64, never trapping. Functions, not operators: no grammar change, visible and searchable. | A | S–M | See findings below. |
-| **NM-4** | Re-measure with the trap exits restructured (one shared cold, `noreturn` trap block per function). | I | S | **Unverified idea**, not in the TDP: whether LLVM 22's early-exit vectorization could handle a loop whose only side exit is a shared noreturn call. A measurement, not a claim. If it works it removes the cost with no source change. |
+| **NM-1** | **Baseline benchmark first.** Check in the program behind the 53% figure beside its C twin under `bench/`, record the result with the others. **Shipped in 2.2.0 (issue #294): 1.40-1.46x C, not 53%.** | A | S | The TDP's first deliverable. `bench/structs.tr` exists but is a different program. |
+| **NM-2** | **Wider proof-based elision.** Extend `ValueRangePass::markElidableChecks()` (it marks `ProvenNoOverflow` today) from constants to **ranges and loop-carried values**: counters bounded by the loop condition, values reduced by `%` or masked, sums of those. **Shipped in 2.3.0 (issue #348).** | I | M–L | Unobservable (INV-OPT-2). The TDP says plainly it will **not** help a sum of array elements, the motivating loop. Verification: the same program with elision on and off gives identical results (extend `scripts/dev/fuzz/` to compare); a mistaken range silently removes a needed check, which is the worst failure here. |
+| **NM-3** | **`math::wrapping_add`, `wrapping_sub`, `wrapping_mul`** (`int` only), defined modulo 2^64, never trapping. Functions, not operators: no grammar change, visible and searchable. **Shipped in 2.2.0 (issue #295).** | A | S–M | See findings below. |
+| **NM-4** | Re-measure with the trap exits restructured (one shared cold, `noreturn` trap block per function). **Measured in 2.2.0 (issue #296): no vectorization; dropped.** | I | S | **Unverified idea**, not in the TDP: whether LLVM 22's early-exit vectorization could handle a loop whose only side exit is a shared noreturn call. A measurement, not a claim. If it works it removes the cost with no source change. |
 | **NM-5** | Shifts and negation (`EmitCheckedShl`, `EmitCheckedIntNegate`). | D | S | Out of scope until a measurement shows the same effect. |
 | **NM-6** | Batch-then-check: emit the operation unchecked with an overflow bit, flush the bits once per straight-line run (stage 1) or per loop strip (stage 2). | I | L | Proposal and applicability rule in `docs/development/changes/TDP-2-002.md` NM-6. Unobservable because a panic cannot be caught and memory after it is not observable (`FREEZE.md` §6.30, F-PANIC-1 … 3); no check is removed (INV-OPT-2). Stage 2 needs NM-2. Measured 2026-10-25 (`BENCHMARKS.md`): stage 1 does not pay, stage 2 pays only as hand-written vector code, which §6.10 leaves to LLVM. Not implemented; on no line. |
 
@@ -1026,7 +1027,7 @@ whole 2.x minor, with `--migrate` (register entry B-11 below).
 
 All of LG-1 … LG-7 are front-end only. Each one resolves to the **same
 monomorphized instance** that the annotated spelling produces (F-GEN-1/2;
-INV-TYPE-2 makes the two inference engines agree for monomorphized nodes).
+INV-TYPE-2: Codegen lowers the TypeChecker's types).
 Gate for each item: a test pair, annotated vs inferred, compiled with
 `--emit-llvm` at every `-O` level, whose output must be identical apart from
 names and debug locations; and `TURF_GC_STRESS` runs for the new constructors.
@@ -1051,7 +1052,7 @@ none of them runs before the type is fully known.
 | **LB-2** | **Unsafe-surface report.** `turf graph` (and a readable `turf audit`) lists, per package: files declaring `unsafe module;`, `unsafe { }` blocks, `extern fn` declarations, native sources, and whether the consumer's `[unsafe] allow` grants the package. **Shipped in 2.2.0 (issue #325, driver interface 1.12, `unsafe-report`)**, without native sources, which wait for LB-1's `[native]` table. | A | S | The compiler supplies the counts (`turfc --unsafe-report`, schema `unsafe-report.schema.json`); `turf graph --unsafe` carries them and `turf audit` prints them. Plain `turf graph` is unchanged, since `turfc` reads it back. |
 | **LB-3** | **Checked boundary contracts on `extern fn`.** Let a binding state, in safe types the compiler lowers, what it would otherwise check by hand: a non-null pointer (`&T`), a nullable one (`&?T`), an array view lowered to pointer plus length, and who frees a returned pointer. The compiler emits the checks and conversions at the call, so the call needs no `unsafe { }`. Spelling is TDP-2-016's, under 4.1. | A | M–L | Removes most hand-written unsafe code from typical bindings. |
 | **LB-4** | **Safe library APIs.** A raw pointer type (`ptr`, `T*`) in a package's `pub` API is a warning. The 3.0 rule (B-12) is TDP-2-018's to choose: forbidden outright, or usable only from code that itself holds the raw-pointer capability. | W | S–M | Warning from 2.6. |
-| **LB-5** | **Raw-receiver method calls.** A method call through a raw-pointer receiver (`a.next.getval()` with `next: Node*`) needs no `unsafe { }` today (`pointers_and_references.md` §1.2's known gap). Warning in 2.2, error in 3.0 (B-13). | W | S | |
+| **LB-5** | **Raw-receiver method calls.** A method call through a raw-pointer receiver (`a.next.getval()` with `next: Node*`) dereferences the pointer and needs `unsafe { }` (`pointers_and_references.md` §1.2): E130 outside one. **In force since 2.0.0 (checked in issue #331); no warning and no 3.0 change.** | W | S | |
 
 ### 6.13 Packages and project management (PK) — aim B
 
@@ -1071,10 +1072,10 @@ spelling it retires warns first (5.4) with a `Fix:`, and is removed in 3.0 with
 | ID | Item | Kind | Cx | Notes |
 |---|---|---|---|---|
 | **SY-1** | **`for c in s` over a `string`** (TDP-2-021): one iteration per byte, `c` a `char`, `s` and its length evaluated once, each read through `s[i]`'s check. Today E005. | A | S | Byte iteration, as `s[i]`; TDP-2-011's protocol later makes `string` one more instance. |
-| **SY-2** | **Methods on number literals** (TDP-2-022): (a) `1.twice()` already compiles; document and test it, and that `-1.abs()` is `-(1.abs())`. (b) A decimal literal receiver (`1.5.floor()`, also compiling today) warns, with a `Fix:` writing `(1.5).floor()`. | A | S | (b) becomes B-18. |
-| **SY-3** | **`function` as a spelling of `fn`** (TDP-2-023): a contextual keyword where a function declaration starts; an identifier elsewhere, as it is today. | A | S | Reserved in 3.0: B-19. |
-| **SY-4** | **`[pub] static fn T.m(...): R`** (TDP-2-024), modifiers in front; `fn T.m(...) static: R` warns with a moving `Fix:`. | A | S | Old place removed in 3.0: B-20. |
-| **SY-5** | **`[pub] immut` module constants** (TDP-2-025): a top-level `immut`, private unless `pub`/`public`; `export immut` warns with a `Fix:` writing `pub immut`. Top-level `mut` stays E087. | A | S–M | `export` removed in 3.0: B-21. The stdlib moves in the same minor. |
+| **SY-2** | **Methods on number literals** (TDP-2-022): (a) `1.twice()` already compiles; document and test it, and that `-1.abs()` is `-(1.abs())`. (b) A decimal literal receiver (`1.5.floor()`, also compiling today) warns, with a `Fix:` writing `(1.5).floor()`. **(b) shipped in 2.3.0 (issue #326).** | A | S | (b) becomes B-18. |
+| **SY-3** | **`function` as a spelling of `fn`** (TDP-2-023): a contextual keyword where a function declaration starts; an identifier elsewhere, as it is today. **Shipped in 2.3.0 (issue #327).** | A | S | Reserved in 3.0: B-19. |
+| **SY-4** | **`[pub] static fn T.m(...): R`** (TDP-2-024), modifiers in front; `fn T.m(...) static: R` warns with a moving `Fix:`. **Shipped in 2.3.0 (issue #328).** | A | S | Old place removed in 3.0: B-20. |
+| **SY-5** | **`[pub] immut` module constants** (TDP-2-025): a top-level `immut`, private unless `pub`/`public`; `export immut` warns with a `Fix:` writing `pub immut`. Top-level `mut` stays E087. **Shipped in 2.3.0 (issue #329).** | A | S–M | `export` removed in 3.0: B-21. The stdlib moves in the same minor. |
 
 ### 6.15 Struct layout (ML) — TDP-2-027
 
@@ -1134,7 +1135,7 @@ source-level entry as an error, so a project can be ready before it upgrades.
 | **B-3** | **Removal of items deprecated by V-2.** | Removal is not allowed before 3.0. | The `@deprecated` message names the replacement; `turf migrate` renames where the replacement has the same signature. | yes |
 | **B-10** | **Retire `lint-set` pins older than 2.8.** | Pinned builds change. | Documented. | yes |
 | **B-12** | **Safe library APIs** (LB-4): the TDP-2-018 rule for raw pointers in a package's `pub` API. | Rejects packages that compile in 2.x. | Wrap the pointer in a struct or `&T`; LB-3 contracts for bindings. | yes |
-| **B-13** | **Raw-receiver method calls need `unsafe`** (LB-5). | Rejects programs that compile in 2.x. | `turf migrate 3.0` wraps the call in `unsafe { }`. | yes |
+| **B-13** | **Raw-receiver method calls need `unsafe`** (LB-5). | Not breaking: E130 outside `unsafe { }` since 2.0.0. | None. | no (already the 2.x rule) |
 | **B-14** | **`turfc` is a compiler only** (PC-2, PC-3): `--smart`, `--smart-write-fix`, `--format`, `--migrate`, `--test` and `--explain` are removed from `turfc`; `TurfcInterfaceMajor` becomes 3. | Scripts calling those `turfc` flags fail. | The `turf` commands are unchanged; the deprecation notes have named them since 2.7. | yes |
 | **B-15** | **One release flavour.** The `-smart` archives end; the assistant is its own download. | Install recipes and download URLs change. | Package recipes and the download page updated in 3.0.0. | yes |
 | **B-16** | **`recover` binds tighter than `=` and `+=`.** In 2.x `recover` binds more loosely than every operator, assignment included, so `v = f() recover run { ... };` parses as `(v = f()) recover ...` and is E066 (`Cannot assign value of type '!int'`): only a declaration (`mut v = f() recover ...`) or a parenthesized right side (`v = (f() recover run { ... });`) works. In 3.0 `recover` takes the whole right-hand side of an assignment, the way it already takes a declaration's initializer. | Changes the meaning of a program that compiles in 2.x: with `mut v: !int`, `v = f() recover produce 0;` is `(v = f()) recover produce 0` (v holds the error when f fails; checked 2026-10-15), and in 3.0 it would store 0 instead. | `turf migrate 3.0` adds the parentheses where the meaning would change; nothing to do for code that already parenthesizes. Until then the 2.x reference documents the parentheses as the way to write it. | yes |
@@ -1245,6 +1246,12 @@ calls that any TDP touching them may reopen.
 | **D-28** | Which voice and rules do diagnostics follow? | The five rules of DX-9: first person; one idea per sentence; name the types, never "value"; no exclamation marks; every hint is something the reader can do. | TDP-2-028 |
 | **D-29** | Does the compiler choose struct layout by default? | Yes, from 3.0: compact order unless `@layout(c)`; opt-in and warn-first through 2.x. Speed and memory by default may cost compile time. | TDP-2-027, B-22 |
 
+### 8.5 Decided by the owner, 2026-11-30
+
+| ID | Question | Decision | Specified in |
+|---|---|---|---|
+| **D-30** | F-S3: do the Resolver and TypeChecker keep writing their results onto the AST, or into side tables? | Side tables. The AST holds what the parser built; a `SemanticModel` owned by the compilation holds types, symbols, call targets and instantiations, keyed by node id. A monomorphized clone is a new tree with new ids. Codegen and the query facade read the model, and Codegen has no type inference of its own. | `docs/development/changes/F-S3.md` |
+
 No decision is open. A new one is added here with a recommendation and asked
 of the owner before the item it blocks starts.
 
@@ -1265,7 +1272,7 @@ of the owner before the item it blocks starts.
   F-7c is PK-1.
 - `SLM-001.md` items 2–5 are the base for SL-0 … SL-7; its *Known pitfalls* are
   SL-6 and SL-7.
-- `docs/architecture/pointers_and_references.md` §1.2's known gap is LB-5;
+- `docs/architecture/pointers_and_references.md` §1.2's raw-receiver rule is LB-5;
   §1.7's per-package capability is the base of LB-2 and LB-4.
 - New in the proposal: LG-1 … LG-7, V-1 … V-5, AN-1 … AN-9, RT-1 … RT-6,
   CC-0 … CC-6, DX-1 … DX-4, SL-0 … SL-8, NM-1 … NM-6, B-1 … B-11, D-1 … D-21.

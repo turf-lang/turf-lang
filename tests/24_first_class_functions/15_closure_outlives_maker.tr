@@ -1,0 +1,46 @@
+// F-1 phase 2 (#368, FREEZE F-FN-4): a closure returned by the function that
+// made it keeps its captures alive. The allocations in between give the
+// collector a chance to run (the GC-stress job runs this with
+// TURF_GC_STRESS=1); the environment and what it points to must survive.
+
+import list::List;
+import test;
+
+struct Box { label: string, items: List<int> }
+
+fn make_adder(n: int): fn(int): int {
+    return fn(x: int): int { return x + n; };
+}
+
+fn make_reader(label: string): fn(): string {
+    mut b = Box::default();
+    b.label = label + "!";
+    b.items.push(1);
+    b.items.push(2);
+    return fn(): string { return b.label + (b.items.length() to string); };
+}
+
+fn churn(): int {
+    mut total = 0;
+    for i in 0..2000 {
+        mut l: List<string> = List::default();
+        l.push((i to string) + "x");
+        total = total + l.get(0).length();
+    }
+    return total;
+}
+
+fn main(): int {
+    immut add5 = make_adder(5);
+    immut add7 = make_adder(7);
+    immut read = make_reader("box");
+    mut held: List<fn(): string> = List::default();
+    for i in 0..50 {
+        held.push(make_reader("r" + (i to string)));
+    }
+    test::assert(churn() > 0, "allocations");
+    test::assert(add5(1) == 6 && add7(1) == 8, "two environments");
+    test::assert(read() == "box!2", "a string and a List in a captured struct");
+    test::assert(held.get(49)() == "r49!2", "a closure stored in a List");
+    return 0;
+}

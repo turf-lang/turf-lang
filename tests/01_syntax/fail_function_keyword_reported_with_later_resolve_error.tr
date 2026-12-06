@@ -1,13 +1,15 @@
 // EXPECT-DIAG: E014
-// EXPECT-DIAG: E041
+// EXPECT-DIAG: E040
+// EXPECT-NO-DIAG: E041
 // EXPECT-FIX: replace 'func' with 'fn'
 // `func` is not a keyword (`fn` is, and `function` where a declaration
 // starts, TDP-2-023). The line that uses it is a syntax error, reported
-// beside the later "unknown function" error rather than hidden by it
-// (issue #321).
+// beside a later, independent error rather than hidden by it (issue #321).
+// The function is still read as one (DX-7), so calling `add` is no
+// "unknown function" error.
 func add(a: int, b: int): int { return a + b; }
 
 fn main(): int {
     io::printline(add(1, 2));
-    return 0;
+    return undeclared_name;
 }

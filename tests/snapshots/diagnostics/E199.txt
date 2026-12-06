@@ -1,0 +1,14 @@
+tests/24_first_class_functions/fail_closure_captures_slice.tr (1 error)
+
+● I cannot let this lambda capture `xs`, because it is a view of an array that may be in a function's local storage, and the lambda can outlive that function.
+  error [E199] lambda capturing a reference to local storage · tests/24_first_class_functions/fail_closure_captures_slice.tr:6:12
+
+  5 │ fn first(xs: int[]): fn(): int {
+    │          ── declared here
+  6 │     return fn(): int { return xs[0]; };
+    │            ━━━━━━━━━━━━━━━━━━━━━━━━━━━ this lambda would keep a reference to local storage
+
+  Hint: Copy the elements the lambda needs into a `List` and capture that, or pass the array to the lambda as an argument.
+
+  Read this one in full before you patch it: turf explain E199
+

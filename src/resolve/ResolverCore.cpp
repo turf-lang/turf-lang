@@ -11,9 +11,11 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "resolve/SymbolTable.h"
 
 #include <algorithm> // std::find
+#include <optional>
 
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"  // ReturnedParamScan
@@ -41,7 +43,9 @@
 SourceLocation candidateLocation(const ResolverFunctionSymbol &Cand) {
   SourceLocation L = toSourceLocation(Cand.DeclLoc);
   if (!Cand.SourceModule.empty()) {
-    L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
+    L.Filename = LoadedModuleFile(Cand.SourceModule);
+    if (L.Filename.empty())
+      L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
     if (L.Filename.empty())
       L.Filename = "<module " + Cand.SourceModule + ">";
   }
@@ -118,6 +122,10 @@ void Resolver::resolveAll(
   // g_recoverActive is saved and restored around each node so this doesn't
   // change whatever OUTER recovery scope the caller already has active
   // around this whole resolveAll() call.
+  //
+  // DX-8: statements in a body recover on their own too (visitBlock()).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = true;
   for (const auto &Node : Nodes) {
     const bool SavedRecoverActive = g_recoverActive;
     g_recoverActive = true;
@@ -129,59 +137,16 @@ void Resolver::resolveAll(
       // between an enterScope()/exitScope() pair or a nesting-depth
       // increment and its decrement, which are not RAII.
       resetForRecovery();
+      // DX-8: the TypeChecker skips it; its nodes are partly resolved, and
+      // checking them would report what this error already explains.
+      sem::setFact(*Node, SemanticModel::Fact::ResolutionFailed);
     }
     g_recoverActive = SavedRecoverActive;
   }
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 
-/**
- * @brief Rewrite a parsed type so any NamedType naming one of @p TypeParams
- *        becomes a real TurfGenericParamType, recursively through pointer,
- *        array, and generic-argument wrapping.
- *
- * ParseType() has no way to know at parse time that a bare identifier like
- * `T` in `x: T` names the enclosing function's own generic type parameter
- * rather than a struct -- it always emits a plain NamedType("T"). That
- * ambiguity is harmless for name *validation* once validateNamedType() is
- * told about the enclosing TypeParams list, but it is NOT what
- * typesCompatible()'s type-erasure fast path (Types.cpp) checks for: that
- * path dynamic_casts specifically for TurfGenericParamType. Left
- * unsubstituted, a signature like `fn<T> identity(x: T): T` type-checked
- * its own body fine, but calling it (e.g. `identity(42)`) failed overload
- * resolution with "No overload of 'identity' matches argument types (int)",
- * because typesCompatible(int, NamedType("T")) has no idea NamedType("T")
- * is supposed to mean "any type". This substitution is applied once, when
- * the signature is captured into ResolverFunctionSymbol (buildFunctionSymbol
- * below), so every downstream consumer -- overload resolution here, and
- * later TypeChecker/Codegen, which both trust ResolvedCandidates/
- * ResolvedCallTarget rather than re-deriving the signature -- sees a real
- * TurfGenericParamType and the existing type-erasure handling just works.
- *
- * Non-generic functions (empty TypeParams) and non-matching names return
- * @p Ty unchanged (structurally, the same shared_ptr).
- *
- * SMP-002: thin wrapper over the shared TypeWalk::substitute() walker
- * (TypeWalk.h) -- this function's own recursive body, duplicated by hand in
- * at least six other places across the compiler, is now the single one that
- * exists. Building `Subst` fresh on every call (rather than caching it per
- * declaration) costs one small map per generic declaration, once, at
- * signature-capture time -- not a hot path. Picking up TypeWalk::substitute()'s
- * TurfErrorUnionType case for free (this function never had one) closes a
- * latent gap of the exact kind SMP-002 exists to close: a generic
- * declaration's own `!T` return/parameter type now gets its `T` marked as an
- * open parameter at declaration time too, not just at each instantiation
- * site (see the change record's *Removed assumptions*).
- */
-TurfTypePtr substituteTypeParams(const TurfTypePtr &Ty,
-                                 const std::vector<std::string> &TypeParams) {
-  if (!Ty || TypeParams.empty())
-    return Ty;
-  TypeWalk::SubstMap Subst;
-  for (const auto &Name : TypeParams)
-    Subst.emplace(Name, std::make_shared<TurfGenericParamType>(Name));
-  return TypeWalk::substitute(Ty, Subst);
-}
 
 
 /**
@@ -252,7 +217,7 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
     return false;
   const TurfType *Slot = nullptr;
   if (SelfDecl)
-    for (const StructField &F : SelfDecl->getFields())
+    for (const StructField &F : resolvedFieldsOf(*SelfDecl))
       if (F.Name == First->getFieldName()) { Slot = F.Type.get(); break; }
   if (Chain.size() == 2)
     return true; // `self.<field> = …` -- always, even if the field type is unresolved
@@ -270,7 +235,7 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
       const StructDeclExprAST *Inner = FindStruct(Slot);
       const TurfType *FieldTy = nullptr;
       if (Inner)
-        for (const StructField &F : Inner->getFields())
+        for (const StructField &F : resolvedFieldsOf(*Inner))
           if (F.Name == FA->getFieldName()) { FieldTy = F.Type.get(); break; }
       Slot = FieldTy;
     } else if (dynamic_cast<const SliceExprAST *>(Next)) {
@@ -343,7 +308,7 @@ static int ReturnedParamIndex(const FuncDefExprAST &Node) {
   const std::string &Name = *Scan.Returned.begin();
   if (Scan.Written.count(Name))
     return -1;
-  const auto &Params = Node.getParams();
+  const auto &Params = sem::params(Node);
   for (size_t I = 0; I < Params.size(); ++I)
     if (Params[I].Name == Name && Params[I].Type &&
         (Params[I].Type->isReference() || Params[I].Type->isNullableReference()))
@@ -461,9 +426,9 @@ static void CollectReturnedErrorTypeNames(
   // exactly Err's TypeIdentity when Q really owns it -- so buildFunctionSymbol()
   // can map every entry to an identity without the qualifier being lost here.
   auto Spelling = [](const ScopeAccessExprAST *SA) {
-    return SA->getModuleQualifier().empty() || SA->isLeftTypeIdentity()
-               ? SA->getLeftName()
-               : TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
+    if (const auto *Id = sem::leftTypeIdentity(*SA))
+      return *Id;
+    return TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
   };
   if (auto *Ret = dynamic_cast<const ReturnExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
@@ -530,13 +495,13 @@ Resolver::buildExternSymbol(const ExternFuncDeclExprAST &Node,
   ResolverFunctionSymbol Sym;
   Sym.BaseName = Node.getName();
   Sym.SourceModule = ModuleName;
-  Sym.ReturnType = Node.getReturnType();
+  Sym.ReturnType = sem::externReturnType(Node); // as resolved (F-S3b)
   Sym.IsExtern = true; // see IsExtern's doc comment in ResolverSymbolTable.h
   Sym.IsVarArg = Node.isVarArg(); // propagate '...' to the arity check
   Sym.IsPublic = Node.isPublic();
   Sym.Annotations = Node.getAnnotations();
   Sym.DeclLoc = {Node.getNameLoc().Line, Node.getNameLoc().Col};
-  for (const auto &[PName, PType] : Node.getParams())
+  for (const auto &[PName, PType] : sem::externParams(Node))
     Sym.Params.push_back({PName, PType});
   return Sym;
 }
@@ -545,15 +510,15 @@ ResolverFunctionSymbol
 Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
                               const std::string &ModuleName) const {
   ResolverFunctionSymbol Sym;
-  Sym.BaseName = Node.getName();
+  Sym.BaseName = sem::functionName(Node);
   Sym.SourceModule = ModuleName;
-  Sym.Params.reserve(Node.getParams().size());
-  const auto TypeOnly = Node.getTypeOnlyParams();
-  for (const auto &Param : Node.getParams()) {
-    Sym.Params.push_back(
-        {Param.Name, substituteTypeParams(Param.Type, TypeOnly)});
-  }
-  Sym.ReturnType = substituteTypeParams(Node.getReturnTypePtr(), TypeOnly);
+  // The resolved signature (Pass 1b's, then Pass 2's): each of the
+  // function's own type parameters is an open TurfGenericParamType there,
+  // which typesCompatible()'s type-erasure fast path (Types.cpp) matches --
+  // `identity(42)` against `fn<T> identity(x: T): T` resolves.
+  for (const auto &Param : sem::params(Node))
+    Sym.Params.push_back({Param.Name, Param.Type});
+  Sym.ReturnType = sem::returnTypePtr(Node);
   Sym.TypeParams = Node.getTypeParams();
   Sym.SizeParams = Node.SizeParams;
   Sym.Decl = &Node; // see ResolverFunctionSymbol::Decl
@@ -564,7 +529,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   // library's module whenever it equals a stdlib name: a root module of that
   // name is an E090 at its import, and a dependency's module is keyed
   // `<package>/<path>`. So a user's own `wrapping_add` is never lowered.
-  Sym.Lowering = LookupLoweredFunction(ModuleName, Node.getName());
+  Sym.Lowering = LookupLoweredFunction(ModuleName, sem::functionName(Node));
   ResolverSourceLocation DeclLoc;
   // getNameLoc(), not getLoc() -- getLoc() is the 'fn'/'operator' keyword's
   // own position (see FuncDefExprAST's doc comment in ASTDecl.h), which
@@ -603,7 +568,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
         return FindStructDecl(G->getBaseName());
       return FindStructDecl(T->getName());
     };
-    const std::string &FnName = Node.getName();
+    const std::string &FnName = sem::functionName(Node);
     const size_t Dot = FnName.find('.');
     const StructDeclExprAST *SelfDecl =
         Dot == std::string::npos ? nullptr : FindStructDecl(FnName.substr(0, Dot));
@@ -639,7 +604,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
 void Resolver::registerFunctionSignature(const FuncDefExprAST &Node,
                                          const std::string &ModuleName) {
   auto Sym = buildFunctionSymbol(Node, ModuleName);
-  validateOperatorDecl(Sym);
+  validateOperatorDecl(Node, Sym);
   validateGenericParamsInferable(Node, Sym, ModuleName);
   // Two definitions of one name with the same parameter types are one
   // function defined twice (E011). Raised here, before Codegen, so `turf
@@ -687,32 +652,43 @@ void Resolver::registerFunctionSignature(const FuncDefExprAST &Node,
 }
 
 
-// Whether @p Ty spells @p Name as a type anywhere (`N`, `N[3]`, `&N`,
-// `List<N>`, `fn(N): int`, `!N`).
-static bool spellsTypeName(const TurfType *Ty, const std::string &Name) {
+// Whether the syntax @p Ty spells @p Name as a type anywhere (`N`, `N[3]`,
+// `&N`, `List<N>`, `fn(N): int`, `!N`): what a size parameter must not be.
+static bool spellsTypeName(const TypeRepr *Ty, const std::string &Name) {
   if (!Ty)
     return false;
-  if (const auto *NT = dynamic_cast<const NamedType *>(Ty))
-    return NT->getName() == Name && NT->getModule().empty();
-  if (const auto *PT = dynamic_cast<const TurfPointerType *>(Ty))
-    return spellsTypeName(PT->getPointee().get(), Name);
-  if (const auto *AT = dynamic_cast<const ArrayType *>(Ty))
-    return spellsTypeName(AT->getElementType(), Name);
-  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ty))
-    return spellsTypeName(EU->getSuccessTypePtr().get(), Name);
-  if (const auto *GT = dynamic_cast<const GenericType *>(Ty)) {
-    for (const auto &A : GT->getTypeArgs())
+  if (const auto *N = reprAs<NamedTypeRepr>(Ty)) {
+    if (!N->isGeneric())
+      return N->name() == Name && N->module().empty();
+    for (const auto &A : N->args())
       if (spellsTypeName(A.get(), Name))
         return true;
     return false;
   }
-  if (const auto *FT = dynamic_cast<const FuncType *>(Ty)) {
-    for (const auto &P : FT->getParamTypes())
+  if (const auto *P = reprAs<PointerTypeRepr>(Ty))
+    return spellsTypeName(P->pointee().get(), Name);
+  if (const auto *A = reprAs<ArrayTypeRepr>(Ty))
+    return spellsTypeName(A->element().get(), Name);
+  if (const auto *E = reprAs<ErrorUnionTypeRepr>(Ty))
+    return spellsTypeName(E->success().get(), Name);
+  if (const auto *F = reprAs<FunctionTypeRepr>(Ty)) {
+    for (const auto &P : F->params())
       if (spellsTypeName(P.get(), Name))
         return true;
-    return spellsTypeName(FT->getReturnType().get(), Name);
+    return spellsTypeName(F->returnType().get(), Name);
   }
   return false;
+}
+
+// Where the type or size parameter `Name` is written in `Node`'s `<...>`;
+// `Fallback` for one the parser did not place (a lambda's).
+static SourceLocation typeParamAt(const FuncDefExprAST &Node, const std::string &Name,
+                                  SourceLocation Fallback) {
+  const auto &TPs = Node.getTypeParams();
+  for (size_t I = 0; I < TPs.size() && I < Node.TypeParamLocs.size(); ++I)
+    if (TPs[I] == Name)
+      return Node.TypeParamLocs[I];
+  return Fallback;
 }
 
 void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
@@ -726,7 +702,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     TypeWalk::collectParamOrder(P.Type, Bound);
   // A method's struct parameters come from the receiver, or for a static
   // method such as `Box::new` from the declared type it initializes.
-  const std::string &FnName = Node.getName();
+  const std::string &FnName = sem::functionName(Node);
   const size_t Dot = FnName.find('.');
   if (Dot != std::string::npos) {
     const std::string StructName = FnName.substr(0, Dot);
@@ -741,11 +717,18 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
   std::vector<std::string> FromReturn;
   TypeWalk::collectParamOrder(Sym.ReturnType, FromReturn);
   for (const auto &SP : Sym.SizeParams) {
-    bool AsType = spellsTypeName(Sym.ReturnType.get(), SP);
-    for (const auto &P : Sym.Params)
-      AsType |= spellsTypeName(P.Type.get(), SP);
+    // The type that spells it is underlined: a parameter's, else the return type.
+    bool AsType = spellsTypeName(Node.getWrittenReturnTypePtr().get(), SP);
+    SourceLocation AsTypeAt =
+        Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : toSourceLocation(Sym.DeclLoc);
+    for (const auto &P : Node.getWrittenParams())
+      if (spellsTypeName(P.Type.get(), SP)) {
+        AsTypeAt = P.TypeLoc.Line > 0 ? P.TypeLoc : AsTypeAt;
+        AsType = true;
+        break;
+      }
     if (AsType) {
-      TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::SizeParameter,
+      TypeError(AsTypeAt, ErrCode::SizeParameter,
                 "`" + SP + "` is a size parameter, so in `" + FnName +
                     "` it can only be an array's size, as in `T[" + SP + "]`.",
                 "Declare a type parameter too, as in `fn<T, " + SP +
@@ -753,9 +736,10 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
           .raise();
       return;
     }
-    for (const auto &P : Sym.Params)
+    for (const auto &P : sem::params(Node))
       if (P.Name == SP) {
-        TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::SizeParameter,
+        TypeError(P.Loc.Line > 0 ? P.Loc : toSourceLocation(Sym.DeclLoc),
+                  ErrCode::SizeParameter,
                   "`" + FnName + "` has a size parameter and a parameter both "
                   "named `" + SP + "`.",
                   "Rename one of them, because the size parameter `" + SP +
@@ -766,7 +750,7 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
     if (std::find(Bound.begin(), Bound.end(), SP) != Bound.end() ||
         std::find(FromReturn.begin(), FromReturn.end(), SP) != FromReturn.end())
       continue;
-    TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::NothingToInfer,
+    TypeError(typeParamAt(Node, SP, toSourceLocation(Sym.DeclLoc)), ErrCode::NothingToInfer,
               "`" + FnName + "` declares the size parameter `" + SP +
                   "`, but no array in its parameters or return type has the size `" +
                   SP + "`, so no call can infer it.",
@@ -775,22 +759,31 @@ void Resolver::validateGenericParamsInferable(const FuncDefExprAST &Node,
         .raise();
     return;
   }
+  // A lambda's type parameters are its enclosing function's, and its one
+  // reference names them (`lambda@L:C::<T>`): nothing is inferred.
   for (const auto &TP : Sym.TypeParams) {
+    if (Node.IsLambda)
+      break;
+    // LG-4 (TDP-2-010): one only the return type mentions comes from a
+    // written type argument or the call's expected type, checked per call.
     if (std::find(Bound.begin(), Bound.end(), TP) != Bound.end() ||
+        std::find(FromReturn.begin(), FromReturn.end(), TP) != FromReturn.end() ||
         std::find(Sym.SizeParams.begin(), Sym.SizeParams.end(), TP) != Sym.SizeParams.end())
       continue;
-    TypeError(toSourceLocation(Sym.DeclLoc), ErrCode::NothingToInfer,
+    TypeError(typeParamAt(Node, TP, toSourceLocation(Sym.DeclLoc)), ErrCode::NothingToInfer,
               "`" + FnName + "` declares the type parameter `" + TP +
-                  "`, but no parameter mentions it, so no call can infer it.",
+                  "`, but neither a parameter nor the return type mentions it, so no "
+                  "call can infer it.",
               "Use `" + TP +
-                  "` in a parameter type, or remove it from the `<...>` list.")
+                  "` in a parameter or the return type, or remove it from the `<...>` list.")
         .raise();
     return;
   }
 }
 
 
-void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
+void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
+                                    const ResolverFunctionSymbol &Sym) const {
   if (Sym.BaseName.rfind("operator", 0) != 0)
     return;
 
@@ -836,7 +829,7 @@ void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
     for (const auto &TP : Sym.TypeParams) {
       if (std::find(Bound.begin(), Bound.end(), TP) == Bound.end()) {
         GenericOperatorError(
-            toSourceLocation(Sym.DeclLoc),
+            typeParamAt(Node, TP, toSourceLocation(Sym.DeclLoc)),
             "`operator " + OpSpelling + "` declares the type parameter `" + TP +
                 "`, but no operand mentions it.",
             "Use `" + TP +
@@ -990,6 +983,9 @@ void Resolver::validateOperatorDecl(const ResolverFunctionSymbol &Sym) const {
 void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
                                      const std::string &ModuleName) {
   SourceLocation Loc = Var.getLoc();
+  // A diagnostic about the constant points at its name or its initializer;
+  // `export mut` is about the keyword itself.
+  const SourceLocation NameAt = Var.getNameLoc().Line > 0 ? Var.getNameLoc() : Loc;
 
   if (!Var.isImmutable()) {
     ExportMutNotSupportedError(Loc, Var.getName()).raise();
@@ -1002,14 +998,18 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   // collision within one file/module would ever be caught.
   if (ModuleName.empty()) {
     if (const auto *Prev = SymTable_.lookupCurrentFileConstant(Var.getName())) {
-      DuplicateDeclarationError(Loc, Var.getName(),
+      DuplicateDeclarationError(NameAt, Var.getName(),
                                 toSourceLocation(Prev->DeclLoc))
+          .withHint("A module constant is declared once and never changes: remove "
+                        "this declaration, or give it a different name.")
           .raise();
       return;
     }
   } else if (const auto *Prev =
                  SymTable_.findModuleConstant(ModuleName, Var.getName())) {
-    DuplicateDeclarationError(Loc, Var.getName(), toSourceLocation(Prev->DeclLoc))
+    DuplicateDeclarationError(NameAt, Var.getName(), toSourceLocation(Prev->DeclLoc))
+        .withHint("A module constant is declared once and never changes: remove "
+                  "this declaration, or give it a different name.")
         .raise();
     return;
   }
@@ -1018,8 +1018,8 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   ResolverConstantSymbol Sym;
   Sym.Name = Var.getName();
   Sym.SourceModule = ModuleName;
-  Sym.Type = Var.getTypePtr();
-  Sym.DeclLoc = {Loc.Line, Loc.Col};
+  Sym.Type = sem::declaredTypePtr(Var);
+  Sym.DeclLoc = {NameAt.Line, NameAt.Col};
   Sym.IsPublic = Var.isPublicConstant();
 
   // A number may carry one leading '-' (`export immut INT_MIN: int =
@@ -1058,7 +1058,9 @@ void Resolver::hoistExportedConstant(const VarDeclExprAST &Var,
   } else if (const auto *S = dynamic_cast<const StringExprAST *>(Init)) {
     Sym.StringVal = S->getValue();
   } else {
-    ExportNonConstantInitializerError(Loc, Var.getName()).raise();
+    ExportNonConstantInitializerError(Init && Init->getSpan().Line > 0 ? Init->getSpan() : NameAt,
+                                      Var.getName())
+        .raise();
     return;
   }
 
@@ -1247,7 +1249,7 @@ enum class DFSColor { Grey, Black };
  *                     target that isn't in this set is either a
  *                     primitive/generic-param placeholder, a not-yet-drained
  *                     instantiation, or a genuinely unknown name (Pass 2's
- *                     validateNamedType() raises UnknownTypeError for the
+ *                     resolveWritten() raises UnknownTypeError for the
  *                     last case; this check runs before that and simply
  *                     finds no edge either way).
  */
@@ -1286,15 +1288,15 @@ std::string byValueEdgeTarget(
 
 /// Finds @p FieldName inside @p Decl's own field list. Only ever called
 /// with a name that byValueEdgeTarget() just derived from one of Decl's own
-/// fields, so the lookup cannot fail in practice; returns nullptr instead
+/// fields, so the lookup cannot fail in practice; returns nothing instead
 /// of asserting so a future caller mistake degrades to a missing note
 /// rather than a crash in a diagnostic path.
-const StructField *findField(const StructDeclExprAST *Decl,
-                             const std::string &FieldName) {
-  for (const auto &F : Decl->getFields())
+std::optional<StructField> findField(const StructDeclExprAST *Decl,
+                                     const std::string &FieldName) {
+  for (const auto &F : resolvedFieldsOf(*Decl))
     if (F.Name == FieldName)
-      return &F;
-  return nullptr;
+      return F;
+  return std::nullopt;
 }
 
 /// Shared DFS core of both checkStructLayoutAcyclicity() (Pass-1, every
@@ -1332,8 +1334,10 @@ void detectStructLayoutCycles(
     Color[Name] = DFSColor::Grey;
     PathNames.push_back(Name);
 
+    // The resolved fields (F-S3b): an edge names a struct by its identity,
+    // which a written field type in a module's struct does not spell.
     const StructDeclExprAST *Decl = ByName.at(Name);
-    for (const auto &Field : Decl->getFields()) {
+    for (const auto &Field : resolvedFieldsOf(*Decl)) {
       std::string Target = byValueEdgeTarget(Field.Type.get(), ByName);
       if (Target.empty())
         continue;
@@ -1352,19 +1356,22 @@ void detectStructLayoutCycles(
                                            PathNames.end());
         CyclePath.push_back(Target); // close the loop in the printed path
 
-        StructLayoutCycleError Err(ByName.at(Target)->getLoc(), Target, CyclePath);
+        const auto *CycleDecl = ByName.at(Target);
+        StructLayoutCycleError Err(CycleDecl->getNameLoc().Line > 0 ? CycleDecl->getNameLoc()
+                                                                    : CycleDecl->getLoc(),
+                                   Target, CyclePath);
         // One note per edge in the cycle: PathFields[i] is the field inside
         // PathNames[i] that points at PathNames[i+1], for every edge already
         // on the path, plus the closing edge (Field, in the struct we're
         // CURRENTLY visiting -- PathNames.back() -- back to Target).
         for (size_t I = Start; I + 1 < PathNames.size(); ++I) {
-          const StructField *F = findField(ByName.at(PathNames[I]), PathFields[I]);
+          std::optional<StructField> F = findField(ByName.at(PathNames[I]), PathFields[I]);
           if (F)
-            Err.withRelated(F->NameLoc, "field `" + PathNames[I] + "::" +
+            Err.withRelated(F->NameLoc, "field `" + displayStructName(PathNames[I]) + "::" +
                                             F->Name + "` has type `" +
                                             F->Type->getName() + "`");
         }
-        Err.withRelated(Field.NameLoc, "field `" + Name + "::" + Field.Name +
+        Err.withRelated(Field.NameLoc, "field `" + displayStructName(Name) + "::" + Field.Name +
                                           "` has type `" +
                                           Field.Type->getName() + "`");
         Err.raise();
@@ -1418,6 +1425,9 @@ void Resolver::registerOnDemandImports(const ModuleImportExprAST &Import,
     return;
 
   const std::string &SourceModule = Import.getModuleName();
+  // A collision found through `[*]` points at the module's name.
+  const SourceLocation WildcardAt =
+      Import.getNameLoc().Line > 0 ? Import.getNameLoc() : Import.getLoc();
 
   // Registers every overload of Name found in SourceModule as flat-imported
   // into ContextLabel. Returns true if Name was found there at all (as a
@@ -1513,11 +1523,11 @@ void Resolver::registerOnDemandImports(const ModuleImportExprAST &Import,
     // SourceModule declares becomes flat-visible.
     bool IgnoredPrivate = false; // a `[*]` import just skips private names
     for (const auto &Name : SymTable_.getModuleFunctionNames(SourceModule))
-      RegisterFunctionIfPresent(Name, Import.getLoc(), IgnoredPrivate);
+      RegisterFunctionIfPresent(Name, WildcardAt, IgnoredPrivate);
     for (const auto &Name : SymTable_.getModuleTypeNames(SourceModule))
-      RegisterTypeIfOwned(Name, Import.getLoc(), IgnoredPrivate);
+      RegisterTypeIfOwned(Name, WildcardAt, IgnoredPrivate);
     for (const auto &Name : SymTable_.getModuleConstantNames(SourceModule))
-      RegisterConstantIfPresent(Name, Import.getLoc());
+      RegisterConstantIfPresent(Name, WildcardAt);
     return;
   }
 

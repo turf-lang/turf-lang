@@ -16,9 +16,9 @@
  * ──────────────────
  *  - No Codegen or LLVM IR header is included here; the only LLVM include is
  *    llvm/ADT/APSInt.h, for literal folding.
- *  - Inferred types are stored in NodeTypes_ (read back with getType()); the
- *    pass also writes some results onto nodes (e.g. resolved call targets)
- *    for Codegen.
+ *  - Inferred types are stored in the compilation's SemanticModel
+ *    (SemanticModel.h, read back with getType()); the pass also writes some
+ *    results onto nodes (e.g. resolved call targets) for Codegen.
  *  - Error reporting uses a pluggable ErrorHandler callback.  The default
  *    handler raises a TypeError (Errors.h); a test can install one that
  *    throws instead.
@@ -69,6 +69,7 @@
 #include "frontend/ASTVisitor.h"
 #include "frontend/Lexer.h" // for SourceLocation, RelatedLocation
 #include "resolve/ResolverSymbolTable.h"
+#include "sema/SemanticModel.h"
 #include "sema/Types.h"
 #include "sema/TypeWalk.h"
 
@@ -221,10 +222,32 @@ public:
    * whatever push/pop pairs were mid-flight (visitFuncDef()'s
    * ReturnTypeStack_ push, visitCompare()'s MachineNarrowStack_ push,
    * visitFor()'s LoopVarTypes_ insert), leaving them non-empty/stale for
-   * the NEXT top-level declaration's type-checking. Does NOT clear
-   * NodeTypes_ or HadError_ -- those are meant to accumulate across the
+   * the NEXT top-level declaration's type-checking. Does NOT clear the
+   * recorded types or HadError_ -- those are meant to accumulate across the
    * whole checkAll() call, not reset per-declaration.
    */
+  /// DX-8: set by checkAll(..., RecoverPerDeclaration=true). A statement in a
+  /// body then recovers on its own (visitBlock()).
+  bool RecoverStatements_ = false;
+  /// How many statements visitBlock() has abandoned (DX-8). A check of how a
+  /// block ends (E132's "a path ends without a `return`") is skipped when a
+  /// statement inside the block was abandoned: its error explains the block.
+  size_t AbandonedStatements_ = 0;
+  /// The walk state a statement's recovery restores.
+  struct StatementState {
+    std::vector<TurfTypePtr> Returns;
+    size_t Funcs;
+    size_t Narrow;
+    std::unordered_map<std::string, TurfTypePtr> LoopVars;
+    int Unsafe;
+    size_t UnsafeUsed;
+    bool CallerLocation;
+    std::string FuncName;
+    std::string Module;
+  };
+  StatementState saveStatementState() const;
+  void restoreStatementState(const StatementState &S);
+
   void resetForRecovery() {
     ReturnTypeStack_.clear();
     FuncStack_.clear();
@@ -316,9 +339,31 @@ public:
   /// `Name<Args>` as the type it builds, as if stored into a declaration of
   /// that type.
   void applyWrittenConstructedType(FuncCallExprAST &Node);
+  /// LG-3: `Box::new(42)` with nothing to say which `Box` builds the one its
+  /// arguments bind, `Box<int>`, as if written.
+  void inferConstructedType(FuncCallExprAST &Node);
+  /// The struct type parameters a call `Struct::f(...)` of @p Fn leaves to
+  /// something other than its expected result (see the definition).
+  std::vector<std::string> scopeStructParams(const ResolverFunctionSymbol &Fn,
+                                             const ScopeAccessExprAST *Scope) const;
+  /// LG-4: binds the type and size parameters of @p Fn that @p Subst leaves
+  /// open from @p Expected, the type the call's result goes into; E129 at the
+  /// call for one still open. @p StructParams (a method's struct's own) are
+  /// left to the receiver or the type being built. The hint spells the call
+  /// @p CallText (`make`, `Box::empty`, `p.make`), and offers `::<int>` when
+  /// @p CanWrite (a method takes no written type arguments). False if it
+  /// reported.
+  bool bindFromExpectedResult(const ResolverFunctionSymbol &Fn,
+                              const std::vector<std::string> &StructParams,
+                              const TurfTypePtr &Expected,
+                              const std::string &CalleeName, SourceLocation Loc,
+                              TypeWalk::SubstMap &Subst, const std::string &CallText,
+                              bool CanWrite);
   /// E129 for a `guess` declaration whose initializer is a generic struct
-  /// with no type arguments; with a fix when exactly one set fits (LG-7).
+  /// with no type arguments and nothing to infer them from.
   void reportNothingToInferGeneric(const VarDeclExprAST &Node);
+  /// @p Ty is a generic struct with no type arguments (the template).
+  bool isGenericTemplate(const TurfTypePtr &Ty) const;
   void visitMethodCall(MethodCallExprAST &Node) override;
   /// Resolution proper; visitMethodCall() adds the check that needs its result.
   void visitMethodCallImpl(MethodCallExprAST &Node);
@@ -417,10 +462,11 @@ private:
   static std::string turfSignature(const ResolverFunctionSymbol &F);
   /// The hint for a value of type @p A where another type is needed. @p Dest,
   /// when given, is that type: a reference to a @p Dest (`&P` where a `P`
-  /// belongs) gets the explicit copy, `x to P`.
-  static std::string hintForMismatch(const TurfType *A, const TurfType *B,
-                                     const std::string &Default,
-                                     const TurfType *Dest = nullptr);
+  /// belongs) gets the explicit copy, `x to P`; a `!T` where a `T` belongs
+  /// gets `try` (when the function returns `!V`) and `recover`.
+  std::string hintForMismatch(const TurfType *A, const TurfType *B,
+                              const std::string &Default,
+                              const TurfType *Dest = nullptr) const;
 
 
   // ── `unsafe { }` gate ───────────────────────────────────────────────────
@@ -614,7 +660,7 @@ private:
    * coercion" applies to the implicit receiver binding specifically, not the
    * whole call.
    *
-   * On success: sets Node.ResolvedCallTarget + Node.ResolvedViaUFCS and the
+   * On success: sets Node.resolvedCallTarget() + Node.resolvedViaUFCS() and the
    * node's type, then returns true. On failure (no UFCS candidate matches
    * either): returns false and reports NOTHING -- the caller is expected to
    * raise whatever tier-1 diagnostic it already would have, so UFCS never
@@ -644,7 +690,7 @@ private:
    * `T`'s methods), but UFCS matches the receiver as WRITTEN first: `p.free()`
    * with `p: void*` is `free(p)`. Only when that fails and the pointer points
    * at a struct is the struct itself tried (`self.f()` inside a method, for a
-   * `fn f(t: T)`), with Node.UFCSLoadsReceiver set so Codegen passes the
+   * `fn f(t: T)`), with Node.ufcsLoadsReceiver() set so Codegen passes the
    * value, not the pointer. A pointer to anything else is never loaded
    * implicitly.
    *
@@ -787,9 +833,20 @@ private:
   /// value (@p Plural: the values of a list) the declared @p Dest -- by
   /// `to` where a conversion exists, else by writing one. Empty when the
   /// value's type is not one a declaration can name (`null`, `void`).
+  /// The hint for a value of the wrong type where `Dest` is wanted. What
+  /// was declared wins: `Lead` says what it wants (`\`n\` is an \`int\``),
+  /// then a value of that type (exampleValueOf()), then the `to` conversion
+  /// when there is one. `Verb` is how the value gets there ("give it",
+  /// "assign it", "return"); `Plural` is for the elements of an array.
+  std::string hintForExpectedType(const std::string &Lead, const std::string &Verb,
+                                  const TurfType *ValueTy, const TurfType *Dest,
+                                  bool Plural) const;
   std::string hintForDeclarationMismatch(const std::string &Var, const TurfType *ValueTy,
-                                         const std::string &ValueSpelling,
                                          const TurfType *Dest, bool Plural) const;
+  /// A value of `T` written in Turf, for a hint: `0`, `0.0`, `false`, `""`,
+  /// `'\0'`, an enum's first variant, `Point::default()`, `[0, 0]`; "" when
+  /// there is no short one (a reference, a generic struct, a function).
+  std::string exampleValueOf(const TurfType *T) const;
 
   /// AN-4: true when @p Val is a `&?T` variable or field path
   /// (NullablePlace::isPlace) and @p Dest is the `&T` of the same pointee:
@@ -798,14 +855,19 @@ private:
   /// where it is used or reports E082.
   bool nullablePlaceNarrows(const ExprAST *Val, const TurfType *Dest);
 
-  /// untypedLiteralAcquiresInt32(), arrayLiteralWidensToNullableRefs() or
-  /// nullablePlaceNarrows(): what every type-fixing call site checks
+  /// untypedLiteralAcquiresInt32(), arrayLiteralWidensToNullableRefs(),
+  /// nullablePlaceNarrows() or inferredConstructionFits(): what every
+  /// type-fixing call site checks
   /// alongside typesCompatible().
   bool literalAcquiresType(const ExprAST *Val, const TurfType *Dest) {
     return untypedLiteralAcquiresInt32(Val, Dest) ||
            arrayLiteralWidensToNullableRefs(Val, Dest) ||
-           nullablePlaceNarrows(Val, Dest);
+           nullablePlaceNarrows(Val, Dest) || inferredConstructionFits(Val, Dest);
   }
+  /// LG-3: `Box::new(6)`, typed `Box<int>` from its argument, passed where a
+  /// `Box<double>` goes: the place's type arguments win, as a declared type's
+  /// do, and noteConstructed() checks the arguments against them (E056).
+  bool inferredConstructionFits(const ExprAST *Val, const TurfType *Dest);
 
   /// If writing into @p Place would write into the by-value result
   /// of an `operator[]` read (`bs[0].a`, `outer[0]`, `bs[0].inner.x`), the
@@ -826,6 +888,19 @@ private:
                                     const std::string &What,
                                     bool PlaceIsStoreTarget);
 
+  /// F-1 phase 2 (#368): E198 for a write rooted at @p Root, a lambda's copy
+  /// of a local it captured: the capture itself (@p Target is @p Root), or
+  /// a place inside a captured value. A write through a captured handle (a
+  /// reference, a pointer, a collection) reaches what it refers to, which
+  /// the lambda shares, and is checked as it would be outside the lambda.
+  void rejectCaptureWrite(const VariableExprAST *Root, const ExprAST *Target,
+                          SourceLocation Loc);
+  /// The types rejectCaptureWrite() lets a lambda write through.
+  static bool isHandleType(const TurfType *T);
+  /// F-1 phase 2: the reads where a lambda is written (VariableExprAST::
+  /// CaptureReads) give its captures their types.
+  void typeCaptureReads(VariableExprAST &Node);
+
   /// The one place an `operator` overload candidate is matched
   /// against concrete operand types -- every operator form (binary, unary,
   /// compound assignment, `++`/`--`, `[]`, `[]=`) calls this instead of
@@ -843,10 +918,10 @@ private:
   /// Reference to the symbol table filled by the Resolver.
   const ResolverSymbolTable &RST_;
 
-  /// Map from AST node pointer to its inferred type.
-  /// Pointer stability: we only ever store nodes whose lifetime is managed
-  /// by the AST owning the unique_ptrs, so raw pointers are safe here.
-  std::unordered_map<const ExprAST *, TurfTypePtr> NodeTypes_;
+  /// Where inferred types go: the current compilation's model (Model()), or,
+  /// for a checker built outside any compilation (a unit test), one of its own.
+  std::unique_ptr<SemanticModel> OwnModel_;
+  SemanticModel *Model_;
 
   /// Pluggable error reporter (default = TypeError::raise()).
   ErrorHandler ErrorHandler_;
@@ -895,7 +970,7 @@ private:
   /// after. visitMethodCall()'s machine-transition branch searches this
   /// (innermost first) by receiver variable name to decide whether a
   /// `.transition()` call can be proven safe at compile time
-  /// (TransitionCompileTimeProven) instead of falling back to Codegen's
+  /// (transitionCompileTimeProven()) instead of falling back to Codegen's
   /// runtime switch+panic guard. Only ever holds an entry for a
   /// single-pattern arm (`matches State:`) on a bare variable subject --
   /// a stacked-pattern arm (`matches A, matches B:`) or a non-variable

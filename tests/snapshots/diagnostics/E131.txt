@@ -1,13 +1,12 @@
 tests/48_unsized_array_params/fail_unknown_array_method.tr (1 error)
 
-── error at line 6, col 6 [E131 · method called on a non-struct]
+● An array has no method `reverse`.
+  error [E131] method called on a non-struct · tests/48_unsized_array_params/fail_unknown_array_method.tr:6:7
 
-  An array has no method `reverse`.
+  6 │     a.reverse();
+    │       ━━━━━━━ this type has no method of this name
 
   Hint: Use one of the 2 methods of `int[3]`, `length()` and `copy()`, and slice first for some of its elements: `arr[1..3].copy()`.
 
-  6 │     a.reverse();
-    │      ^ this is not a struct
-
-  Run `turf --explain E131` for more details.
+  More: turf explain E131
 

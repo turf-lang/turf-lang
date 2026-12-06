@@ -11,6 +11,7 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 #include "frontend/TestAnnotation.h"
 #include "resolve/SymbolTable.h"
 
@@ -67,8 +68,9 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
   // `sizeof(a)` with a variable `a` is a type expected and a value given
   // (E109). Checked before the type lookup, which would call `a` an unknown
   // type and suggest declaring a struct of that name.
-  if (const auto *NT = dynamic_cast<const NamedType *>(Node.getTypeArg().get())) {
-    const std::string &Name = NT->getName();
+  if (const auto *NT = reprAs<NamedTypeRepr>(Node.getTypeArg().get());
+      NT && !NT->isGeneric()) {
+    const std::string &Name = NT->name();
     const bool IsTypeParam =
         std::find(CurrentFuncTypeParams_.begin(), CurrentFuncTypeParams_.end(), Name) !=
         CurrentFuncTypeParams_.end();
@@ -85,13 +87,22 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
         return;
       }
   }
-  // FDN-003: `sizeof(Node)` names a type -- same silent resolution as a
-  // cast's destination (visitCast).
-  resolveTypeSpellingsSilently(Node.getTypeArg(), currentModuleName(),
-                               CurrentFuncTypeParams_);
-  // An unknown name is E042 here, as for a variable's type: unchecked, it
-  // reached Codegen as an unsized type, an internal error (turf-fuzz).
-  validateNamedType(Node.getTypeArg(), Node.getLoc(), CurrentFuncTypeParams_);
+  // FDN-003: `sizeof(Node)` names a type -- resolved silently first, as a
+  // cast's destination is (visitCast), and then checked: an unknown name is
+  // E042 here, as for a variable's type (unchecked, it reached Codegen as an
+  // unsized type, an internal error, turf-fuzz).
+  const SourceLocation At = Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc();
+  if (SuppressUnqualifiedVisibilityCheck_)
+    if (TurfTypePtr Recorded = sem::recordedWritten(Node, sem::TypeSlot::Own)) {
+      checkResolvedType(Recorded, At, CurrentFuncTypeParams_);
+      return;
+    }
+  SilentResolutions First;
+  (void)resolveSilently(Node.getTypeArg().get(), currentModuleName(), CurrentFuncTypeParams_,
+                        CurrentFuncTypeParams_, &First);
+  sem::setResolvedWritten(
+      Node, sem::TypeSlot::Own,
+      resolveWritten(Node.getTypeArg().get(), At, CurrentFuncTypeParams_, false, &First));
 }
 
 void Resolver::visitVariable(VariableExprAST &Node) {
@@ -100,12 +111,17 @@ void Resolver::visitVariable(VariableExprAST &Node) {
   // (Monomorphize): there is no variable to find.
   if (Node.SizeValue)
     return;
+  if (IsLambdaName(Node.getName()))
+    noteLambdaSite(Node);
   auto Sym = SymTable_.lookupVariable(Node.getName());
+  // Checked before the constants and functions below: a local of an
+  // enclosing function shadows them there, so that is what the name means.
+  if (!Sym)
+    Sym = captureOuterLocal(Node.getName());
   if (Sym) {
     // Issue #5: attach the resolved symbol to the AST node so future passes
     // (TypeChecker, Codegen) can read it directly without a second lookup.
-    Node.ResolvedSymbol = Sym;
-    Node.IsSizeParamRef = Sym->IsSizeParam;
+    sem::setResolvedSymbol(Node, Sym);
     return;
   }
 
@@ -121,19 +137,19 @@ void Resolver::visitVariable(VariableExprAST &Node) {
   // then on-demand-imported ones (registerFlatConstantImport, via
   // `import module::CONST;`).
   if (const auto *Const = SymTable_.lookupCurrentFileConstant(Node.getName())) {
-    Node.ResolvedConstant = Const;
+    sem::setResolvedConstant(Node, Const);
     return;
   }
   const std::string &SelfModule = currentModuleName();
   if (!SelfModule.empty()) {
     if (const auto *Const = SymTable_.findModuleConstant(SelfModule, Node.getName())) {
-      Node.ResolvedConstant = Const;
+      sem::setResolvedConstant(Node, Const);
       return;
     }
   }
   if (const auto *Flat = SymTable_.lookupFlatConstantImport(SelfModule, Node.getName())) {
     if (const auto *Const = SymTable_.findModuleConstant(Flat->SourceModule, Node.getName())) {
-      Node.ResolvedConstant = Const;
+      sem::setResolvedConstant(Node, Const);
       return;
     }
   }
@@ -189,8 +205,7 @@ void Resolver::visitVariable(VariableExprAST &Node) {
         TestFunctionUseError(Node.getLoc(), Candidates[0]->BaseName).raise();
         return;
       }
-      Node.ResolvedFunctionRef =
-          std::make_shared<ResolverFunctionSymbol>(*Candidates[0]);
+      sem::setResolvedFunctionRef(Node, std::make_shared<ResolverFunctionSymbol>(*Candidates[0]));
       return;
     }
     if (Candidates.size() > 1) {
@@ -229,6 +244,57 @@ void Resolver::visitVariable(VariableExprAST &Node) {
       .raise();
 }
 
+void Resolver::noteLambdaSite(VariableExprAST &Ref) {
+  if (InMonomorphizedClone_) {
+    // Copied from the template's reference, in its capture order.
+    for (auto &Read : Ref.CaptureReads)
+      visitVariable(*Read);
+    return;
+  }
+  // Each pass resolves the program afresh: the lambda's body, resolved after
+  // this, adds the reads again.
+  Ref.CaptureReads.clear();
+  LambdaSite Site;
+  Site.Locals = SymTable_.getLocalVisibleSymbols();
+  Site.Ref = &Ref;
+  Site.Enclosing = EnclosingFuncDef_;
+  LambdaSites_[currentModuleName() + "|" + Ref.getName()] = std::move(Site);
+}
+
+std::shared_ptr<VariableSymbol> Resolver::captureOuterLocal(const std::string &Name) {
+  if (!EnclosingFuncDef_ || !EnclosingFuncDef_->IsLambda)
+    return nullptr;
+  return captureIn(const_cast<FuncDefExprAST &>(*EnclosingFuncDef_), Name);
+}
+
+std::shared_ptr<VariableSymbol> Resolver::captureIn(FuncDefExprAST &Lambda,
+                                                    const std::string &Name) {
+  for (const auto &C : sem::captures(Lambda))
+    if (C.Name == Name)
+      return C.Inner;
+  if (InMonomorphizedClone_)
+    return nullptr;
+  auto It = LambdaSites_.find(currentModuleName() + "|" + sem::functionName(Lambda));
+  if (It == LambdaSites_.end())
+    return nullptr;
+  LambdaSite &Site = It->second;
+  std::shared_ptr<VariableSymbol> Outer;
+  if (auto L = Site.Locals.find(Name); L != Site.Locals.end())
+    Outer = L->second;
+  else if (Site.Enclosing && Site.Enclosing->IsLambda)
+    Outer = captureIn(const_cast<FuncDefExprAST &>(*Site.Enclosing), Name);
+  if (!Outer)
+    return nullptr;
+  auto Inner = std::make_shared<VariableSymbol>(Name, Outer->Type, Outer->DeclLoc,
+                                                /*ScopeDepth=*/1, /*IsImmutable=*/true);
+  Inner->IsCapture = true;
+  sem::mutCaptures(Lambda).push_back({Name, nullptr, Outer->IsImmutable, Outer, Inner});
+  auto Read = std::make_unique<VariableExprAST>(Site.Ref->getLoc(), Name);
+  sem::setResolvedSymbol(*Read, Outer);
+  Site.Ref->CaptureReads.push_back(std::move(Read));
+  return Inner;
+}
+
 std::string Resolver::visibleTypeKind(const std::string &Name) const {
   auto Identity = tryResolveTypeSpelling("", Name, currentModuleName());
   if (!Identity)
@@ -254,12 +320,12 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   if (Node.getOp() == TOK_EQ || Node.getOp() == TOK_NEQ) {
     for (const ExprAST *Operand : {Node.getLHS(), Node.getRHS()})
       if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(const_cast<ExprAST *>(Operand)))
-        SA->IsTagOperand = true;
+        sem::setTagOperand(*SA, true);
   }
   visitChild(Node.getLHS());
   visitChild(Node.getRHS());
 
-  Node.ResolvedOperatorCandidates.clear();
+  sem::mutOperatorCandidates(Node).clear();
   if (!isOverloadableBinaryOp(Node.getOp()))
     return; // bitwise/&&/||/** etc never go through operator resolution
 
@@ -269,7 +335,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // its own file and use it there via bare `a + b`, mirroring
   // visitFuncCall's identical self-reference allowance for ordinary `fn`s.
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
 
   // Every other module: visible if the module is known/hoisted ANYWHERE in
@@ -281,7 +347,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // already work (validateModuleQualifier() only checks the module exists
   // globally, not per-file).
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 
   // No candidates found is NOT an error here -- e.g. `int + int` legitimately
@@ -290,18 +356,18 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
   // error (no builtin match either).
 
   // LANG-001: this node's LHS is the REAL operand of a user-written `!x`
-  // (see ResolvedNotOperatorCandidates's own doc comment, ASTExpr.h) --
+  // (see notOperatorCandidates()'s own doc comment, ASTExpr.h) --
   // gather unary `operator!` candidates against it too, same two-source
   // visibility as above. Harmless/empty for an ordinary literal `a != b`
   // (IsDesugaredNot is false there).
-  Node.ResolvedNotOperatorCandidates.clear();
+  sem::mutNotOperatorCandidates(Node).clear();
   if (Node.IsDesugaredNot) {
     const std::string NotKey = operatorFunctionName('!');
     for (const auto *S : SymTable_.lookupCurrentFileFunctions(NotKey))
-      Node.ResolvedNotOperatorCandidates.push_back(
+      sem::mutNotOperatorCandidates(Node).push_back(
           std::make_shared<ResolverFunctionSymbol>(*S));
     for (const auto &M : SymTable_.findInModules(NotKey))
-      Node.ResolvedNotOperatorCandidates.push_back(
+      sem::mutNotOperatorCandidates(Node).push_back(
           std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
   }
 }
@@ -310,7 +376,7 @@ void Resolver::visitBinary(BinaryExprAST &Node) {
 void Resolver::visitUnary(UnaryExprAST &Node) {
   visitChild(Node.getOperand());
 
-  Node.ResolvedOperatorCandidates.clear();
+  sem::mutOperatorCandidates(Node).clear();
   if (!isOverloadableUnaryOp(Node.getOpcode()))
     return; // unary '+' (and anything else) never goes through operator resolution
 
@@ -319,10 +385,10 @@ void Resolver::visitUnary(UnaryExprAST &Node) {
   // Same two-source visibility as visitBinary() above (self-file, then
   // every other known module) -- see its comment for the reasoning.
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -345,8 +411,11 @@ void Resolver::visitCast(CastExprAST &Node) {
   // FDN-003: `x to Node` -- the destination is a type spelling like any
   // annotation. Silent (never validated here before FDN-003; an unknown
   // destination is still the TypeChecker's cast-legality error).
-  resolveTypeSpellingsSilently(Node.getDestTypePtr(), currentModuleName(),
-                               CurrentFuncTypeParams_);
+  if (SuppressUnqualifiedVisibilityCheck_ && sem::recordedWritten(Node, sem::TypeSlot::Own))
+    return; // a monomorphized clone's, resolved already
+  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
+                          resolveSilently(Node.getDestTypePtr().get(), currentModuleName(),
+                                          CurrentFuncTypeParams_, CurrentFuncTypeParams_));
 }
 
 
@@ -354,16 +423,16 @@ void Resolver::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
   visitChild(Node.getRHS());
   visitChild(Node.getLHS());
 
-  Node.ResolvedOperatorCandidates.clear();
+  sem::mutOperatorCandidates(Node).clear();
   if (!isOverloadableBinaryOp(Node.getOpcode()))
     return; // bitwise/`**` compound forms have their own builtin-only rules
 
   const std::string Key = operatorFunctionName(Node.getOpcode());
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -377,13 +446,13 @@ void Resolver::visitPostfixExpr(PostfixExprAST &Node) {
   // (OperandType, int) -- gathered here rather than reusing BinaryExprAST's
   // candidates since neither direction is a real BinaryExprAST any more
   // (the old prefix desugaring to `x = x + 1` is gone, LANG-001 follow-up).
-  Node.ResolvedOperatorCandidates.clear();
+  sem::mutOperatorCandidates(Node).clear();
   const std::string Key = operatorFunctionName(Node.getOpcode());
   for (const auto *S : SymTable_.lookupCurrentFileFunctions(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*S));
   for (const auto &M : SymTable_.findInModules(Key))
-    Node.ResolvedOperatorCandidates.push_back(
+    sem::mutOperatorCandidates(Node).push_back(
         std::make_shared<ResolverFunctionSymbol>(*M.Symbol));
 }
 
@@ -412,7 +481,7 @@ void Resolver::resolveArmPattern(
 
     auto Existing = ArmNames.find(B->getName());
     if (Existing != ArmNames.end()) {
-      B->ResolvedVar = Existing->second;
+      sem::setResolvedVar(*B, Existing->second);
       return;
     }
     // Immutable, like `immut`: a binding names a value, and assigning to it
@@ -420,20 +489,21 @@ void Resolver::resolveArmPattern(
     // placeholder until TypeChecker::visitCompare() writes the field's real
     // one in -- the contract ForEachExprAST's loop variable already uses.
     ResolverSourceLocation Loc{B->getLoc().Line, B->getLoc().Col};
-    B->ResolvedVar = SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
-                                               /*IsImmutable=*/true);
-    ArmNames[B->getName()] = B->ResolvedVar;
-    Arm.Bindings.push_back(B->ResolvedVar);
+    sem::setResolvedVar(*B, SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
+                                                /*IsImmutable=*/true));
+    ArmNames[B->getName()] = sem::resolvedVar(*B);
+    Arm.Bindings.push_back(sem::resolvedVar(*B));
     return;
   }
 
   if (auto *S = dynamic_cast<StructPatternExprAST *>(Pat)) {
-    // The struct is a type SPELLING: validating it also rewrites it to its
-    // TypeIdentity (FDN-003), and reports an unknown, ambiguous or private
-    // type the way a type annotation would. A generic struct is named bare
-    // (`Pair { a, b }`): its arguments come from the subject, not the pattern.
-    validateNamedType(S->getTypeSpelling(), S->getLoc(), CurrentFuncTypeParams_,
-                      /*AllowBareGeneric=*/true);
+    // The struct is a type SPELLING: validating it also resolves it to its
+    // TypeIdentity (FDN-003), recorded in the SemanticModel (F-S3b), and
+    // reports an unknown, ambiguous or private type the way a type
+    // annotation would. A generic struct is named bare (`Pair { a, b }`): its
+    // arguments come from the subject, not the pattern.
+    resolveTypeAt(*S, sem::TypeSlot::Own, S->getTypeSpelling(), S->getLoc(),
+                  /*AllowBareGeneric=*/true);
 
     std::vector<std::string> SeenFields;
     for (auto &F : S->getFieldsMut()) {
@@ -459,7 +529,7 @@ void Resolver::resolveArmPattern(
   // Each sub-pattern is then resolved exactly as a struct pattern's field is.
   if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(Pat)) {
     if (auto *Head = dynamic_cast<ScopeAccessExprAST *>(EV->getHeadMut())) {
-      Head->IsTagOperand = true;
+      sem::setTagOperand(*Head, true);
       visitChild(Head);
     }
     for (auto &Sub : EV->getSubsMut())
@@ -483,7 +553,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (!Head)
       return;
     resolveScopeLeftType(*Head, Head->getLeftLoc());
-    if (SymTable_.isErrorTypeName(Head->getLeftName()))
+    if (SymTable_.isErrorTypeName(sem::leftName(*Head)))
       return;
 
     std::vector<std::unique_ptr<ExprAST>> Args;
@@ -495,7 +565,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
                  dynamic_cast<ErrorVariantPatternExprAST *>(Sub.get())) {
         InvalidPatternError(
             EV->getLoc(),
-            "I cannot destructure `" + Head->getLeftName() + "::" + Head->getRightName() +
+            "I cannot destructure `" + sem::leftName(*Head) + "::" + Head->getRightName() +
                 "(...)`, because it is not an error variant.",
             "Pass plain arguments if `" + Head->getRightName() + "` is a function, "
             "or check the type's name if you meant an error.")
@@ -507,7 +577,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     }
     if (EV->hasRest()) {
       InvalidPatternError(
-          EV->getRestLoc(), "I cannot use `..` here, because `" + Head->getLeftName() +
+          EV->getRestLoc(), "I cannot use `..` here, because `" + sem::leftName(*Head) +
               "` is not an error type.",
           "Remove the `..`, or use an error type's variant.")
           .raise();
@@ -523,7 +593,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
   // `E::V(..)` -- is the TypeChecker's rule, which knows the variant.)
   if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(Slot.get())) {
     resolveScopeLeftType(*SA, SA->getLeftLoc());
-    if (!SymTable_.isErrorTypeName(SA->getLeftName()))
+    if (!SymTable_.isErrorTypeName(sem::leftName(*SA)))
       return;
     SourceLocation Loc = SA->getLoc();
     Slot = std::make_unique<ErrorVariantPatternExprAST>(

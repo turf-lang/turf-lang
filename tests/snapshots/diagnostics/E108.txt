@@ -1,12 +1,12 @@
 tests/01_syntax/fail_parse_error_in_body_no_cascade.tr (1 error)
 
-── error at line 13, col 13 [E108 · expected a name]
+● I cannot give a lambda type parameters, so `fn<T>(...)` needs a name.
+  error [E108] expected a name · tests/01_syntax/fail_parse_error_in_body_no_cascade.tr:13:13
 
-  I expected a function name after `fn`.
-  Hint: Name the function, as in `fn name(...): T { ... }`.
+  13 │     mut f = fn<T>(a: T): T { return a; };
+     │             ━━ a name is expected here
 
-  13 │     mut f = fn(a: int): int { return a; };
-     │             ^~ a name is expected here
+  Hint: Declare a named generic function, as in `fn<T> name(...): T { ... }`, and use `name` as the value.
 
-  Run `turf --explain E108` for more details.
+  More: turf explain E108
 

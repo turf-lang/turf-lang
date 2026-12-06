@@ -11,6 +11,7 @@
  */
 
 #include "analysis/AnalysisFacts.h"
+#include "sema/Decisions.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
 #include "sema/SpanLabels.h"
@@ -59,7 +60,7 @@ void productionErrorHandler(SourceLocation Loc, const char *Code,
   // category from it (ErrorsType.h), the same for every construction of it.
   TypeError Err(Loc, Code, Msg, CustomHint, CustomBanner);
   for (const auto &R : Related)
-    Err.withRelated(R.Loc, R.Description);
+    Err.withRelated(R);
   for (const auto &Fact : Hints.KnownTypes)
     Err.withKnownType(Fact);
   if (!Hints.ReceiverDecl.empty())
@@ -104,25 +105,37 @@ void unitTestErrorHandler(SourceLocation, const char *, const std::string &Msg,
 // ─── Constructors ─────────────────────────────────────────────────────────────
 
 TypeChecker::TypeChecker(const ResolverSymbolTable &RST)
-    : RST_(RST), ErrorHandler_(productionErrorHandler) {}
+    : TypeChecker(RST, productionErrorHandler) {}
 
 TypeChecker::TypeChecker(const ResolverSymbolTable &RST, ErrorHandler Handler)
-    : RST_(RST), ErrorHandler_(std::move(Handler)) {}
+    : RST_(RST), OwnModel_(Model() ? nullptr : std::make_unique<SemanticModel>()),
+      Model_(OwnModel_ ? OwnModel_.get() : Model()), ErrorHandler_(std::move(Handler)) {}
 
 
 void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
                            bool RecoverPerDeclaration) {
+  // DX-8: a declaration whose resolution failed is not checked (see
+  // Resolver::resolveAll()).
+  auto Failed = [](const ExprAST *N) {
+    return N && sem::fact(*N, SemanticModel::Fact::ResolutionFailed);
+  };
   if (!RecoverPerDeclaration) {
     for (const auto &Node : Nodes)
-      check(Node.get());
+      if (!Failed(Node.get()))
+        check(Node.get());
     checkSliceWrites(); // needs every body checked first -- see its comment
     return;
   }
 
+  // DX-8: statements in a body recover on their own too (visitBlock()).
+  const bool SavedRecoverStatements = RecoverStatements_;
+  RecoverStatements_ = true;
   // Per-top-level-node recovery (issue #246, opt-in) -- mirrors the
   // identical fix in Resolver::resolveAll() (ResolverCore.cpp); see that
   // function's own doc comment for the full save/restore rationale.
   for (const auto &Node : Nodes) {
+    if (Failed(Node.get()))
+      continue;
     const bool SavedRecoverActive = g_recoverActive;
     g_recoverActive = true;
     try {
@@ -145,6 +158,7 @@ void TypeChecker::checkAll(const std::vector<std::unique_ptr<ExprAST>> &Nodes,
     resetForRecovery();
   }
   g_recoverActive = SavedRecoverActive;
+  RecoverStatements_ = SavedRecoverStatements;
 }
 
 
@@ -157,13 +171,12 @@ void TypeChecker::check(ExprAST *Node) {
 // ─── Type query helpers ───────────────────────────────────────────────────────
 
 TurfTypePtr TypeChecker::getType(const ExprAST *Node) const {
-  auto It = NodeTypes_.find(Node);
-  return It != NodeTypes_.end() ? It->second : nullptr;
+  return Node ? Model_->typeOf(Node->getNodeID()) : nullptr;
 }
 
 
 bool TypeChecker::hasType(const ExprAST *Node) const {
-  return NodeTypes_.count(Node) > 0;
+  return Node && Model_->hasType(Node->getNodeID());
 }
 
 
@@ -171,7 +184,7 @@ void TypeChecker::setType(const ExprAST *Node, TurfTypePtr Ty) {
   assert(Node && "setType: null node");
   if (AnalysisFacts *F = Facts())
     F->noteType(Node->getNodeID(), Ty && Ty->isInt());
-  NodeTypes_[Node] = std::move(Ty);
+  Model_->setType(Node->getNodeID(), std::move(Ty));
 }
 
 
@@ -219,7 +232,7 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
       return;
     // A bare name that is not a variable (a function used as a value, an
     // `export immut` constant) has no declared type of its own to report.
-    if (!V->getResolvedSymbol())
+    if (!sem::getResolvedSymbol(*V))
       continue;
     TurfTypePtr Ty = getType(V);
     if (!Ty || Ty->isFunc())
@@ -235,7 +248,7 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
       continue;
     Hints.KnownTypes.push_back(
         Name + ": " + Ty->getName() +
-        (V->getResolvedSymbol()->WasGuessInferred
+        (sem::getResolvedSymbol(*V)->WasGuessInferred
              ? " (declared with 'guess': this type was inferred)"
              : ""));
   }
@@ -243,10 +256,27 @@ void TypeChecker::addIdentifierTypes(const ExprAST *E,
 
 std::string TypeChecker::hintForMismatch(const TurfType *A, const TurfType *B,
                                          const std::string &Default,
-                                         const TurfType *Dest) {
+                                         const TurfType *Dest) const {
   if ((A && A->isVoid()) || (B && B->isVoid()))
     return "Call the function as a statement of its own, or give it a return "
            "type and a `return`: a function declared `: void` gives back nothing.";
+  // A `!T` where a `T` is wanted: `to` cannot unwrap it, `recover` or `try` can.
+  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(A);
+      EU && Dest && !Dest->isErrorUnion() && EU->getSuccessType() &&
+      typesCompatible(EU->getSuccessType(), Dest)) {
+    const FuncDefExprAST *Fn = FuncStack_.empty() ? nullptr : FuncStack_.back();
+    const TurfType *Ret = Fn ? sem::returnType(*Fn) : nullptr;
+    const std::string Resolve = "resolve it with `recover`, e.g. `... recover produce " +
+                                (exampleValueOf(Dest).empty() ? std::string("<value>")
+                                                              : exampleValueOf(Dest)) +
+                                "`";
+    if (Ret && Ret->isErrorUnion())
+      return "This value can fail, and " + SpanLabels::aType(A) + " is not " +
+             SpanLabels::aType(Dest) + ": pass the error on with `try` (`try ...`), or " +
+             Resolve + ".";
+    return "This value can fail, and " + SpanLabels::aType(A) + " is not " +
+           SpanLabels::aType(Dest) + ": " + Resolve + ".";
+  }
   if (isCopyOut(A, Dest))
     return "Copy it out with `to`: " + SpanLabels::aType(A) + " refers to " +
            SpanLabels::aType(Dest) + " and is not one, and `x to " + Dest->getName() +
@@ -254,21 +284,71 @@ std::string TypeChecker::hintForMismatch(const TurfType *A, const TurfType *B,
   return Default;
 }
 
-std::string TypeChecker::hintForDeclarationMismatch(const std::string &Var,
-                                                     const TurfType *ValueTy,
-                                                     const std::string &ValueSpelling,
-                                                     const TurfType *Dest, bool Plural) const {
+std::string TypeChecker::exampleValueOf(const TurfType *T) const {
+  if (!T)
+    return "";
+  if (T->isInt() || T->isInt32())
+    return "0";
+  if (T->isDouble())
+    return "0.0";
+  if (T->isBool())
+    return "false";
+  if (T->isString())
+    return "\"\"";
+  if (T->isChar())
+    return "'\\0'";
+  if (const auto *A = dynamic_cast<const ArrayType *>(T)) {
+    const int N = A->getSize();
+    const std::string E = exampleValueOf(A->getElementType());
+    if (N <= 0 || N > 4 || E.empty())
+      return "";
+    std::string Out = "[";
+    for (int I = 0; I < N; ++I)
+      Out += (I ? ", " : "") + E;
+    return Out + "]";
+  }
+  if (T->isPointer() || T->isReference() || T->isNullableReference() || T->isFunc() ||
+      T->isErrorUnion() || T->isVoid())
+    return "";
+  // A struct or an enum may still be its spelling here (a NamedType).
+  TurfTypePtr Named = Symbols() ? Symbols()->LookupType(T->getName()) : nullptr;
+  const TurfType *R = Named ? Named.get() : T;
+  const std::string Bare = TypeIdentity::bareName(R->getName());
+  if (dynamic_cast<const TurfMachineType *>(R))
+    return "";
+  if (const auto *E = dynamic_cast<const TurfEnumType *>(R))
+    return E->getVariants().empty() ? "" : Bare + "::" + E->getVariants().front();
+  if (const auto *S = dynamic_cast<const TurfStructType *>(R))
+    return S->getTypeParams().empty() ? Bare + "::default()" : "";
+  return "";
+}
+
+std::string TypeChecker::hintForExpectedType(const std::string &Lead, const std::string &Verb,
+                                             const TurfType *ValueTy, const TurfType *Dest,
+                                             bool Plural) const {
   if (!ValueTy || !Dest || ValueTy->isVoid() || ValueTy->isNull() || ValueTy->isFunc() ||
-      ValueTy->isErrorUnion() || ValueSpelling.empty())
+      ValueTy->isErrorUnion())
     return "";
   const std::string D = Dest->getName();
-  std::string ValueSide;
+  const std::string Example = exampleValueOf(Dest);
+  std::string Want = Plural ? "write `" + D + "` values"
+                            : Verb + " " + SpanLabels::aType(Dest) + " value";
+  if (!Example.empty())
+    Want += ", such as `" + Example + "`";
   if (conversionExists(ValueTy, Dest))
-    ValueSide = Plural ? "convert each value with `to " + D + "`"
-                       : "convert the value with `to " + D + "`";
-  else
-    ValueSide = Plural ? "write `" + D + "` values" : "give it " + SpanLabels::aType(Dest) + " value";
-  return "Declare `" + Var + "` as `" + ValueSpelling + "`, or " + ValueSide + ".";
+    Want += Plural ? ", or convert each one with `to " + D + "`"
+                   : ", or convert this one with `to " + D + "`";
+  return Lead + ": " + Want + ".";
+}
+
+std::string TypeChecker::hintForDeclarationMismatch(const std::string &Var,
+                                                     const TurfType *ValueTy,
+                                                     const TurfType *Dest, bool Plural) const {
+  if (!Dest)
+    return "";
+  const std::string Lead = Plural ? "`" + Var + "` holds `" + Dest->getName() + "` values"
+                                  : "`" + Var + "` is " + SpanLabels::aType(Dest);
+  return hintForExpectedType(Lead, "give it", ValueTy, Dest, Plural);
 }
 
 bool TypeChecker::isCopyOut(const TurfType *Src, const TurfType *Dest) {
@@ -296,7 +376,7 @@ void TypeChecker::reportError(SourceLocation Loc, const char *Code,
   // types and the structs they are.
   SLM::DiagnosticHints H = Hints;
   if (H.Params.empty() && !FuncStack_.empty() && FuncStack_.back())
-    if (const auto *Def = FuncStack_.back()->getResolvedDef())
+    if (const auto *Def = sem::getResolvedDef(*FuncStack_.back()))
       for (const auto &P : Def->Params)
         H.Params.push_back(P.Name + ": " + (P.Type ? P.Type->getName() : "?"));
   if (OperandScope_) {
@@ -383,11 +463,12 @@ bool TypeChecker::checkUnsafeGate(const TurfType *T, SourceLocation Loc,
       "I cannot use the raw pointer type `" + T->getName() +
           "` outside an `unsafe` block.",
       {},
-      PtrTy && PtrTy->getPointee()->isVoid()
-          ? std::string("Wrap this in `unsafe { }`: an untyped pointer has no "
-                        "safe reference to use instead.")
-          : "Wrap this in `unsafe { }`, or use the safe reference `" + SuggestedRef +
-                "` if it is never null.",
+      RawPointerHintFor(Loc.Filename,
+                        PtrTy && PtrTy->getPointee()->isVoid()
+                            ? std::string("Wrap this in `unsafe { }`: an untyped pointer has no "
+                                          "safe reference to use instead.")
+                            : "Wrap this in `unsafe { }`, or use the safe reference `" +
+                                  SuggestedRef + "` if it is never null."),
       "");
   return true;
 }
@@ -404,7 +485,7 @@ static const char *const RawPointerSignatureHint =
 void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
   if (HasRawPointerCapability(Node.getLoc().Filename))
     return;
-  for (const auto &Param : Node.getParams()) {
+  for (const auto &Param : sem::params(Node)) {
     // The implicit `self` parameter (ParserDecl.cpp's ParseFuncDef()) is
     // always synthesized as a raw TurfPointerType(StructName), the same
     // "pass-by-reference" idiom this whole issue is narrowing everywhere
@@ -416,21 +497,23 @@ void TypeChecker::checkNoRawPointersInSignature(const FuncDefExprAST &Node) {
       continue;
     if (isRawPointer(Param.Type.get())) {
       reportError(
-          Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
-          "The parameter `" + Param.Name + "` of `" + Node.getName() +
+          Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
+          ErrCode::RawPointerOutsideUnsafe,
+          "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) +
               "` cannot have the raw pointer type `" + Param.Type->getName() + "`.",
           {},
-          RawPointerSignatureHint,
+          RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
           "");
     }
   }
-  if (isRawPointer(Node.getReturnType())) {
+  if (isRawPointer(sem::returnType(Node))) {
     reportError(
-        Node.getLoc(), ErrCode::RawPointerOutsideUnsafe,
-        "`" + Node.getName() + "` cannot return the raw pointer type `" +
-            Node.getReturnType()->getName() + "`.",
+        Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+        ErrCode::RawPointerOutsideUnsafe,
+        "`" + sem::functionName(Node) + "` cannot return the raw pointer type `" +
+            sem::returnType(Node)->getName() + "`.",
         {},
-        RawPointerSignatureHint,
+        RawPointerHintFor(Node.getLoc().Filename, RawPointerSignatureHint),
         "");
   }
 }
@@ -602,10 +685,10 @@ TypeChecker::tryFoldUntypedIntConstant(const ExprAST *E, bool IsTopLevel) {
   // the same conversion at Codegen time.
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
     const std::string *Digits = nullptr;
-    if (VE->ResolvedConstant && VE->ResolvedConstant->Type &&
-        VE->ResolvedConstant->Type->isNamed("int")) {
-      Digits = &VE->ResolvedConstant->IntVal;
-    } else if (const VariableSymbol *VS = VE->getResolvedSymbol()) {
+    if (sem::resolvedConstant(*VE) && sem::resolvedConstant(*VE)->Type &&
+        sem::resolvedConstant(*VE)->Type->isNamed("int")) {
+      Digits = &sem::resolvedConstant(*VE)->IntVal;
+    } else if (const VariableSymbol *VS = sem::getResolvedSymbol(*VE)) {
       if (VS->IsImmutable && VS->HasFoldedIntConstant)
         Digits = &VS->FoldedIntConstant;
     }
@@ -645,6 +728,9 @@ void TypeChecker::checkLiteralRepresentable(const ExprAST *ValueExpr,
   llvm::SmallString<48> S;
   V.toString(S, 10, /*Signed=*/true);
   std::string ExactStr = S.str().str();
+  // The primary span is the literal itself, not the declaration it sits in.
+  if (ValueExpr->getSpan().Line > 0)
+    Loc = ValueExpr->getSpan();
 
 #ifndef TYPECHECKER_NO_ERRORS
   if (IsInt) {
@@ -710,9 +796,7 @@ bool TypeChecker::arrayLiteralWidensToNullableRefs(const ExprAST *Val,
   // Codegen builds the literal from its CachedType: `null[n]` has no
   // pointer element type of its own.
   auto Widened = makeArrayType(L->getElementTypePtr(), L->getSize());
-  auto *Lit = const_cast<ArrayLiteralExprAST *>(
-      static_cast<const ArrayLiteralExprAST *>(Val));
-  Lit->CachedType = Widened;
+  sem::setTypeFor(*Val, SemanticModel::TypeRole::Literal, Widened);
   setType(Val, Widened);
   return true;
 }
@@ -732,7 +816,7 @@ bool TypeChecker::nullablePlaceNarrows(const ExprAST *Val, const TurfType *Dest)
       !typesCompatible(S->getPointee().get(), D->getPointee().get()) ||
       !typesCompatible(D->getPointee().get(), S->getPointee().get()))
     return false;
-  const_cast<ExprAST *>(Val)->NeedsNonNull = true;
+  markNeedsNonNull(Val->getNodeID());
   return true;
 }
 
@@ -803,11 +887,17 @@ bool TypeChecker::inferArithmeticType(SourceLocation Loc, int Op,
     // this call passed an int. Naming both possibilities here avoids the
     // false impression that no '+' overload exists at all when one
     // actually does, just not for this exact pairing.
+    // The result type is the operator's to choose; the struct operand's own
+    // type is the likeliest, and a real type reads better than a placeholder.
+    const std::string Result = (LhsTy->isStruct() ? LhsTy : RhsTy)->getName();
+    const bool Numeric = (LhsTy->isInt() || LhsTy->isDouble() || RhsTy->isInt() ||
+                          RhsTy->isDouble());
     Hint = "Declare `operator " + OpToDisplayString(Op) + "(a: " +
-           LhsTy->getName() + ", b: " + RhsTy->getName() +
-           "): T { ... }`, or make the operands match an existing overload's "
-           "parameter types exactly: an operator never converts an `int` to a "
-           "`double`.";
+           LhsTy->getName() + ", b: " + RhsTy->getName() + "): " + Result +
+           " { ... }`, or make the operands match an existing overload's "
+           "parameter types exactly" +
+           std::string(Numeric ? ": an operator never converts an `int` to a `double`."
+                               : ".");
   }
   reportError(Loc,
               codeForMismatch(LhsTy, RhsTy, ErrCode::ArithmeticOperand),
@@ -968,11 +1058,28 @@ TurfTypePtr TypeChecker::inferRelationalType(SourceLocation Loc, int Op,
   if (LhsTy->isNumeric() && RhsTy->isNumeric())
     return TurfBool();
 
+  // #337: two values of one type that has no order get a hint about that
+  // type; converting with `to` only helps operands of different types.
+  std::string OrderHint =
+      "Compare two operands of the same type, converting one with `to` where they differ.";
+  if (LhsTy->getName() == RhsTy->getName()) {
+    const std::string OpText = OpToDisplayString(Op);
+    if (const auto *ST = defaultStructOf(LhsTy)) {
+      const std::string Field = ST->getFields().empty() ? "" : ST->getFields().front().Name;
+      OrderHint = (Field.empty() ? std::string("Order by a field")
+                                 : "Order by a field, e.g. `a." + Field + " " + OpText + " b." +
+                                       Field + "`") +
+                  ", or declare `operator " + OpText + "(a: " + ST->getName() + ", b: " +
+                  ST->getName() + "): bool` for `" + ST->getName() + "`.";
+    } else {
+      OrderHint = "Only numbers, `char`s, `string`s and types that declare `operator " + OpText +
+                  "` have an order; compare something of one of those types instead.";
+    }
+  }
   reportError(Loc, ErrCode::InvalidComparison,
               "I cannot compare " + SpanLabels::aType(LhsTy) + " with " +
                        SpanLabels::aType(RhsTy) + " using `" +
                        OpToDisplayString(Op) + "`.",
-              {}, "Compare two operands of the same type, converting one with "
-                  "`to` where they differ.");
+              {}, OrderHint);
   return TurfBool(); // continue with bool
 }

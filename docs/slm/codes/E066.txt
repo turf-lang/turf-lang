@@ -23,6 +23,7 @@ FIX:
   Read the message carefully -- it names the two concrete types (or the specific
   structural issue, e.g. which enum variant wasn't handled) involved. Make
   the value's actual type match what was expected, or fix the declared
-  type if IT was actually the mistake. For a declaration the hint names both
-  ("Declare `n` as `bool`, or give it an `int` value"): decide from the
-  surrounding code which side is wrong, and change only that side.
+  type if IT was actually the mistake. The hint goes by the declared type
+  ("`n` is an `int`: give it an `int` value, such as `0`"): prefer a value of
+  that type, and change the declaration only when the surrounding code shows
+  it is the wrong side.

@@ -56,6 +56,12 @@ public:
    */
   bool isKnownStruct(const std::string &Name) const;
 
+  /// F-S3b: true if the struct registered as @p Name is the declaration at
+  /// @p Loc -- the first one, which a second declaration of the same name
+  /// (E034) never replaces. Pass 1b and visitStructDecl() ask before they
+  /// register a declaration's resolved fields.
+  bool isStructDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const;
+
   /**
    * @brief Return all registered struct names (sorted).
    * Used as the candidate list for Damerau-Levenshtein suggestions when an
@@ -89,6 +95,13 @@ public:
                     std::shared_ptr<TurfUserErrorType> ET,
                     const std::string &ModuleName = "");
   std::shared_ptr<TurfUserErrorType> lookupErrorType(const std::string& Name) const;
+  /// F-S3b: @p ET, the error type with its payload types resolved, replaces
+  /// the one registered as @p Name, when the declaration at @p Loc is the one
+  /// registered (never for a duplicate). False otherwise.
+  bool replaceErrorType(const std::string &Name, ResolverSourceLocation Loc,
+                        std::shared_ptr<TurfUserErrorType> ET);
+  /// Whether the declaration at @p Loc is the one registered as @p Name.
+  bool isErrorTypeDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const;
   bool isErrorTypeName(const std::string& Name) const;
   std::vector<std::string> getAllErrorTypeNames() const;
 

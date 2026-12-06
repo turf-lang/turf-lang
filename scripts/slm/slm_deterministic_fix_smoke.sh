@@ -11,7 +11,7 @@
 #      names, and the program --smart-write-fix writes compiles AND runs to
 #      exit 0 (the test runner analyses the fixed program; it never builds it).
 #   2. With --smart, the same fix is printed and the model is never asked: no
-#      `[Model Suggestion]`, and the compile finishes well under the time a
+#      `✦ The model suggests`, and the compile finishes well under the time a
 #      model takes just to load.
 #   3. A clean compile never enters the fix path (TURF_FIX_DEBUG=1 prints a
 #      `[fix]` line for every fix it checks).
@@ -94,7 +94,7 @@ for file in "${FIXTURES[@]}"; do
     grep -qxF "  Fix: $fix" <<<"$plain" || { echo -e "${RED}✗${RESET} $file -- no 'Fix: $fix' without --smart"; ok=0; }
     grep -qxF "  Fix: $fix" <<<"$smart" || { echo -e "${RED}✗${RESET} $file -- no 'Fix: $fix' with --smart"; ok=0; }
   done
-  if grep -qF "[Model Suggestion]" <<<"$smart"; then
+  if grep -qF "✦ The model suggests" <<<"$smart"; then
     echo -e "${RED}✗${RESET} $file -- --smart asked the model although the compiler had a fix"
     ok=0
   fi

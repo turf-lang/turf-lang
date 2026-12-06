@@ -369,6 +369,109 @@ What can be used as a value:
   }
   ```
 
+### Lambdas
+
+`fn(params): R { body }` written where a value goes is a **lambda**: a
+function with no name. Its parameters and return type are written as in a
+declaration, and its body is a block with `return` statements, as any
+function's is. Its value is a function value like a named function's: store
+it, pass it, return it, or call it where it is written.
+
+```turflang
+fn apply(f: fn(int): int, x: int): int { return f(x); }
+
+fn adder(): fn(int): int {
+    return fn(x: int): int { return x + 100; };
+}
+
+fn main(): int {
+    immut twice = fn(x: int): int { return x * 2; };
+    printline(twice(4));                                     // 8
+    printline(apply(fn(x: int): int { return x - 1; }, 4)); // 3
+    printline(adder()(1));                                   // 101
+
+    mut ops: (fn(int): int)[2] = [twice, fn(x: int): int { return x * x; }];
+    printline(ops[1](5));                                    // 25
+    return 0;
+}
+```
+
+- **A lambda captures what it uses.** A local or parameter of the function
+  around it, `self` included, that the lambda's body names is captured: the
+  lambda keeps its own copy, taken when the lambda's expression is evaluated.
+  The lambda can be returned, stored and called after that function has
+  returned:
+
+  ```turflang
+  fn make_adder(n: int): fn(int): int {
+      return fn(x: int): int { return x + n; };
+  }
+
+  fn main(): int {
+      immut add5 = make_adder(5);
+      mut k = 3;
+      immut times = fn(x: int): int { return x * k; };
+      k = 100;
+      printline(add5(1));   // 6
+      printline(times(2));  // 6: `times` copied `k` when it was made
+      return 0;
+  }
+  ```
+
+  A value is copied as an assignment copies it: a number, a struct or a
+  fixed array is the lambda's own, and a reference, a collection or a string
+  still names the same object. A lambda inside another lambda can capture the
+  outer lambda's locals and what it captured.
+- **A captured name cannot be assigned.** `count = count + 1` in the lambda
+  is `E198`, and so is a write into a captured struct or array: it would
+  change only the lambda's copy. Write through a captured reference or
+  collection instead, which is the same object outside the lambda:
+
+  ```turflang
+  import list::List;
+
+  struct Counter { n: int }
+
+  fn main(): int {
+      mut count: &Counter = heap(Counter::default());
+      mut seen: List<int> = List::default();
+      immut bump = fn(x: int): void {
+          count.n = count.n + 1;
+          seen.push(x);
+      };
+      bump(4);
+      bump(5);
+      printline(count.n);       // 2
+      printline(seen.length()); // 2
+      return 0;
+  }
+  ```
+
+  A write through an `immut` local's reference is refused as it is outside
+  the lambda (`E060`).
+- **No reference to local storage.** Capturing `&local` (or a value holding
+  one) is `E199`, as is capturing a `T[]` parameter: either could outlive the
+  storage it points into. Use `heap(...)` and capture that reference.
+- **No type parameters of its own.** `fn<T>(...)` is `E108`; write a named
+  generic function and use its name. A lambda written inside a generic
+  function can use that function's type parameters, and each instantiation of
+  the function gets its own copy of the lambda.
+- **No name.** A lambda cannot call itself; write a named function for
+  recursion. A diagnostic about a lambda calls it "the lambda at line LINE",
+  the line its `fn` is on ("I found a path through the lambda at line 7 that
+  ends without returning a result").
+- **Equality.** Two function values are equal when they run the same code
+  with the same captured values: a named function equals itself, and each
+  evaluation of a lambda that captures makes a new set, so two such closures
+  are equal only when one is a copy of the other. A function value can be a
+  `Set` element or a `Map` key. Its type is its function type, `fn(int): int`,
+  whether it captures or not.
+- **C gets one pointer.** A named function or a lambda that captures nothing
+  can be passed to an `extern fn` that takes a function type (see
+  [Callbacks](ffi_and_unsafe.md#8-callbacks)). A lambda that captures, written
+  in that call, is `E200`; one passed through a variable or parameter stops
+  the program with a panic when the call runs.
+
 ---
 
 ## 3. UFCS: calling a function as a method
@@ -855,9 +958,9 @@ fn misspelt_outcome(): void {
 }
 ```
 
-The message names the rule: `` `x` is not an outcome of `@test` ``, `` `compile_error` is an outcome, and an outcome is the first argument ``, `` `E999` is not a code the compiler has ``, `` `E172` is a warning's code, not an error's `` (and the reverse),
-`` A test takes no parameters ``, `` A test returns `void` or `!void`, not `int` ``,
-`` I cannot use a method as a test, because `@test` marks a top-level function ``, `` I cannot use `main` as a test, because it is the program's entry point ``, `` `@test` has no option `retries:` ``, `` `@test` has `skip:` twice ``, `` `timeout:` takes a whole number of milliseconds greater than 0 ``, `` `256` is not an exit status ``, `` A function has one `@test` ``, `` A test with an `error` outcome returns `!void` ``, `` The error type `T` has no variant `V` `` and
+The message names the rule and the hint shows the form to write: `` I do not know the `@test` outcome `x` ``, `` I found the outcome `compile_error` after the first argument, and an outcome comes first ``, `` I do not know the code `E999` ``, `` I expected an error's code after `compile_error`, and `E172` is a warning's `` (and the reverse),
+`` I cannot call a test that takes parameters ``, `` I cannot run a test that returns `int` ``,
+`` I cannot use a method as a test, because `@test` marks a top-level function ``, `` I cannot use `main` as a test, because it is the program's entry point ``, `` I do not know the `@test` option `retries:` ``, `` I found `skip:` twice in this `@test` ``, `` I expected a whole number of milliseconds greater than 0 after `timeout:` ``, `` I cannot use `256` as an exit status ``, `` I found more than one `@test` on this function ``, `` I expected a test with an `error` outcome to return `!void` ``, `` The error type `T` has no variant `V` `` and
 `` I cannot use `T` in `@test`, because it is not an error type ``. A `@test` function nested inside another function is
 `E038`; a call to a test is `E173`.
 
@@ -1288,6 +1391,10 @@ arguments is an error.
 | Wrong number of arguments | `E044` | `f` takes N arguments, and this call passes M |
 | No overload accepts the argument types | `E056` | No overload of `f` takes the argument types (...) |
 | Unknown function | `E041` | I cannot find a function named `f` |
+| Assigning to a variable a lambda captured | `E198` | I cannot change `k` in this lambda, because the lambda has its own copy of it, made when the lambda was created |
+| A lambda captures `&local` or a `T[]` | `E199` | I cannot let this lambda capture `r`, because it refers to this function's own local storage, and the lambda can outlive this function |
+| A capturing lambda passed to an `extern fn` | `E200` | I cannot pass this lambda to the C function `qsort`, because it captures `sign`, and C calls a function pointer with no place for captured values |
+| `fn<T>(...)`, a generic lambda | `E108` | I cannot give a lambda type parameters, so `fn<T>(...)` needs a name |
 | Overloaded name used as a value | `E125` | I cannot use `f` as a function value, because it is overloaded and has no single signature |
 | `m::f` or `T::method` used as a value | `E137` | I cannot use `io::printline` as a value, because a qualified function name can only be called |
 | Two UFCS candidates match equally | `E125` | More than one visible function `f` takes this receiver, so I cannot choose one |

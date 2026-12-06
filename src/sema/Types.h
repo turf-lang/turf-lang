@@ -92,8 +92,8 @@ inline std::string bareName(const std::string &Id) {
   return P == std::string::npos ? Id : Id.substr(P + 2);
 }
 /// True for a string that can only be an identity, never a source spelling
-/// (a spelling's qualifier lives in NamedType/GenericType::getModule(), never
-/// inside the name itself).
+/// (a spelling's qualifier is NamedTypeRepr::module(), never inside the name
+/// itself).
 inline bool isModuleQualified(const std::string &Id) {
   return Id.find("::") != std::string::npos;
 }
@@ -113,6 +113,17 @@ inline std::string llvmName(const std::string &Id) {
   return S;
 }
 } // namespace TypeIdentity
+
+// ─── Interning ────────────────────────────────────────────────────────────────
+
+/// F-S3b: the key every structural type's constructor takes, which only the
+/// TypeTable can make -- so a structural type is built by TypeTable, once per
+/// distinct structure, and never by `std::make_shared` anywhere else. See
+/// TypeTable at the end of this file.
+class TypeTableKey {
+  TypeTableKey() = default;
+  friend class TypeTable;
+};
 
 // ─── Base class ───────────────────────────────────────────────────────────────
 
@@ -148,8 +159,8 @@ public:
 
   /// True for the `guess` placeholder (SEM-003) -- the type ParseType()
   /// produces for `: guess` or an omitted annotation, before the
-  /// TypeChecker replaces it with the initializer's real type
-  /// (VarDeclExprAST::setTypePtr()). A `guess`-typed node reaching Codegen
+  /// TypeChecker records the initializer's real type as the declaration's
+  /// (VarDeclExprAST::setResolvedType(), in the SemanticModel). A `guess`-typed node reaching Codegen
   /// would mean the TypeChecker skipped inference (a compiler bug); unlike
   /// F-GEN-2's TurfGenericParamType, this has no dedicated Codegen assert
   /// because a `guess` that failed to resolve always already raised a hard
@@ -157,6 +168,10 @@ public:
   /// any errored program (see main.cpp's own comment above its TypeChecker
   /// pass, "Codegen must never run on" an errored compile).
   virtual bool isGuess()  const { return false; }
+
+  /// True for the undecided type (DX-8): an expression or variable whose
+  /// type an earlier error left undecided. See `UndecidedType`.
+  virtual bool isUndecided() const { return false; }
 
   /// True for any numeric type (int, int32, double).
   virtual bool isNumeric() const { return isInt() || isDouble(); }
@@ -239,8 +254,11 @@ public:
   // ── Structural equivalence ───────────────────────────────────────────────
 
   /// Two types are equivalent when they represent the same source-level type.
+  /// Two structural types of the same structure are one object (TypeTable,
+  /// F-S3b), so the same pointer is the quick yes; the comparison below
+  /// stays for a type that is not interned (a struct's registry entry).
   virtual bool isEquivalent(const TurfType *Other) const {
-    return Other && getName() == Other->getName();
+    return Other == this || (Other && getName() == Other->getName());
   }
 };
 
@@ -372,8 +390,9 @@ public:
  * identical AST shape (§11.2). It is a pure placeholder, never a real type
  * for anything downstream of the TypeChecker: `TypeChecker::visitVarDecl`
  * infers the real type from the (already-checked) initializer and
- * overwrites both `VarDeclExprAST::Type` (via `setTypePtr()`) and the
- * declaration's own `VariableSymbol::Type` in place -- the same
+ * records it as the declaration's type (`setResolvedType()`, in the
+ * SemanticModel) and overwrites the declaration's own
+ * `VariableSymbol::Type` in place -- the same
  * "placeholder now, refine later" contract `ForEachExprAST`'s loop
  * variable and a plain-variable-declaration's `NamedType` already use
  * (see `Resolver::visitForEach`'s and `TypeChecker::visitVarDecl`'s own
@@ -385,6 +404,24 @@ class GuessType : public TurfType {
 public:
   std::string getName() const override { return "guess"; }
   bool isGuess() const override { return true; }
+};
+
+// ─── UndecidedType (DX-8) ───────────────────────────────────────────────────
+
+/**
+ * @brief The type of a variable whose declaration stopped at an error
+ * (`immut a = missing;`), so one mistake is reported once.
+ *
+ * Compatible with every type (typesCompatible()), and a diagnostic that would
+ * name it is a consequence of the first error: DiagnosticEngine::add() drops
+ * every diagnostic whose text contains kSpelling. Never reaches Codegen, which
+ * does not run after an error.
+ */
+class UndecidedType : public TurfType {
+public:
+  static constexpr const char *kSpelling = "{undecided}";
+  std::string getName() const override { return kSpelling; }
+  bool isUndecided() const override { return true; }
 };
 
 // ─── Null type ────────────────────────────────────────────────────────────────
@@ -416,15 +453,18 @@ public:
   bool isNamed(const std::string &N) const override { return N == "ptr"; }
 };
 
-// ─── NamedType (legacy + user-defined struct names) ──────────────────────────
+// ─── NamedType (user-defined type names) ─────────────────────────────────────
 
 /**
- * @brief A type identified only by its string name.
+ * @brief A type named by its TypeIdentity: a struct, enum or error type
+ *        (`Node`, `json::Node`).
  *
- * Used for:
- *  - User-defined struct types (until they are registered as TurfStructType).
- *  - The legacy `void*` pointer spelling used in some Codegen paths.
- *  - Any type the parser encounters before it is resolved.
+ * Semantic only (F-S3b): the name is the identity the Resolver resolved a
+ * spelling to, never the spelling -- that is the TypeRepr on the AST
+ * (frontend/TypeRepr.h). The one exception is a name nothing could resolve,
+ * which a diagnostic has already reported: it keeps the name as written, so
+ * the messages that follow still say it. A type parameter is a
+ * TurfGenericParamType, never a NamedType.
  *
  * New code should prefer the explicit subclasses (IntType, etc.) over
  * constructing a NamedType.  The factory functions (TurfInt(), etc.) already
@@ -432,49 +472,16 @@ public:
  */
 class NamedType : public TurfType {
   std::string Name;
-  // The `Module` in `Module::Name` as SPELLED (empty if unqualified). Not
-  // part of identity by itself: once the Resolver has resolved this
-  // reference (resolveTo()), Name holds the full TypeIdentity and this field
-  // is kept only as a record of what the source wrote.
-  std::string Module;
-  // FDN-003: set once the Resolver has turned the spelling into a
-  // TypeIdentity. Needed because a main-file type's identity is its bare
-  // name, indistinguishable by text from an unresolved spelling -- and a
-  // monomorphized clone is re-resolved in its TEMPLATE's module, where a
-  // substituted main-file `Node` must not be re-read as that module's own
-  // `Node` (resolveMonomorphizedClone(), Resolver.h).
-  bool Resolved = false;
 
 public:
-  explicit NamedType(std::string N, std::string M = "")
-      : Name(std::move(N)), Module(std::move(M)) {}
+  NamedType(TypeTableKey, std::string N) : Name(std::move(N)) {}
   std::string getName() const override { return Name; }
-  const std::string &getModule() const { return Module; }
   bool isNamed(const std::string &N) const override { return Name == N; }
   bool isVoid() const override { return Name == "void"; }
-
-  bool isResolvedIdentity() const {
-    return Resolved || TypeIdentity::isModuleQualified(Name);
-  }
-  /// Mutates in place: a parsed NamedType is owned by exactly one source
-  /// occurrence (ParseType() never shares one), and every holder of this
-  /// pointer -- the AST node, the parse-time TurfStructType copy of a field
-  /// list, a ResolverFunctionSymbol's captured signature -- must see the
-  /// identity, not just the one the Resolver happened to reach it through.
-  void resolveTo(std::string Identity) {
-    Name = std::move(Identity);
-    Resolved = true;
-  }
 };
 
-/// A NamedType that already holds a TypeIdentity -- for types synthesized
-/// after resolution (a `Type::new(...)` call's result type, a monomorphized
-/// `self`), which must never be re-resolved against a different module.
-inline std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity) {
-  auto NT = std::make_shared<NamedType>(Identity);
-  NT->resolveTo(std::move(Identity));
-  return NT;
-}
+/// The NamedType of @p Identity (TypeTable::named()).
+std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity);
 
 // ─── ArrayType ────────────────────────────────────────────────────────────────
 
@@ -495,9 +502,9 @@ class ArrayType : public TurfType {
 public:
   static constexpr int kSymbolicSize = -2;
 
-  ArrayType(TurfTypePtr Elem, int Sz = -1)
+  ArrayType(TypeTableKey, TurfTypePtr Elem, int Sz)
       : ElementType(std::move(Elem)), Size(Sz) {}
-  ArrayType(TurfTypePtr Elem, std::string SizeParamName)
+  ArrayType(TypeTableKey, TurfTypePtr Elem, std::string SizeParamName)
       : ElementType(std::move(Elem)), Size(kSymbolicSize),
         SizeParam(std::move(SizeParamName)) {}
 
@@ -549,6 +556,7 @@ public:
   bool isArray() const override { return true; }
 
   bool isEquivalent(const TurfType *Other) const override {
+    if (Other == this) return true;
     auto *OtherArr = dynamic_cast<const ArrayType *>(Other);
     if (!OtherArr) return false;
     return Size == OtherArr->Size && SizeParam == OtherArr->SizeParam &&
@@ -572,7 +580,7 @@ class TurfPointerType : public TurfType {
   TurfTypePtr Pointee;
 
 public:
-  explicit TurfPointerType(TurfTypePtr Pointee) : Pointee(std::move(Pointee)) {}
+  TurfPointerType(TypeTableKey, TurfTypePtr Pointee) : Pointee(std::move(Pointee)) {}
 
   std::string getName() const override {
     return Pointee->getName() + "*";
@@ -604,8 +612,8 @@ public:
  */
 class TurfReferenceType : public TurfPointerType {
 public:
-  explicit TurfReferenceType(TurfTypePtr Pointee)
-      : TurfPointerType(std::move(Pointee)) {}
+  TurfReferenceType(TypeTableKey K, TurfTypePtr Pointee)
+      : TurfPointerType(K, std::move(Pointee)) {}
 
   // A reference to an array prints as `&(N[2])`, so it never reads like the
   // array of references `(&N)[2]` (turf-fuzz: both used to print `&N[2]`).
@@ -672,8 +680,8 @@ public:
  */
 class TurfNullableReferenceType : public TurfPointerType {
 public:
-  explicit TurfNullableReferenceType(TurfTypePtr Pointee)
-      : TurfPointerType(std::move(Pointee)) {}
+  TurfNullableReferenceType(TypeTableKey K, TurfTypePtr Pointee)
+      : TurfPointerType(K, std::move(Pointee)) {}
 
   std::string getName() const override {
     if (getPointee()->isArray())
@@ -699,7 +707,7 @@ class TurfGenericParamType : public TurfType {
   std::string Name;
 
 public:
-  explicit TurfGenericParamType(std::string N) : Name(std::move(N)) {}
+  TurfGenericParamType(TypeTableKey, std::string N) : Name(std::move(N)) {}
   std::string getName()        const override { return Name; }
   bool isGenericParam()        const override { return true; }
 };
@@ -717,7 +725,7 @@ class TurfSizeValueType : public TurfType {
   int Value;
 
 public:
-  explicit TurfSizeValueType(int V) : Value(V) {}
+  TurfSizeValueType(TypeTableKey, int V) : Value(V) {}
   int getValue() const { return Value; }
   std::string getName() const override { return std::to_string(Value); }
   std::string getMangledName() const override { return "n" + std::to_string(Value); }
@@ -738,39 +746,15 @@ public:
  */
 class GenericType : public TurfType {
 protected:
-  std::string            BaseName;   ///< "list", "map", etc.
+  std::string            BaseName;   ///< the base's TypeIdentity: "List", "json::Map", ...
   std::vector<TurfTypePtr> TypeArgs; ///< [int], [string, int], etc.
-  // The `Module` in `Module::BaseName<...>` as spelled (empty if
-  // unqualified) -- same role as NamedType::Module, see its doc comment.
-  std::string Module;
-  // FDN-003: BaseName holds a TypeIdentity -- same role as
-  // NamedType::Resolved, see its doc comment.
-  bool BaseResolved = false;
 
 public:
-  GenericType(std::string Base, std::vector<TurfTypePtr> Args, std::string Mod = "")
-      : BaseName(std::move(Base)), TypeArgs(std::move(Args)), Module(std::move(Mod)) {}
+  GenericType(TypeTableKey, std::string Base, std::vector<TurfTypePtr> Args)
+      : BaseName(std::move(Base)), TypeArgs(std::move(Args)) {}
 
-  const std::string &getModule() const { return Module; }
-
-  bool isBaseResolved() const {
-    return BaseResolved || TypeIdentity::isModuleQualified(BaseName);
-  }
-  /// In place, for the same reason as NamedType::resolveTo().
-  void resolveBaseTo(std::string Identity) {
-    BaseName = std::move(Identity);
-    BaseResolved = true;
-  }
-  /// The same instantiation with different type arguments. Every rebuild of
-  /// a GenericType from an existing one goes through here so the resolved
-  /// base identity is never dropped on the floor (a rebuilt base that lost
-  /// it would be re-resolved -- possibly to another module's same-named
-  /// type -- the next time a clone is resolved).
-  std::shared_ptr<GenericType> withTypeArgs(std::vector<TurfTypePtr> NewArgs) const {
-    auto GT = std::make_shared<GenericType>(BaseName, std::move(NewArgs), Module);
-    GT->BaseResolved = BaseResolved;
-    return GT;
-  }
+  /// The same instantiation with different type arguments.
+  std::shared_ptr<GenericType> withTypeArgs(std::vector<TurfTypePtr> NewArgs) const;
 
   std::string getName() const override {
     std::string S = BaseName + "<";
@@ -821,24 +805,31 @@ struct VisibilityMark {
   SourceLocation Loc; ///< of the `pub`/`public` token; {0,0} when not written
 };
 
-struct StructField {
+/// One field of a struct: on the declaration its type is syntax (WrittenField,
+/// a TypeRepr), on the registered TurfStructType what it resolved to
+/// (StructField, a TurfType) -- F-S3b. The rest is the same in both.
+template <class TypeT> struct BasicStructField {
   std::string Name;
-  TurfTypePtr Type;
+  TypeT Type;
   // Source spans for the field's NAME and declared TYPE tokens respectively
-  // (`x` and `int` in `x: int`). Added for tooling (LSP semantic tokens /
-  // hover on a struct field) -- TurfType itself has no source location of
-  // its own (a type is a semantic value object, possibly shared across
-  // unrelated occurrences), so the span has to live on the syntactic site
-  // that names it instead. Default {0,0} for the handful of StructFields
-  // built without a real parse (e.g. by code paths other than
-  // Parser::ParseStructDecl(), if any exist).
+  // (`x` and `int` in `x: int`). For tooling (LSP semantic tokens / hover on
+  // a struct field): a TurfType has no source location of its own (a type is
+  // a semantic value object, shared across unrelated occurrences), so the
+  // span lives on the syntactic site that names it. Default {0,0} for a
+  // field built without a real parse.
   SourceLocation NameLoc;
   SourceLocation TypeLoc;
   /// LEC-002: private unless written `pub` -- even inside a `pub struct`
   /// (FREEZE.md §6.15). Trailing member with a default, so every existing
-  /// aggregate-initialised StructField still compiles as private.
+  /// aggregate-initialised field still compiles as private.
   VisibilityMark Vis;
+
+  /// The same field with its type replaced.
+  template <class OtherT> BasicStructField<OtherT> withType(OtherT NewType) const {
+    return {Name, std::move(NewType), NameLoc, TypeLoc, Vis};
+  }
 };
+using StructField = BasicStructField<TurfTypePtr>;
 
 /**
  * @brief A user-defined aggregate (struct) type.
@@ -948,23 +939,26 @@ public:
 // ─── TurfUserErrorType ────────────────────────────────────────────────────────
 
 /// One declared field of an error variant's payload: `path: string` in
-/// `NotFound(path: string)` (LEC-004, FREEZE.md §6.18). The type is shared
-/// (not copied) between the declaration node and every registered
-/// TurfUserErrorType, so the Resolver's in-place spelling -> identity rewrite
-/// (NamedType::resolveTo()) is seen by all of them -- the same arrangement a
+/// `NotFound(path: string)` (LEC-004, FREEZE.md §6.18). On the declaration
+/// node the type is syntax (a TypeRepr); the registered TurfUserErrorType
+/// holds what it resolved to, which the Resolver builds and registers
+/// (Resolver::registerResolvedPayloads(), F-S3b) -- the same arrangement a
 /// struct's field types have.
-struct ErrorPayloadField {
+template <class TypeT> struct BasicErrorPayloadField {
     std::string    Name;
-    TurfTypePtr    Type;
+    TypeT          Type;
     SourceLocation Loc;
+    SourceLocation TypeLoc; ///< where the field's type is written
 };
 
 /// One variant of an error type, with its (possibly empty) payload fields.
-struct ErrorVariantInfo {
-    std::string                   Name;
-    std::vector<ErrorPayloadField> Fields;
-    SourceLocation                Loc;
+template <class TypeT> struct BasicErrorVariantInfo {
+    std::string                                Name;
+    std::vector<BasicErrorPayloadField<TypeT>> Fields;
+    SourceLocation                             Loc;
 };
+using ErrorPayloadField = BasicErrorPayloadField<TurfTypePtr>;
+using ErrorVariantInfo = BasicErrorVariantInfo<TurfTypePtr>;
 
 /**
  * @brief A user-declared `error Name { Variant, Variant(field: T, ...) }` type
@@ -1032,7 +1026,7 @@ class TurfErrorUnionType : public TurfType {
     TurfTypePtr SuccessType_;
 
 public:
-    explicit TurfErrorUnionType(TurfTypePtr SuccessType) : SuccessType_(std::move(SuccessType)) {}
+    TurfErrorUnionType(TypeTableKey, TurfTypePtr SuccessType) : SuccessType_(std::move(SuccessType)) {}
 
     std::string getName() const override { return "!" + SuccessType_->getName(); }
     bool isErrorUnion() const override { return true; }
@@ -1066,7 +1060,7 @@ class FuncType : public TurfType {
   std::vector<TurfTypePtr> ParamTypes_;
 
 public:
-  FuncType(TurfTypePtr ReturnType, std::vector<TurfTypePtr> ParamTypes)
+  FuncType(TypeTableKey, TurfTypePtr ReturnType, std::vector<TurfTypePtr> ParamTypes)
       : ReturnType_(std::move(ReturnType)), ParamTypes_(std::move(ParamTypes)) {}
 
   std::string getName() const override {
@@ -1094,6 +1088,8 @@ public:
   const std::vector<TurfTypePtr> &getParamTypes() const { return ParamTypes_; }
 
   bool isEquivalent(const TurfType *Other) const override {
+    if (Other == this)
+      return true;
     const auto *OtherFT = dynamic_cast<const FuncType *>(Other);
     if (!OtherFT || ParamTypes_.size() != OtherFT->ParamTypes_.size())
       return false;
@@ -1142,6 +1138,8 @@ TurfTypePtr TurfPtr();
 TurfTypePtr TurfAnyError();
 /// The `guess` placeholder singleton (SEM-003) -- see `GuessType`'s doc comment.
 TurfTypePtr TurfGuess();
+/// The undecided type singleton (DX-8) -- see `UndecidedType`'s doc comment.
+TurfTypePtr TurfUndecided();
 /** @} */
 
 // ─── Array helper functions ───────────────────────────────────────────────────
@@ -1167,5 +1165,42 @@ bool typesCompatible(const TurfType *From, const TurfType *To);
 inline std::string turfTypeName(const TurfType *T) {
   return T ? T->getName() : "unknown";
 }
+
+// ─── TypeTable ────────────────────────────────────────────────────────────────
+
+/**
+ * @brief The interned structural types (F-S3b stage 2, issue #375).
+ *
+ * Every structural semantic type -- a TypeIdentity's name, a generic
+ * instantiation, a pointer, reference or nullable reference, an array, a
+ * function type, `!T`, a type parameter, a size value -- is built here, and
+ * only here (TypeTableKey): asking twice for the same structure gives the
+ * same object, so two equal types are one pointer. The primitives are
+ * singletons already (TurfInt(), ...). A struct, enum, machine or error type
+ * is a declaration's registry entry, one object per declaration, and is not
+ * built here.
+ *
+ * The structure is the kind, the names and sizes, and the identity of the
+ * types it is made of; a part that is itself built here is the one object
+ * for its structure, so equal structures built from equal parts meet. An
+ * entry lives as long as some holder keeps the type (the table keeps it
+ * weakly). Safe to use from several threads.
+ */
+class TypeTable {
+public:
+  static std::shared_ptr<NamedType> named(std::string Identity);
+  static std::shared_ptr<GenericType> generic(std::string Base, std::vector<TurfTypePtr> Args);
+  /// `T[Size]`; -1 for `T[]`.
+  static TurfTypePtr array(TurfTypePtr Element, int Size = -1);
+  /// `T[N]` with N a size parameter.
+  static TurfTypePtr arrayOfSizeParam(TurfTypePtr Element, std::string SizeParam);
+  static TurfTypePtr pointer(TurfTypePtr Pointee);           ///< `T*`
+  static TurfTypePtr reference(TurfTypePtr Pointee);         ///< `&T`
+  static TurfTypePtr nullableReference(TurfTypePtr Pointee); ///< `&?T`
+  static std::shared_ptr<FuncType> function(TurfTypePtr Return, std::vector<TurfTypePtr> Params);
+  static TurfTypePtr errorUnion(TurfTypePtr Success);        ///< `!T`
+  static TurfTypePtr param(std::string Name);                ///< an open type parameter
+  static TurfTypePtr sizeValue(int Value);                   ///< a size parameter's value
+};
 
 #endif // TYPES_H

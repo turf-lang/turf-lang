@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E069
+// A struct declared inside a function cannot hold itself by value either.
+fn main(): int {
+    struct L1 {
+        l2: L1
+    }
+    mut m: L1 = L1::default();
+    return 0;
+}

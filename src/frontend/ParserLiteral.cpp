@@ -173,10 +173,13 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
       // an index -- `..` is never an operator inside an expression, so
       // ParseExpression() always stops in front of it.
       std::unique_ptr<ExprAST> Index;
+      SourceLocation IndexLoc = Lex().CurLoc;
       if (Parser().CurTok != TOK_RANGE) {
         Index = ParseExpression();
         if (!Index)
           return nullptr;
+        IndexLoc.EndLine = Lex().PrevTokEndLine;
+        IndexLoc.EndCol = Lex().PrevTokEndCol;
       }
       if (Parser().CurTok == TOK_RANGE) {
         getNextToken(); // eat '..'
@@ -202,7 +205,8 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
         return nullptr;
       }
       getNextToken();
-      Base = std::make_unique<ArrayAccessExprAST>(Loc, std::move(Base),
+      // A diagnostic about an index points at the index, `-4` in `a[-4]`.
+      Base = std::make_unique<ArrayAccessExprAST>(IndexLoc, std::move(Base),
                                                   std::move(Index));
     } else if (Parser().CurTok == '(') {
       SourceLocation Loc = Lex().CurLoc;
@@ -223,7 +227,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
           break;
       }
       if (Parser().CurTok != ')') {
-        LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close the function call.", SLM::ErrorCategory::SYNTAX_ERROR);
+        ReportUnclosedParen(Loc, "I did not find the `)` that closes this call.");
         return nullptr;
       }
       Spans.CloseLine = Lex().CurLoc.Line;
@@ -232,12 +236,18 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
       getNextToken();
       // Struct initialization now uses brace syntax: Point { x: 10, y: 20 }
       // Positional Point(10, 20) is no longer valid; treat as a regular call.
+      // A diagnostic about a call points at what is called: `add` in
+      // `add(1, 2)`, `print` in `io::print(...)`; the `(` only when the
+      // callee is an expression with no name of its own.
+      if (const auto *V = dynamic_cast<const VariableExprAST *>(Base.get()))
+        Loc = V->getLoc();
+      else if (const auto *S = dynamic_cast<const ScopeAccessExprAST *>(Base.get()))
+        Loc = S->getRightLoc();
       auto Call = std::make_unique<FuncCallExprAST>(Loc, std::move(Base),
                                                     std::move(Args));
       Call->ArgSpans = std::move(Spans);
       Base = std::move(Call);
     } else if (Parser().CurTok == '.') {
-      SourceLocation Loc = Lex().CurLoc;
       getNextToken();
       if (Parser().CurTok != TOK_IDENTIFIER) {
         LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName, "I expected a method name after `.`.", SLM::ErrorCategory::SYNTAX_ERROR);
@@ -248,7 +258,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
       getNextToken();
       // LG-2: `obj.method::<T>(...)`, type arguments for a generic function
       // called through UFCS. `::` then `<` begins nothing else.
-      std::vector<TurfTypePtr> MethodTypeArgs;
+      std::vector<TypeReprPtr> MethodTypeArgs;
       if (Parser().CurTok == TOK_SCOPE && peekToken(0) == '<') {
         getNextToken(); // eat '::'
         if (!ParseTypeArgList(MethodTypeArgs))
@@ -289,18 +299,19 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
         Spans.CloseCol = Lex().CurLoc.Col;
         Spans.File = Lex().CurLoc.Filename;
         getNextToken(); // eat ')'
+        // A diagnostic about a member points at its name, not the `.`.
         auto Call = std::make_unique<MethodCallExprAST>(
-            Loc, std::move(Base), MethodName, MethodLoc, std::move(Args));
+            MethodLoc, std::move(Base), MethodName, MethodLoc, std::move(Args));
         Call->TypeArgs = std::move(MethodTypeArgs);
         Call->ArgSpans = std::move(Spans);
         Base = std::move(Call);
       } else {
         if (MethodName == "length") {
           Base = std::make_unique<MethodCallExprAST>(
-              Loc, std::move(Base), "length", MethodLoc,
+              MethodLoc, std::move(Base), "length", MethodLoc,
               std::vector<std::unique_ptr<ExprAST>>{});
         } else {
-          Base = std::make_unique<FieldAccessExprAST>(Loc, std::move(Base),
+          Base = std::make_unique<FieldAccessExprAST>(MethodLoc, std::move(Base),
                                                       MethodName, MethodLoc);
         }
       }

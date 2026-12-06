@@ -12,31 +12,17 @@
  */
 
 #include "resolve/Resolver.h"
+#include "sema/Decisions.h"
 
 #include "frontend/AST.h"
 #include "diagnostics/Errors.h"
 #include "resolve/ResolverInternal.h"
 #include "sema/Types.h"
+#include "sema/TypeWalk.h"
+#include "resolve/SymbolTable.h"
 
 #include <algorithm>
 #include <unordered_set>
-
-namespace {
-
-// Spellings that are never a user type, whatever module they appear in.
-// Mirrors validateNamedType()'s own KnownPrimitives set (ResolverDecl.cpp).
-bool isPrimitiveSpelling(const std::string &Name) {
-  static const std::unordered_set<std::string> Primitives = {
-      "int", "int32", "double", "bool", "char", "string",
-      "void", "null", "ptr", "void*"};
-  return Primitives.count(Name) > 0;
-}
-
-bool isTypeParam(const std::string &Name, const std::vector<std::string> &TypeParams) {
-  return std::find(TypeParams.begin(), TypeParams.end(), Name) != TypeParams.end();
-}
-
-} // namespace
 
 // ─── Pass 1a: every type declaration, before anything else ──────────────────
 
@@ -58,7 +44,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = Struct->getLoc();
     if (auto PrevLoc = SymTable_.registerStruct(
             Struct->getName(), {Loc.Line, Loc.Col}, ModuleName)) {
-      DuplicateTypeNameError(Loc, Struct->getName(), "struct",
+      DuplicateTypeNameError(Struct->getNameLoc().Line > 0 ? Struct->getNameLoc() : Loc,
+                             Struct->getName(), "struct",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -74,11 +61,12 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
 
   if (const auto *Enum = dynamic_cast<const EnumDeclExprAST *>(Node)) {
     auto ET = std::make_shared<TurfEnumType>(Enum->getName(), Enum->getVariants(),
-                                             Enum->getUnderlyingType());
+                                             lowerSyntax(Enum->getUnderlyingType()));
     SourceLocation Loc = Enum->getLoc();
     if (auto PrevLoc = SymTable_.registerEnumType(
             Enum->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
-      DuplicateTypeNameError(Loc, Enum->getName(), "enum",
+      DuplicateTypeNameError(Enum->getNameLoc().Line > 0 ? Enum->getNameLoc() : Loc,
+                             Enum->getName(), "enum",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -101,7 +89,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
     SourceLocation Loc = Machine->getLoc();
     if (auto PrevLoc = SymTable_.registerEnumType(
             Machine->getName(), {Loc.Line, Loc.Col}, MT, ModuleName)) {
-      DuplicateTypeNameError(Loc, Machine->getName(), "state machine",
+      DuplicateTypeNameError(Machine->getNameLoc().Line > 0 ? Machine->getNameLoc() : Loc,
+                             Machine->getName(), "state machine",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -112,11 +101,12 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
 
   if (const auto *ErrDecl = dynamic_cast<const ErrorDeclExprAST *>(Node)) {
     auto ET = std::make_shared<TurfUserErrorType>(
-        ErrDecl->getName(), ErrDecl->getVariantInfos(), ErrDecl->isBareForm());
+        ErrDecl->getName(), lowerSyntax(ErrDecl->getVariantInfos()), ErrDecl->isBareForm());
     SourceLocation Loc = ErrDecl->getLoc();
     if (auto PrevLoc = SymTable_.registerErrorType(
             ErrDecl->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
-      DuplicateTypeNameError(Loc, ErrDecl->getName(), "error",
+      DuplicateTypeNameError(ErrDecl->getNameLoc().Line > 0 ? ErrDecl->getNameLoc() : Loc,
+                             ErrDecl->getName(), "error",
                              {PrevLoc->Line, PrevLoc->Col})
           .raise();
     }
@@ -162,7 +152,8 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
     Kind = "enum";
     Prev = SymTable_.registerEnumType(
         Name, {Loc.Line, Loc.Col},
-        std::make_shared<TurfEnumType>(Name, Enum->getVariants(), Enum->getUnderlyingType()),
+        std::make_shared<TurfEnumType>(Name, Enum->getVariants(),
+                                       lowerSyntax(Enum->getUnderlyingType())),
         Module);
   } else if (const auto *Machine = dynamic_cast<const MachineDeclExprAST *>(&Node)) {
     std::map<std::string, std::set<std::string>> Edges;
@@ -178,14 +169,25 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
     Kind = "error";
     Prev = SymTable_.registerErrorType(
         Name, {Loc.Line, Loc.Col},
-        std::make_shared<TurfUserErrorType>(Name, ErrDecl->getVariantInfos(),
+        std::make_shared<TurfUserErrorType>(Name, lowerSyntax(ErrDecl->getVariantInfos()),
                                             ErrDecl->isBareForm()),
         Module);
   } else {
     return;
   }
-  if (Prev && (Prev->Line != Loc.Line || Prev->Col != Loc.Col))
-    DuplicateTypeNameError(Loc, Name, Kind, {Prev->Line, Prev->Col}).raise();
+  if (Prev && (Prev->Line != Loc.Line || Prev->Col != Loc.Col)) {
+    // Reported at the name; Loc (the keyword) is the declaration's identity.
+    SourceLocation NameAt = Loc;
+    if (const auto *E = dynamic_cast<const EnumDeclExprAST *>(&Node))
+      NameAt = E->getNameLoc();
+    else if (const auto *M = dynamic_cast<const MachineDeclExprAST *>(&Node))
+      NameAt = M->getNameLoc();
+    else if (const auto *Er = dynamic_cast<const ErrorDeclExprAST *>(&Node))
+      NameAt = Er->getNameLoc();
+    DuplicateTypeNameError(NameAt.Line > 0 ? NameAt : Loc, Name, Kind,
+                           {Prev->Line, Prev->Col})
+        .raise();
+  }
 }
 
 void Resolver::registerOnDemandTypeImports(const ModuleImportExprAST &Import,
@@ -216,7 +218,7 @@ void Resolver::registerOnDemandTypeImports(const ModuleImportExprAST &Import,
 
   if (Import.getMode() == ImportMode::Wildcard) {
     for (const auto &Name : SymTable_.getModuleTypeNames(SourceModule))
-      Register(Name, Import.getLoc());
+      Register(Name, Import.getNameLoc().Line > 0 ? Import.getNameLoc() : Import.getLoc());
     return;
   }
   for (const auto &Ref : Import.getRequestedSymbols())
@@ -235,49 +237,76 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
   if (!Node)
     return;
 
+  // F-S3b: a declaration's types are resolved from their syntax and
+  // registered, as a new TurfStructType/TurfUserErrorType
+  // (registerResolvedFields(), registerResolvedPayloads()), or recorded in
+  // the SemanticModel. Silently: what a name resolves to here is also kept
+  // by syntax node (Pass1bResolved_), and Pass 2 checks the rest and
+  // reports what still does not resolve (resolveWritten()). A type
+  // parameter is an open TurfGenericParamType from here on.
+  auto Resolve = [&](const TypeReprPtr &Written, const std::vector<std::string> &Skip,
+                     const std::vector<std::string> &Open) {
+    return resolveSilently(Written.get(), Module, Skip, Open, &Pass1bResolved_);
+  };
   if (auto *Struct = dynamic_cast<StructDeclExprAST *>(Node)) {
-    for (auto &Field : Struct->getFieldsMut())
-      resolveTypeSpellingsSilently(Field.Type, Module, Struct->getTypeParams());
+    std::vector<StructField> Fields;
+    for (const auto &Field : Struct->getFields())
+      Fields.push_back(
+          Field.withType(Resolve(Field.Type, Struct->getTypeParams(), Struct->getTypeParams())));
+    registerResolvedFields(*Struct, std::move(Fields));
     return;
   }
 
-  // LEC-004: a payload field's type is a spelling like a struct field's. The
-  // registered TurfUserErrorTypes share these very TurfType objects, so the
-  // rewrite is seen by every one of them.
+  // LEC-004: a payload field's type is a spelling like a struct field's.
   if (auto *Err = dynamic_cast<ErrorDeclExprAST *>(Node)) {
-    for (auto &Variant : Err->getVariantInfosMut())
-      for (auto &Field : Variant.Fields)
-        resolveTypeSpellingsSilently(Field.Type, Module, {});
+    std::vector<ErrorVariantInfo> Variants;
+    for (const auto &Variant : Err->getVariantInfos()) {
+      ErrorVariantInfo Info{Variant.Name, {}, Variant.Loc};
+      for (const auto &Field : Variant.Fields)
+        Info.Fields.push_back({Field.Name, Resolve(Field.Type, {}, {}), Field.Loc, Field.TypeLoc});
+      Variants.push_back(std::move(Info));
+    }
+    registerResolvedPayloads(*Err, std::move(Variants));
     return;
   }
 
   if (auto *Func = dynamic_cast<FuncDefExprAST *>(Node)) {
+    // Every type parameter, size parameters too, is exempt from resolution;
+    // only a type parameter is a type (a size parameter used as one is
+    // reported in Pass 2).
     const auto &TypeParams = Func->getTypeParams();
+    const auto TypeOnly = Func->getTypeOnlyParams();
     // A method's receiver: `fn Recv.method(...)` is registered, looked up
     // and mangled as "<Recv's identity>.method" -- the same string
     // TypeChecker/Codegen build from the receiver VALUE's type, which is
     // always an identity. The receiver may be another module's struct
     // (`fn Pt.twice()` on an imported `Pt` is legal), so this is a real
     // visibility lookup, not "prefix the current module".
+    // Recorded (sem::functionName()); the declaration keeps the name as
+    // written (F-S3b).
     const std::string &FullName = Func->getName();
     size_t Dot = FullName.find('.');
     if (Dot != std::string::npos) {
       std::string Receiver = FullName.substr(0, Dot);
       if (!TypeIdentity::isModuleQualified(Receiver)) {
         if (auto Id = tryResolveTypeSpelling("", Receiver, Module))
-          Func->setName(*Id + FullName.substr(Dot));
+          sem::setFunctionName(*Func, *Id + FullName.substr(Dot));
       }
     }
-    for (auto &P : Func->getParamsMut())
-      resolveTypeSpellingsSilently(P.Type, Module, TypeParams);
-    resolveTypeSpellingsSilently(Func->getReturnTypePtr(), Module, TypeParams);
+    std::vector<ParamDecl> Params;
+    for (const auto &P : Func->getWrittenParams())
+      Params.push_back({Resolve(P.Type, TypeParams, TypeOnly), P.Name, P.Loc, P.TypeLoc});
+    sem::setResolvedSignature(*Func, std::move(Params),
+                              Resolve(Func->getWrittenReturnTypePtr(), TypeParams, TypeOnly));
     return;
   }
 
   if (auto *Extern = dynamic_cast<ExternFuncDeclExprAST *>(Node)) {
-    for (const auto &Param : Extern->getParams())
-      resolveTypeSpellingsSilently(Param.second, Module, {});
-    resolveTypeSpellingsSilently(Extern->getReturnType(), Module, {});
+    for (size_t I = 0; I < Extern->getParams().size(); ++I)
+      sem::setResolvedWritten(*Extern, sem::TypeSlot::listed(I),
+                              Resolve(Extern->getParams()[I].second, {}, {}));
+    sem::setResolvedWritten(*Extern, sem::TypeSlot::Own,
+                            Resolve(Extern->getReturnType(), {}, {}));
     return;
   }
 
@@ -287,6 +316,30 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
         resolveDeclarationSpellingsIn(Expr.get(), Import->getModuleName());
     return;
   }
+}
+
+void Resolver::registerResolvedFields(const StructDeclExprAST &Decl,
+                                      std::vector<StructField> Fields) const {
+  // Only the declaration registered under the name: a second declaration of
+  // it is E034 and never replaces the first one's fields (DX-8).
+  const SourceLocation &Loc = Decl.getLoc();
+  if (!Symbols() || !SymTable_.isStructDeclaredAt(Decl.getName(), {Loc.Line, Loc.Col}))
+    return;
+  Symbols()->RegisterGlobalType(
+      Decl.getName(),
+      std::make_shared<TurfStructType>(Decl.getName(), std::move(Fields), Decl.getTypeParams()));
+}
+
+void Resolver::registerResolvedPayloads(const ErrorDeclExprAST &Decl,
+                                        std::vector<ErrorVariantInfo> Variants) {
+  // The Resolver's registry and Symbols() each hold one: both are replaced,
+  // and only for the declaration registered under the name (see
+  // registerResolvedFields()).
+  const SourceLocation &Loc = Decl.getLoc();
+  auto ET = std::make_shared<TurfUserErrorType>(Decl.getName(), std::move(Variants),
+                                                Decl.isBareForm());
+  if (SymTable_.replaceErrorType(Decl.getName(), {Loc.Line, Loc.Col}, ET) && Symbols())
+    Symbols()->RegisterGlobalType(Decl.getName(), ET);
 }
 
 // ─── Spelling -> identity ───────────────────────────────────────────────────
@@ -301,13 +354,13 @@ Resolver::tryResolveTypeSpelling(const std::string &Qualifier, const std::string
     if (!SymTable_.hasModule(Qualifier))
       return std::nullopt;
     // LEC-008: silent, like the private-type case just below -- Pass 2's
-    // validateNamedType() sees the unresolved spelling and reports E145 with
+    // resolveWritten() sees the unresolved spelling and reports E145 with
     // the location and the fix.
     if (!mayQualifyWith(Qualifier, Context))
       return std::nullopt;
     std::string Id = TypeIdentity::make(Qualifier, Name);
     // LEC-002: a private type stays UNRESOLVED here, silently, so Pass 2's
-    // validateNamedType() sees an unresolved spelling and reports it (with
+    // resolveWritten() sees an unresolved spelling and reports it (with
     // the location and hints). Resolving it here would mark the spelling
     // resolved and Pass 2 would never look at it again.
     return SymTable_.isKnownTypeIdentity(Id) &&
@@ -319,7 +372,7 @@ Resolver::tryResolveTypeSpelling(const std::string &Qualifier, const std::string
   // type argument substituted in from the CALL SITE's module, never
   // something the template wrote (that was resolved with the template).
   // Reading it in the template's module could pick that module's own,
-  // unrelated same-named type -- see validateNamedType()'s identical rule.
+  // unrelated same-named type -- see resolveWritten()'s identical rule.
   if (SuppressUnqualifiedVisibilityCheck_)
     return std::nullopt;
   auto Candidates = SymTable_.unqualifiedTypeCandidates(Context, Name);
@@ -328,56 +381,9 @@ Resolver::tryResolveTypeSpelling(const std::string &Qualifier, const std::string
   return std::nullopt;
 }
 
-void Resolver::resolveTypeSpellingsSilently(const TurfTypePtr &Ty,
-                                            const std::string &Context,
-                                            const std::vector<std::string> &TypeParams) const {
-  if (!Ty)
-    return;
-  TurfType *T = Ty.get();
-
-  if (auto *NT = dynamic_cast<NamedType *>(T)) {
-    if (NT->isResolvedIdentity() || isPrimitiveSpelling(NT->getName()) ||
-        (NT->getModule().empty() && isTypeParam(NT->getName(), TypeParams)))
-      return;
-    if (auto Id = tryResolveTypeSpelling(NT->getModule(), NT->getName(), Context))
-      NT->resolveTo(*Id);
-    return;
-  }
-  if (auto *GT = dynamic_cast<GenericType *>(T)) {
-    if (!GT->isBaseResolved() &&
-        !(GT->getModule().empty() && isTypeParam(GT->getBaseName(), TypeParams))) {
-      if (auto Id = tryResolveTypeSpelling(GT->getModule(), GT->getBaseName(), Context))
-        GT->resolveBaseTo(*Id);
-    }
-    for (const auto &Arg : GT->getTypeArgs())
-      resolveTypeSpellingsSilently(Arg, Context, TypeParams);
-    return;
-  }
-  // TurfReferenceType and TurfNullableReferenceType are TurfPointerType
-  // subclasses (Types.h), so this one branch covers `T*`, `&T` and `&?T`.
-  if (auto *PT = dynamic_cast<TurfPointerType *>(T)) {
-    resolveTypeSpellingsSilently(PT->getPointee(), Context, TypeParams);
-    return;
-  }
-  if (auto *AT = dynamic_cast<ArrayType *>(T)) {
-    resolveTypeSpellingsSilently(AT->getElementTypePtr(), Context, TypeParams);
-    return;
-  }
-  if (auto *EU = dynamic_cast<TurfErrorUnionType *>(T)) {
-    resolveTypeSpellingsSilently(EU->getSuccessTypePtr(), Context, TypeParams);
-    return;
-  }
-  if (auto *FT = dynamic_cast<FuncType *>(T)) {
-    for (const auto &P : FT->getParamTypes())
-      resolveTypeSpellingsSilently(P, Context, TypeParams);
-    resolveTypeSpellingsSilently(FT->getReturnType(), Context, TypeParams);
-    return;
-  }
-}
-
 std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocation Loc) {
-  if (Node.isLeftTypeIdentity())
-    return Node.getLeftName();
+  if (const auto *Id = sem::leftTypeIdentity(Node))
+    return *Id;
 
   const std::string Left = Node.getLeftName();
   const std::string &Qualifier = Node.getModuleQualifier();
@@ -385,7 +391,7 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
   if (TypeIdentity::isModuleQualified(Left)) {
     if (!SymTable_.isKnownTypeIdentity(Left))
       return "";
-    Node.resolveLeftTypeTo(Left);
+    sem::setLeftTypeIdentity(Node, Left);
     return Left;
   }
 
@@ -398,7 +404,7 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
         raisePrivateType(Loc, Id);
         return "";
       }
-      Node.resolveLeftTypeTo(Id);
+      sem::setLeftTypeIdentity(Node, Id);
       return Id;
     }
     // `Q::Left::Right` where Left is a type somewhere, just not in Q: report
@@ -423,6 +429,6 @@ std::string Resolver::resolveScopeLeftType(ScopeAccessExprAST &Node, SourceLocat
   }
   if (Candidates.empty())
     return "";
-  Node.resolveLeftTypeTo(Candidates.front());
+  sem::setLeftTypeIdentity(Node, Candidates.front());
   return Candidates.front();
 }

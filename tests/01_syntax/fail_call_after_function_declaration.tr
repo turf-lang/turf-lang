@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E103
+// What follows a function declaration's `}` starts something new: `(` there
+// does not call the function (turf-fuzz #52: with a compile_error test before
+// it, the "call" reached code generation unchecked).
+fn r(): void {
+}
+(): void {

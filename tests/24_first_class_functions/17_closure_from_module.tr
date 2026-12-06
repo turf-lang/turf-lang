@@ -1,0 +1,12 @@
+// F-1 phase 2 (#368): a closure made in an imported module crosses into the
+// importer with its environment.
+
+import closures_module;
+import test;
+
+fn main(): int {
+    immut plus3 = closures_module::make_offset(3);
+    test::assert(plus3(4) == 7, "a closure from a module");
+    test::assert(closures_module::run_sum(2, 5) == 7, "a closure called inside the module");
+    return 0;
+}

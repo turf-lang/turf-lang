@@ -106,12 +106,12 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
   // own final registration below must happen in the OUTER (persistent)
   // scope, once Guard has already popped this temporary one. See the
   // comment at the registration call below for why.
-  std::vector<StructField> Fields;
+  std::vector<WrittenField> Fields;
   {
     SymbolScopeGuard Guard(!TypeParams.empty());
     if (Symbols() && !TypeParams.empty()) {
       for (const auto &TP : TypeParams) {
-        Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+        Symbols()->RegisterType(TP, TypeTable::param(TP));
       }
     }
 
@@ -132,6 +132,8 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
     }
     // New syntax: name: type
     if (Parser().CurTok != TOK_IDENTIFIER) {
+      if (ReportTypeBeforeName("field", false))
+        return nullptr;
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName, "I expected a field name in this struct definition.", SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
@@ -164,7 +166,7 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
     getNextToken(); // eat ':'
 
     SourceLocation FieldTypeLoc = Lex().CurLoc;
-    TurfTypePtr FieldType = ParseType();
+    TypeReprPtr FieldType = ParseType();
     if (!FieldType)
       return nullptr;
 
@@ -218,8 +220,15 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
   // `Parser` stays `Parser`, and the two no longer overwrite each other
   // here. See TypeIdentity (Types.h).
   std::string Identity = TypeIdentity::make(CurrentParseModule(), Name);
-  auto SType = std::make_shared<TurfStructType>(Identity, Fields, TypeParams);
-  if (Symbols()) {
+  // Provisional: the fields as the parser alone can read them. The Resolver
+  // registers the resolved ones in their place (registerResolvedFields()).
+  auto SType = std::make_shared<TurfStructType>(Identity, lowerSyntax(Fields), TypeParams);
+  // A second declaration of the same identity is E034 (the Resolver's
+  // visitStructDecl()); it does not replace the first one's fields, which
+  // the rest of the program goes on being checked against (DX-8).
+  auto [First, IsNew] = Parser().StructDeclaredAt.emplace(Identity, Loc);
+  const bool SameDeclaration = First->second.Line == Loc.Line && First->second.Col == Loc.Col;
+  if (Symbols() && (IsNew || SameDeclaration)) {
     Symbols()->RegisterGlobalType(Identity, SType);
   }
 
@@ -238,6 +247,7 @@ std::unique_ptr<ExprAST> ParseEnumDecl() {
     return nullptr;
   }
   std::string Name = Lex().IdentifierStr;
+  const SourceLocation NameLoc = Lex().CurLoc;
   getNextToken();
 
   if (Parser().CurTok != '{') {
@@ -310,7 +320,9 @@ std::unique_ptr<ExprAST> ParseEnumDecl() {
     Symbols()->RegisterGlobalType(Identity, EType);
   }
 
-  return std::make_unique<EnumDeclExprAST>(Loc, Identity, Variants);
+  auto Decl = std::make_unique<EnumDeclExprAST>(Loc, Identity, Variants);
+  Decl->NameLoc = NameLoc;
+  return Decl;
 }
 
 // ParseMachineDecl - called when CurTok == TOK_MACHINE.
@@ -330,6 +342,7 @@ std::unique_ptr<ExprAST> ParseMachineDecl() {
     return nullptr;
   }
   std::string Name = Lex().IdentifierStr;
+  const SourceLocation NameLoc = Lex().CurLoc;
   getNextToken();
 
   if (Parser().CurTok != '{') {
@@ -435,7 +448,9 @@ std::unique_ptr<ExprAST> ParseMachineDecl() {
     Symbols()->RegisterGlobalType(Identity, MType);
   }
 
-  return std::make_unique<MachineDeclExprAST>(Loc, Identity, States, Edges);
+  auto Decl = std::make_unique<MachineDeclExprAST>(Loc, Identity, States, Edges);
+  Decl->NameLoc = NameLoc;
+  return Decl;
 }
 
 // ParseErrorDecl - called when CurTok == TOK_ERROR
@@ -459,10 +474,11 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName, "I expected an error type name after `error`.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
+  const SourceLocation ErrNameLoc = Lex().CurLoc;
   std::string Name = Lex().IdentifierStr;
   getNextToken();
 
-  std::vector<ErrorVariantInfo> Variants;
+  std::vector<WrittenErrorVariant> Variants;
   bool IsBareForm = false;
 
   if (Parser().CurTok == ';') {
@@ -527,7 +543,7 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
         }
       }
 
-      ErrorVariantInfo Info;
+      WrittenErrorVariant Info;
       Info.Name = VariantName;
       Info.Loc = VariantLoc;
       getNextToken(); // eat variant name
@@ -554,7 +570,7 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
                 .raise();
             return nullptr;
           }
-          ErrorPayloadField Field;
+          WrittenPayloadField Field;
           Field.Name = Lex().IdentifierStr;
           Field.Loc = Lex().CurLoc;
           for (const auto &Prev : Info.Fields) {
@@ -571,7 +587,7 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
           getNextToken(); // eat the field name
           if (Parser().CurTok != TOK_COLON) {
             ErrorPayloadError(
-                Lex().CurLoc,
+                Field.Loc,
                 "I found no type for the field `" + Field.Name + "` of `" + Name + "::" + VariantName +
                     "`.",
                 "Write the type after a colon: `" + Field.Name + ": string`.")
@@ -579,6 +595,7 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
             return nullptr;
           }
           getNextToken(); // eat ':'
+          Field.TypeLoc = Lex().CurLoc;
           Field.Type = ParseType();
           if (!Field.Type)
             return nullptr;
@@ -622,12 +639,16 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
   // types are registered during ParseStructDecl/ParseEnumDecl.
   // FDN-003: under the type identity -- see ParseStructDecl().
   std::string Identity = TypeIdentity::make(CurrentParseModule(), Name);
-  auto ErrType = std::make_shared<TurfUserErrorType>(Identity, Variants, IsBareForm);
+  // Provisional, like a struct's (ParseStructDecl()): the Resolver registers
+  // the resolved payloads in its place (registerResolvedPayloads()).
+  auto ErrType = std::make_shared<TurfUserErrorType>(Identity, lowerSyntax(Variants), IsBareForm);
   if (Symbols()) {
     Symbols()->RegisterGlobalType(Identity, ErrType);
   }
 
-  return std::make_unique<ErrorDeclExprAST>(Loc, Identity, std::move(Variants), IsBareForm);
+  auto Decl = std::make_unique<ErrorDeclExprAST>(Loc, Identity, std::move(Variants), IsBareForm);
+  Decl->NameLoc = ErrNameLoc;
+  return Decl;
 }
 
 // ParseExternDecl - called when CurTok == TOK_EXTERN.
@@ -681,7 +702,8 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
 
   // Parse parameter list: each param is: Identifier TOK_COLON ParseType()
   // Optionally terminated by '...' (variadic marker) as the final item.
-  std::vector<std::pair<std::string, TurfTypePtr>> Params;
+  std::vector<std::pair<std::string, TypeReprPtr>> Params;
+  std::vector<SourceLocation> ParamTypeLocs;
   bool IsVarArg = false;
 
   while (Parser().CurTok != ')' && Parser().CurTok != TOK_EOF) {
@@ -709,7 +731,7 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
     getNextToken(); // eat ':'
 
     SourceLocation ParamTypeLoc = Lex().CurLoc;
-    TurfTypePtr ParamType = ParseType();
+    TypeReprPtr ParamType = ParseType();
     if (!ParamType)
       return nullptr;
 
@@ -727,6 +749,9 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
       return nullptr;
     }
 
+    ParamTypeLoc.EndLine = Lex().PrevTokEndLine;
+    ParamTypeLoc.EndCol = Lex().PrevTokEndCol;
+    ParamTypeLocs.push_back(ParamTypeLoc);
     Params.emplace_back(ParamName, std::move(ParamType));
 
     if (Parser().CurTok == ',') {
@@ -751,6 +776,8 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
   getNextToken(); // eat ')'
 
   // Expect ':'
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon,
                "I expected a `:` followed by a return type after the parameter list of "
@@ -759,7 +786,10 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
   }
   getNextToken(); // eat ':'
 
-  TurfTypePtr RetType = ParseType();
+  SourceLocation RetTypeLoc = Lex().CurLoc;
+  TypeReprPtr RetType = ParseType();
+  RetTypeLoc.EndLine = Lex().PrevTokEndLine;
+  RetTypeLoc.EndCol = Lex().PrevTokEndCol;
   if (!RetType) {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType,
                "I expected a return type after `:` in the extern function `" + Name +
@@ -769,25 +799,29 @@ std::unique_ptr<ExprAST> ParseExternDecl() {
 
   // extern functions must NOT have a body
   if (Parser().CurTok == '{') {
-    LogErrorAt(ExternLoc, ErrCode::ExternFunctionBody,
-               "I cannot accept a body on an `extern` function declaration.\n  Hint: End the declaration of `" + Name + "` with `;` and no body: `extern fn " + Name + "(...): T;`. To write the body in Turf, remove `extern`.", SLM::ErrorCategory::DECLARATION);
+    // At the body, which is what is not allowed.
+    LogErrorAt(Lex().CurLoc, ErrCode::ExternFunctionBody,
+               "I cannot accept a body on an `extern` function declaration.\n  Hint: End the declaration of `" + Name + "` with `;` and no body: `extern fn " + Name + "(...): " + RetType->spelling() + ";`. To write the body in Turf, remove `extern`.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
 
   // Expect ';'
   if (Parser().CurTok != ';') {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingSemicolon,
+    LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon,
                "I expected a `;` after the extern function declaration `" + Name + "`.", SLM::ErrorCategory::DECLARATION,
                MissingSemicolonHints());
     return nullptr;
   }
   getNextToken(); // eat ';'
 
-  return std::make_unique<ExternFuncDeclExprAST>(ExternLoc, Name, NameLoc,
-                                                 std::move(Params),
-                                                 std::move(RetType),
-                                                 IsVarArg,
-                                                 std::move(LibName));
+  auto Decl = std::make_unique<ExternFuncDeclExprAST>(ExternLoc, Name, NameLoc,
+                                                      std::move(Params),
+                                                      std::move(RetType),
+                                                      IsVarArg,
+                                                      std::move(LibName));
+  Decl->ParamTypeLocs = std::move(ParamTypeLocs);
+  Decl->RetTypeLoc = RetTypeLoc;
+  return Decl;
 }
 
 // ParseExportDecl - called when CurTok == TOK_EXPORT.
@@ -860,7 +894,7 @@ std::unique_ptr<ExprAST> ParseModuleConstant(SourceLocation ExportLoc, bool IsPu
                "I do not support `" + Word + "mut` yet, because a module-level "
                "variable is a constant declared with `immut`."
                "\n  Hint: Write `" + (IsPublic ? std::string("pub ") : std::string()) +
-                   "immut NAME: T = value;` for a constant, or keep the variable in "
+                   "immut LIMIT: int = 3;` for a constant, or keep the variable in "
                    "a function or a struct if it has to change.",
                SLM::ErrorCategory::DECLARATION);
     SkipRestOfBrokenStatement();
@@ -888,7 +922,8 @@ std::unique_ptr<ExprAST> ParseModuleConstant(SourceLocation ExportLoc, bool IsPu
     // constants must have a real initializer value to export in the first
     // place, so that shape is rejected here rather than silently accepted
     // and then failing some other way downstream.
-    LogErrorAt(ExportLoc, ErrCode::ExportNonConstantInitializer,
+    const auto *ArrDecl = dynamic_cast<const ArrayDeclExprAST *>(Decl.get());
+    LogErrorAt(ArrDecl ? ArrDecl->getLoc() : ExportLoc, ErrCode::ExportNonConstantInitializer,
                "I need an initializer for this module constant."
                "\n  Hint: Give it one, as in `pub immut MAX_RETRIES: int = 3;`.",
                SLM::ErrorCategory::DECLARATION);
@@ -914,7 +949,7 @@ std::unique_ptr<ExprAST> ParseModuleConstant(SourceLocation ExportLoc, bool IsPu
 // alternative, inserted right after the ')', and the re-check keeps the one
 // the body compiles with (DiagnosticHints::FixAlternatives). Two that compile
 // (`return 0;` fits `int` and `double`) give no fix. Only when a body follows.
-static SLM::DiagnosticHints MissingReturnTypeHints(const std::vector<ParamDecl> &Params) {
+static SLM::DiagnosticHints MissingReturnTypeHints(const std::vector<WrittenParam> &Params) {
   SLM::DiagnosticHints Hints;
   if (Parser().CurTok != '{' || Lex().PrevTokEndLine < 1 || Lex().PrevTokEndCol < 2)
     return Hints;
@@ -926,8 +961,8 @@ static SLM::DiagnosticHints MissingReturnTypeHints(const std::vector<ParamDecl> 
   std::vector<std::string> Types = {"void", "int", "double", "bool", "string"};
   for (const auto &P : Params)
     if (P.Type && P.Name != "self" &&
-        std::find(Types.begin(), Types.end(), P.Type->getName()) == Types.end())
-      Types.push_back(P.Type->getName());
+        std::find(Types.begin(), Types.end(), P.Type->spelling()) == Types.end())
+      Types.push_back(P.Type->spelling());
   if (Types.size() > static_cast<size_t>(CompilerFixes::MaxArityAlternatives))
     Types.resize(CompilerFixes::MaxArityAlternatives);
   for (const auto &T : Types)
@@ -939,12 +974,19 @@ static SLM::DiagnosticHints MissingReturnTypeHints(const std::vector<ParamDecl> 
   return Hints;
 }
 
-std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation StaticLoc) {
-  SourceLocation FnLoc = Lex().CurLoc;
+std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation StaticLoc,
+                                      bool AsLambda, SourceLocation ForeignKeywordLoc) {
+  const bool ForeignKeyword = ForeignKeywordLoc.Line > 0;
+  SourceLocation FnLoc = ForeignKeyword ? ForeignKeywordLoc : Lex().CurLoc;
   const bool StaticInFront = StaticLoc.Line > 0;
-  getNextToken(); // consume TOK_FN
+  if (!ForeignKeyword)
+    getNextToken(); // consume TOK_FN
+  // Taken before the body is parsed, so a lambda inside this one comes after
+  // it (Parser.h).
+  const size_t LambdaSlot = AsLambda ? ReserveHoistedLambda() : 0;
 
   std::vector<std::string> TypeParams;
+  std::vector<SourceLocation> TypeParamLocs;
   // `N: size` declares a size parameter: an array length, not a type.
   std::vector<std::string> SizeParams;
   SourceLocation SizeParamLoc;
@@ -953,6 +995,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     while (Parser().CurTok == TOK_IDENTIFIER) {
       TypeParams.push_back(Lex().IdentifierStr);
       SourceLocation ParamLoc = Lex().CurLoc;
+      TypeParamLocs.push_back(ParamLoc);
       getNextToken();
       if (Parser().CurTok == TOK_COLON) {
         getNextToken(); // eat ':'
@@ -985,6 +1028,13 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     getNextToken(); // eat '>'
   }
 
+  // A lambda has the enclosing function's type parameters (Parser.h,
+  // TypeParamsInScope); it cannot write its own (`fn<T>(` is rejected below).
+  if (AsLambda) {
+    TypeParams = Parser().TypeParamsInScope;
+    TypeParamLocs.clear();
+  }
+
   // Push scope to allow ParseType to resolve generic parameters. A size
   // parameter is not a type: ParseType() reads it only inside `[ ]`.
   SymbolScopeGuard Guard(!TypeParams.empty());
@@ -992,7 +1042,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     for (const auto &TP : TypeParams) {
       if (std::find(SizeParams.begin(), SizeParams.end(), TP) != SizeParams.end())
         continue;
-      Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+      Symbols()->RegisterType(TP, TypeTable::param(TP));
     }
   }
   struct SizeParamScope {
@@ -1003,22 +1053,51 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     }
     ~SizeParamScope() { Parser().SizeParamsInScope = Saved; }
   } SizeScope(SizeParams);
+  struct TypeParamScope {
+    std::vector<std::string> Saved;
+    explicit TypeParamScope(const std::vector<std::string> &Mine)
+        : Saved(Parser().TypeParamsInScope) {
+      Parser().TypeParamsInScope = Mine;
+    }
+    ~TypeParamScope() { Parser().TypeParamsInScope = Saved; }
+  } TypeScope(TypeParams);
 
-  // Expect TOK_IDENTIFIER → save as FuncName
-  if (RejectReservedWordAsName())
-    return nullptr;
-  if (Parser().CurTok != TOK_IDENTIFIER) {
-    LogErrorAt(FnLoc, ErrCode::ExpectedName, "I expected a function name after `fn`.\n  Hint: Name the function, as in `fn name(...): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+  // `fn<T>(` is neither a lambda (they are never generic, FUTURE.md F-1)
+  // nor a declaration.
+  if (!AsLambda && !TypeParams.empty() && Parser().CurTok == '(') {
+    LogErrorAt(FnLoc, ErrCode::ExpectedName,
+               "I cannot give a lambda type parameters, so `fn<" + TypeParams[0] +
+                   ">(...)` needs a name."
+                   "\n  Hint: Declare a named generic function, as in `fn<" +
+                   TypeParams[0] + "> name(...): T { ... }`, and use `name` as the value.",
+               SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
-  std::string FuncName = Lex().IdentifierStr;
-  SourceLocation NameLoc = Lex().CurLoc;
-  getNextToken();
+
+  // Expect TOK_IDENTIFIER → save as FuncName. A lambda has no name of its
+  // own; it gets one no program can write (LambdaName()).
+  std::string FuncName;
+  SourceLocation NameLoc = FnLoc;
+  if (AsLambda) {
+    FuncName = LambdaName(FnLoc);
+  } else {
+    if (RejectReservedWordAsName())
+      return nullptr;
+    if (Parser().CurTok != TOK_IDENTIFIER) {
+      LogErrorAt(FnLoc, ErrCode::ExpectedName, "I expected a function name after `fn`.\n  Hint: Name the function, as in `fn name(...): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+      return nullptr;
+    }
+    FuncName = Lex().IdentifierStr;
+    NameLoc = Lex().CurLoc;
+    getNextToken();
+  }
   std::string StructName = "";
+  SourceLocation StructNameLoc;
   bool IsStaticMethodDecl = false;
 
   if (Parser().CurTok == '.') {
     StructName = FuncName;
+    StructNameLoc = NameLoc;
     if (!SizeParams.empty()) {
       LogErrorAt(SizeParamLoc, ErrCode::SizeParameter,
                  "I cannot accept the size parameter `" + SizeParams[0] +
@@ -1061,15 +1140,31 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // noted (forgotten again only at the successful return below) and a call
   // to it is not reported as an unknown function as well.
   NoteFunctionParseStarted(FuncName);
+  // How the messages below name this function, and how their examples start:
+  // `f` and `f(a: int)` for a declaration, "the lambda" and `fn(a: int)` for
+  // a lambda, whose generated name is not one to show.
+  const std::string Named = AsLambda ? "the lambda" : "`" + FuncName + "`";
+  const std::string Head = AsLambda ? "fn" : FuncName;
+  const std::string FnHead = AsLambda ? "fn" : "fn " + FuncName;
 
   // Expect '('
+  if (Parser().CurTok != '(' && Parser().CurTok == '<' && !AsLambda) {
+    // `fn twice<T>(...)`: type parameters written after the name, the way
+    // Rust, C# and TypeScript write them. Turf writes them after `fn`.
+    SyntaxError(Lex().CurLoc, ErrCode::ExpectedKeyword,
+                "I expected a `(` after the function name `" + FuncName +
+                    "`. Type parameters come right after `fn`, before the name.",
+                "Write `fn<T> " + FuncName + "(x: T): T { ... }`.")
+        .raise();
+    return nullptr;
+  }
   if (Parser().CurTok != '(') {
     LogErrorAt(FnLoc, ErrCode::MissingOpeningDelimiter, "I expected a `(` after the function name `" + FuncName + "`.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
   getNextToken(); // eat '('
 
-  std::vector<ParamDecl> Params;
+  std::vector<WrittenParam> Params;
 
   // Parse parameter list: each param is: Identifier TOK_COLON ParseType()
   // Params separated by ','
@@ -1078,10 +1173,12 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
       MisplacedVisibilityError(Lex().CurLoc, MisplacedVisibilityError::Where::OnParameter).raise();
       return nullptr;
     }
+    if (ReportTypeBeforeName("parameter", false))
+      return nullptr;
     if (Parser().CurTok != TOK_IDENTIFIER) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
-                 "I expected a parameter name in the parameter list of `" +
-                     FuncName + "`.\n  Hint: Give each parameter of `" + FuncName + "` a name and a type: `" + FuncName + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
+                 "I expected a parameter name in the parameter list of " +
+                     Named + ".\n  Hint: Give each parameter of " + Named + " a name and a type: `" + Head + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
     std::string ParamName = Lex().IdentifierStr;
@@ -1090,18 +1187,18 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
 
     if (Parser().CurTok != TOK_COLON) {
       LogErrorAt(Lex().CurLoc, ErrCode::MissingColon,
-                 "I expected a `:` after the parameter name `" + ParamName + "` in `" +
-                     FuncName + "`.\n  Hint: Give each parameter of `" + FuncName + "` a name and a type: `" + FuncName + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
+                 "I expected a `:` after the parameter name `" + ParamName + "` in " +
+                     Named + ".\n  Hint: Give each parameter of " + Named + " a name and a type: `" + Head + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
     getNextToken(); // consume ':'
 
     SourceLocation ParamTypeLoc = Lex().CurLoc;
-    TurfTypePtr ParamType = ParseType();
+    TypeReprPtr ParamType = ParseType();
     if (!ParamType) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType,
-                 "I expected a parameter type after `:` in the parameter list of `" +
-                     FuncName + "`.\n  Hint: Give each parameter of `" + FuncName + "` a name and a type: `" + FuncName + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
+                 "I expected a parameter type after `:` in the parameter list of " +
+                     Named + ".\n  Hint: Give each parameter of " + Named + " a name and a type: `" + Head + "(a: int, b: int)`.", SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
     ParamTypeLoc.EndLine = Lex().PrevTokEndLine; // DX-5: the whole type
@@ -1131,7 +1228,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   if (Parser().CurTok != ')') {
     LogErrorAt(
         FnLoc, ErrCode::UnclosedDelimiter,
-        "I expected a `)` to close the parameter list of `" + FuncName + "`.", SLM::ErrorCategory::DECLARATION);
+        "I expected a `)` to close the parameter list of " + Named + ".", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
   getNextToken(); // eat ')'
@@ -1167,7 +1264,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     // Delete ` static` (the blank before it with it) and write `static `
     // before `fn`: one edit each, checked against the source text.
     if (const std::string *Line = FixItSourceLine(OldLoc);
-        Line && OldLoc.Col >= 2 && Line->compare(OldLoc.Col - 1, 6, "static") == 0 &&
+        OldLoc.Col >= 2 && LineReadsAt(Line, OldLoc.Col, "static") &&
         (*Line)[OldLoc.Col - 2] == ' ')
       W.withFixIt(OldLoc.Line, OldLoc.Col - 1, OldLoc.Col + 6, "");
     W.withTokenFixIt(FnLoc, "fn", "static fn")
@@ -1182,7 +1279,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     // rather than eagerly resolving StructName via Symbols() here.
     //
     // This intentionally mirrors how every OTHER struct-type reference in
-    // this parser works (see ParseType()'s `Base = std::make_shared<NamedType>(BaseName);`
+    // this parser works (see ParseType()'s `Base = TypeTable::named(BaseName);`
     // fallback for any non-primitive name) instead of special-casing this
     // one spot to require the struct to already be registered.
     //
@@ -1214,14 +1311,21 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     // unknown NamedType names belongs in the Resolver, which already has the
     // registered-struct-name machinery (isKnownStruct()) for exactly this,
     // currently applied only to struct fields.
-    auto SelfPointee = std::make_shared<NamedType>(StructName);
+    auto SelfPointee = std::make_shared<NamedTypeRepr>("", StructName, std::vector<TypeReprPtr>{},
+                                                       StructNameLoc, StructNameLoc);
     Params.insert(Params.begin(),
-                  {std::make_shared<TurfPointerType>(SelfPointee), "self"});
+                  {std::make_shared<PointerTypeRepr>(PointerTypeRepr::Which::Raw, SelfPointee,
+                                                     StructNameLoc),
+                   "self"});
+    // An unknown receiver type is reported where `Usre` in `fn Usre.grow()` is.
+    Params.front().TypeLoc = StructNameLoc;
   }
 
   // Expect TOK_COLON
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
-    LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `fn " + FuncName + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
+    LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `" + FnHead + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
     return nullptr;
   }
@@ -1229,7 +1333,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
 
   // Call ParseType() → save as ReturnType
   const SourceLocation RetTypeStart = Lex().CurLoc;
-  TurfTypePtr RetType = ParseType();
+  TypeReprPtr RetType = ParseType();
   if (!RetType) {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType, "I expected a return type.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
@@ -1245,15 +1349,23 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // after a signature -- found by the REL-004 fuzzer, e.g. `operator [](b: Box,
   // i: int): int ;` -- crashed the compiler instead of being diagnosed.
   if (Parser().CurTok == ';') {
-    LogErrorAt(FnLoc, ErrCode::MissingOpeningDelimiter,
-               "`" + FuncName + "` has no body, and a function needs a `{ ... }` body.\n  Hint: Replace the `;` with a body, as in `fn " + FuncName + "(...): T { ... }`, or declare it with `extern fn` to call a C function.",
+    // At the `;` that stands where the body belongs.
+    LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
+               (AsLambda ? std::string("The lambda") : Named) + " has no body, and a function needs a `{ ... }` body.\n  Hint: Replace the `;` with a body, as in `" + FnHead + "(...): " + RetType->spelling() + " { ... }`, or declare it with `extern fn` to call a C function.",
                SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
 
   // Expect '{' to open function body
   if (Parser().CurTok != '{') {
-    LogErrorAt(FnLoc, ErrCode::MissingOpeningDelimiter, "I expected a `{` to begin the body of `" + FuncName + "`.", SLM::ErrorCategory::DECLARATION);
+    // `fn(x: int): int => x + 1`: an arrow body, from another language.
+    const bool ArrowBody = Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>';
+    LogErrorAt(ArrowBody ? Lex().CurLoc : FnLoc, ErrCode::MissingOpeningDelimiter,
+               "I expected a `{` to begin the body of " + Named + "." +
+                   (ArrowBody ? "\n  Hint: A Turf function has a block body, not `=>`: write " +
+                                    std::string(TurfLambdaExample) + "."
+                              : std::string()),
+               SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
   FuncBodyTryScope TryScope;
@@ -1266,9 +1378,18 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
                                               IsStaticMethodDecl, HasCallerLocation);
   Def->BodyEnd = Lex().CurLoc;
   Def->RetTypeLoc = RetTypeLoc;
+  Def->TypeParamLocs = std::move(TypeParamLocs);
   Def->UsesTry = TryScope.used();
   Def->SizeParams = SizeParams;
   NoteFunctionParsed(FuncName);
+  if (AsLambda) {
+    Def->IsLambda = true;
+    FillHoistedLambda(LambdaSlot, std::move(Def));
+    auto Ref = std::make_unique<VariableExprAST>(FnLoc, FuncName);
+    for (const auto &TP : TypeParams)
+      Ref->TypeArgs.push_back(std::make_shared<ParamTypeRepr>(TP, FnLoc));
+    return Ref;
+  }
   return Def;
 }
 
@@ -1306,12 +1427,14 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   // list. No lookahead buffer is needed: the `<` is consumed either way, and
   // a '(' after it just means it was the operator.
   std::vector<std::string> TypeParams;
+  std::vector<SourceLocation> TypeParamLocs;
   bool LessIsOperator = false;
   if (Parser().CurTok == '<') {
     getNextToken(); // eat '<'
     if (Parser().CurTok == TOK_IDENTIFIER) {
       while (Parser().CurTok == TOK_IDENTIFIER) {
         TypeParams.push_back(Lex().IdentifierStr);
+        TypeParamLocs.push_back(Lex().CurLoc);
         getNextToken();
         if (Parser().CurTok == TOK_COLON) {
           LogErrorAt(Lex().CurLoc, ErrCode::SizeParameter,
@@ -1341,7 +1464,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   SymbolScopeGuard Guard(!TypeParams.empty());
   if (Symbols() && !TypeParams.empty()) {
     for (const auto &TP : TypeParams)
-      Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+      Symbols()->RegisterType(TP, TypeTable::param(TP));
   }
 
   // `operator[]` / `operator[]=` -- no single Lexer token to switch on (`[`
@@ -1354,6 +1477,11 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   bool IsIndexGet = false, IsIndexSet = false;
   int OpTok = 0;
   std::string FuncName;
+  // The operator symbol itself, for a diagnostic about which operator it is.
+  SourceLocation OpSymLoc = OpLoc;
+  if (Parser().CurTok == '[' || isOverloadableBinaryOp(Parser().CurTok) ||
+      isOverloadableUnaryOp(Parser().CurTok))
+    OpSymLoc = Lex().CurLoc;
   if (LessIsOperator) {
     OpTok = '<';
     FuncName = operatorFunctionName(OpTok);
@@ -1377,7 +1505,8 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
     FuncName = operatorFunctionName(OpTok);
     getNextToken(); // consume the operator token
   } else {
-    LogErrorAt(OpLoc, ErrCode::ExpectedKeyword,
+    // At the token that is not an overloadable operator.
+    LogErrorAt(Lex().CurLoc, ErrCode::ExpectedKeyword,
                "I expected an operator that can be overloaded after `operator`."
                "\n  Hint: Use one of the binary operators `+ - * / % ** & | ^ << >> == != < > <= >=`, "
                "the unary operators `- ! ~`, or `[]` or `[]=`.", SLM::ErrorCategory::DECLARATION);
@@ -1391,10 +1520,12 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   }
   getNextToken(); // eat '('
 
-  std::vector<ParamDecl> Params;
+  std::vector<WrittenParam> Params;
 
   // Parse parameter list -- identical shape to ParseFuncDef()'s.
   while (Parser().CurTok != ')' && Parser().CurTok != TOK_EOF) {
+    if (ReportTypeBeforeName("parameter", false))
+      return nullptr;
     if (Parser().CurTok != TOK_IDENTIFIER) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
                  "I expected a parameter name in the parameter list of `" +
@@ -1414,7 +1545,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
     getNextToken(); // consume ':'
 
     SourceLocation ParamTypeLoc = Lex().CurLoc;
-    TurfTypePtr ParamType = ParseType();
+    TypeReprPtr ParamType = ParseType();
     if (!ParamType) {
       LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType,
                  "I expected a parameter type after `:` in the parameter list of `" +
@@ -1458,14 +1589,14 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   //     subtraction, per operatorFunctionName()'s doc comment.
   if (IsIndexGet) {
     if (Params.size() != 2) {
-      LogErrorAt(OpLoc, ErrCode::InvalidOperatorDeclaration, "`operator[]` must take exactly 2 parameters "
+      LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration, "`operator[]` must take exactly 2 parameters "
                         "(`self` and `index`), but I found " + std::to_string(Params.size()) + ".\n  Hint: Declare it as `operator[](self: T, index: int): V { ... }`.",
                 SLM::ErrorCategory::DECLARATION);
       return nullptr;
     }
   } else if (IsIndexSet) {
     if (Params.size() != 3) {
-      LogErrorAt(OpLoc, ErrCode::InvalidOperatorDeclaration, "`operator[]=` must take exactly 3 parameters "
+      LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration, "`operator[]=` must take exactly 3 parameters "
                         "(`self`, `index` and `value`), but I found " + std::to_string(Params.size()) + ".\n  Hint: Declare it as `operator[]=(self: T, index: int, value: V): void { ... }`.",
                 SLM::ErrorCategory::DECLARATION);
       return nullptr;
@@ -1476,23 +1607,23 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
     std::string OpSpelling = FuncName.substr(8);
     if (Params.size() == 1) {
       if (!CanUnary) {
-        LogErrorAt(OpLoc, ErrCode::InvalidOperatorDeclaration,
+        LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration,
                    "`operator " + OpSpelling +
                        "` has no unary form, so it must take exactly 2 "
-                       "parameters (a binary overload).\n  Hint: Take two parameters: `operator " + OpSpelling + "(a: T, b: T): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+                       "parameters (a binary overload).\n  Hint: Take two parameters: `operator " + OpSpelling + "(a: " + Params[0].Type->spelling() + ", b: " + Params[0].Type->spelling() + "): " + Params[0].Type->spelling() + " { ... }`.", SLM::ErrorCategory::DECLARATION);
         return nullptr;
       }
     } else if (Params.size() == 2) {
       if (!CanBinary) {
-        LogErrorAt(OpLoc, ErrCode::InvalidOperatorDeclaration,
+        LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration,
                    "`operator " + OpSpelling +
                        "` has no binary form, so it must take exactly 1 "
-                       "parameter (a unary overload).\n  Hint: Remove the second parameter: `operator " + OpSpelling + "(a: T): T { ... }`.", SLM::ErrorCategory::DECLARATION);
+                       "parameter (a unary overload).\n  Hint: Remove the second parameter: `operator " + OpSpelling + "(a: " + Params[0].Type->spelling() + "): " + Params[0].Type->spelling() + " { ... }`.", SLM::ErrorCategory::DECLARATION);
         return nullptr;
       }
     } else {
       std::string Arities = CanUnary && CanBinary ? "1 or 2" : (CanUnary ? "1" : "2");
-      LogErrorAt(OpLoc, ErrCode::InvalidOperatorDeclaration,
+      LogErrorAt(OpSymLoc, ErrCode::InvalidOperatorDeclaration,
                  "`operator " + OpSpelling + "` must take " + Arities +
                      " parameter(s), but I found " + std::to_string(Params.size()) + ".\n  Hint: Give `operator " + OpSpelling + "` " + (CanUnary && CanBinary ? std::string("one parameter (unary) or two (binary)") : CanUnary ? std::string("exactly one parameter") : std::string("exactly two parameters")) + ".", SLM::ErrorCategory::DECLARATION);
       return nullptr;
@@ -1500,6 +1631,8 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   }
 
   // Expect ':' then return type -- identical shape to ParseFuncDef()'s.
+  if (ReportArrowReturnType())
+    return nullptr;
   if (Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `fn " + FuncName + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
@@ -1507,7 +1640,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   }
   getNextToken(); // eat ':'
 
-  TurfTypePtr RetType = ParseType();
+  TypeReprPtr RetType = ParseType();
   if (!RetType) {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType, "I expected a return type.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
@@ -1515,8 +1648,8 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
 
   // Same null-Body hazard as ParseFunction's `;` case: no consumer accepts it.
   if (Parser().CurTok == ';') {
-    LogErrorAt(OpLoc, ErrCode::MissingOpeningDelimiter,
-               "`operator " + FuncName.substr(8) + "` has no body, and an operator needs a `{ ... }` body.\n  Hint: Replace the `;` with a body: `operator " + FuncName.substr(8) + "(...): T { ... }`.",
+    LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
+               "`operator " + FuncName.substr(8) + "` has no body, and an operator needs a `{ ... }` body.\n  Hint: Replace the `;` with a body: `operator " + FuncName.substr(8) + "(...): " + RetType->spelling() + " { ... }`.",
                SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
@@ -1535,6 +1668,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
                                               std::move(Body), TypeParams,
                                               /*IsStaticMethodDecl=*/false,
                                               HasCallerLocation);
+  Def->TypeParamLocs = std::move(TypeParamLocs);
   Def->UsesTry = TryScope.used();
   return Def;
 }
@@ -1779,14 +1913,14 @@ std::unique_ptr<ExprAST> ParseStaticPrefixed() {
     const SourceLocation PubLoc = Lex().CurLoc;
     const std::string *Line = FixItSourceLine(PubLoc);
     std::string PubWord = "pub";
-    if (Line && Line->compare(PubLoc.Col - 1, 6, "public") == 0)
+    if (LineReadsAt(Line, PubLoc.Col, "public"))
       PubWord = "public";
     TurfError Err(StaticLoc,
                   "I expected `static` after `" + PubWord + "`, not before it.",
                   "Write `" + PubWord + " static fn`.");
     Err.withCode(ErrCode::MisplacedVisibility);
     if (Line && StaticLoc.Line == PubLoc.Line &&
-        Line->compare(StaticLoc.Col - 1, 6, "static") == 0 &&
+        LineReadsAt(Line, StaticLoc.Col, "static") &&
         PubLoc.Col == StaticLoc.Col + 7)
       Err.withFixIt(StaticLoc.Line, StaticLoc.Col,
                     PubLoc.Col + static_cast<int>(PubWord.size()),
@@ -1871,7 +2005,7 @@ std::unique_ptr<ExprAST> ParseVisibilityPrefixed() {
     // ParseModuleConstant() reports `pub mut`.
     std::string Word = "pub";
     if (const std::string *Line = FixItSourceLine(Mark.Loc);
-        Line && Line->compare(Mark.Loc.Col - 1, 6, "public") == 0)
+        LineReadsAt(Line, Mark.Loc.Col, "public"))
       Word = "public";
     return ParseModuleConstant(Mark.Loc, /*IsPublic=*/true, Word);
   }
@@ -1895,6 +2029,10 @@ std::unique_ptr<ExprAST> ParseVisibilityPrefixed() {
     return nullptr;
   }
   default:
+    // DX-8: the use of a variable the writer tried to name `public` is
+    // explained by that declaration's error.
+    if (Parser().RecoverStatements && Parser().PubRejectedAsName && g_recoverActive)
+      throw RecoverUnwind{};
     MisplacedVisibilityError(Mark.Loc, Where::NotFollowedByDeclaration).raise();
     return nullptr;
   }
@@ -1932,6 +2070,7 @@ bool RejectReservedWordAsName() {
   }
   if (Parser().CurTok != TOK_PUB)
     return false;
+  Parser().PubRejectedAsName = true;
   MisplacedVisibilityError(Lex().CurLoc, MisplacedVisibilityError::Where::UsedAsName).raise();
   return true;
 }

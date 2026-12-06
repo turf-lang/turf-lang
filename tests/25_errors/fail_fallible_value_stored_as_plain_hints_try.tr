@@ -1,0 +1,20 @@
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: pass the error on with `try`
+// EXPECT-NO-DIAG: convert one with `to`
+// A `!int` where an `int` is wanted: `to` cannot unwrap it, so the hint names
+// `try` (the function returns `!`) and `recover`.
+error Bad { Boom }
+
+fn f(n: int): !int {
+    if n < 0 {
+        return Bad::Boom;
+    }
+    return n;
+}
+
+fn g(): !int {
+    immut y: int = f(1);
+    return y;
+}
+
+fn main(): int { return 0; }

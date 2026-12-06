@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E199
+// EXPECT-DIAG: because it is a view of an array
+// A `T[]` views the caller's array, which may be the caller's local.
+
+fn first(xs: int[]): fn(): int {
+    return fn(): int { return xs[0]; };
+}
+
+fn main(): int {
+    mut a: int[2] = [1, 2];
+    return first(a)();
+}

@@ -161,44 +161,9 @@ public:
   /// token, gathered by Resolver::visitBinary() (empty for non-overloadable
   /// tokens like bitwise/`&&`/`||`, and for whitelisted tokens with no
   /// visible operator declared at all -- e.g. plain `int + int`). Mirrors
-  /// FuncCallExprAST::ResolvedCandidates's two-phase pattern (see its doc
+  /// FuncCallExprAST::callCandidates()'s two-phase pattern (see its doc
   /// comment). clone() returns a fresh node, so this is empty in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
 
-  /// The single overload TypeChecker::visitBinary() selected from
-  /// ResolvedOperatorCandidates by EXACT operand-type match (no numeric
-  /// coercion -- see STRING_UFCS_OPERATOR_CHAR_RFC.md §4.2). Null means "no
-  /// operator overload applies" -- Codegen falls through to the builtin
-  /// arithmetic/comparison switch, exactly as it always has.
-  /// clone() returns a fresh node, so this is null in cloned trees — same
-  /// clone-semantics contract as ResolvedCallTarget.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
-  }
-
-  /// LANG-001: unary `operator!` candidates -- ONLY ever populated when
-  /// IsDesugaredNot is true (i.e. this node is really a user-written `!x`,
-  /// not a literal `x != true`). Kept SEPARATE from
-  /// ResolvedOperatorCandidates/ResolvedOperatorTarget above (which, for
-  /// this same node, hold the BINARY `operator!=` candidates matching
-  /// TOK_NEQ) rather than reusing them, because the two are genuinely
-  /// different operators (unary `!` vs. binary `!=`) that happen to share
-  /// one synthesized AST node for the `!x` shape -- see
-  /// docs/development/changes/LANG-001.md for why `!x` is handled this way
-  /// instead of becoming a real UnaryExprAST('!', ...) at parse time (in
-  /// short: ParseUnary() has no type information yet, so it can't decide
-  /// at parse time whether a given `!x` will end up wanting `operator!` or
-  /// the builtin `x != true` comparison -- keeping the existing desugared
-  /// shape and layering unary resolution ONTO it, checked first, preserves
-  /// the builtin path's exact existing runtime semantics with zero risk of
-  /// silently changing what `!5`/`!someBool` compute).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedNotOperatorCandidates;
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedNotOperatorTarget;
 
 
   llvm::Value *codegen() override;
@@ -208,9 +173,8 @@ public:
                                                    CloneExprAST(LHS.get()),
                                                    CloneExprAST(RHS.get()));
     Cloned->IsDesugaredNot = IsDesugaredNot;
-    // Note: ResolvedOperatorCandidates/Target and ResolvedNotOperator
-    // Candidates/Target are intentionally NOT copied — cloned ASTs are
-    // stale until re-resolved.
+    // A clone's overloads are its own model entries, decided when it is
+    // resolved and checked.
     return Cloned;
   }
 };
@@ -266,18 +230,6 @@ public:
   /// Resolver::visitCompoundAssignment() keyed on `operatorFunctionName(
   /// Opcode)` (empty for a non-overloadable Opcode, e.g. the bitwise
   /// compound forms already reject non-int operands their own way).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
-
-  /// The single overload selected by exact match against (LHSType,
-  /// RHSType). Not copied by clone().
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
-  }
 
 
   llvm::Value *codegen() override;
@@ -327,17 +279,6 @@ public:
   /// for EITHER direction. Gathered by Resolver::visitPostfixExpr().
   /// Empty for a numeric operand (falls through to the builtin +1/-1 path
   /// unchanged).
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
-
-  /// The single overload selected by exact match. Not copied by clone().
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
-  }
 
 
   llvm::Value *codegen() override;
@@ -364,63 +305,39 @@ public:
   void accept(ASTVisitor &V) override { V.visitVariable(*this); }
   const SourceLocation &getLoc() const { return Loc; }
 
-  /// Populated by the Resolver after a successful lookupVariable().
-  /// clone() returns a fresh node, so this is nullptr in cloned trees —
-  /// cloned ASTs must be re-resolved before TypeChecking/Codegen.
-  std::shared_ptr<VariableSymbol> ResolvedSymbol;
-  const VariableSymbol *getResolvedSymbol() const { return ResolvedSymbol.get(); }
+  // What the Resolver decided this name is lives in the SemanticModel, by
+  // node id (F-S3); a clone has nothing decided until it is resolved.
 
-  /// Populated by the Resolver instead of ResolvedSymbol when this bare name
-  /// refers to an `export immut` constant (self-reference in the declaring
-  /// file, or an on-demand-imported bare name) rather than a real scoped
-  /// variable -- exported constants have no alloca/storage (see
-  /// ResolverConstantSymbol's doc comment), so Codegen checks this field
-  /// FIRST and emits the literal value directly, never falling through to
-  /// the ordinary ResolvedSymbol/NamedValues lookup chain. Points into a
-  /// long-lived unordered_map owned by the Resolver's symbol table (never
-  /// erased during a compile), so the raw pointer stays valid throughout.
-  /// Not copied by clone() -- same reasoning as ResolvedSymbol.
-  const ResolverConstantSymbol *ResolvedConstant = nullptr;
 
-  /// Populated by the Resolver instead of ResolvedSymbol/ResolvedConstant when
-  /// this bare name refers to a real top-level `fn` used as a first-class
-  /// function VALUE (e.g. `double_it` in `mutable f: fn(int): int =
-  /// double_it;` or `apply(double_it, 5)`) rather than a local variable or
-  /// constant. Only set here in visitVariable() -- a bare name in CALL
-  /// position (the direct callee of a FuncCallExprAST) never reaches
-  /// visitVariable() at all, and is resolved via the ordinary
-  /// ResolvedCandidates/ResolvedCallTarget path on FuncCallExprAST instead
-  /// (see Resolver::visitFuncCall's VarCallee branch). A distinct field from
-  /// ResolvedSymbol because a function value has no alloca/storage of its
-  /// own to look up -- Codegen returns the llvm::Function* directly. Not
-  /// copied by clone() -- same reasoning as ResolvedSymbol/ResolvedConstant.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedFunctionRef;
 
-  /// Populated by the Resolver when this node is the base of a module-qualified
-  /// method call (e.g. `io` in `io.printline(...)`).  Empty for ordinary
-  /// variables.  NOT copied by clone() — default std::string is "". ✓
-  std::string ResolvedModuleName;
-  bool IsStructName = false;
-  /// Set by the Resolver: this reads a size parameter of the enclosing
-  /// generic function (`N` in `fn<T, N: size>`). Copied by clone(), so the
-  /// monomorphizer can find it in an instantiation's body.
-  bool IsSizeParamRef = false;
+
   /// The size parameter's value in an instantiation (set by the
   /// monomorphizer): the read is the constant `int` SizeValue.
   std::optional<int> SizeValue;
   /// LG-2: `name::<T>` -- type arguments written for the generic function
   /// this names, called (`identity::<int>(3)`) or used as a value
   /// (`immut g = identity::<int>;`). Empty for every other name.
-  std::vector<TurfTypePtr> TypeArgs;
+  std::vector<TypeReprPtr> TypeArgs;
+  /// F-1 phase 2 (#368): on the name the Parser leaves where a lambda is
+  /// written (IsLambdaName()), one read per local the lambda captures, in its
+  /// FuncDefExprAST::Captures order, resolved in the enclosing function. They
+  /// are the values the environment is filled with when the lambda is
+  /// evaluated, so every pass that follows reads (definite assignment, the
+  /// escape check, unused variables) sees them here. Copied by clone() by
+  /// name; a clone is resolved again.
+  std::vector<std::unique_ptr<VariableExprAST>> CaptureReads;
 
   std::unique_ptr<ExprAST> clone() const override {
     auto Cloned = std::make_unique<VariableExprAST>(Loc, Name);
     Cloned->TypeArgs = TypeArgs;
-    Cloned->IsSizeParamRef = IsSizeParamRef;
+    for (const auto &R : CaptureReads)
+      Cloned->CaptureReads.push_back(
+          std::unique_ptr<VariableExprAST>(
+              static_cast<VariableExprAST *>(CloneExprAST(R.get()).release())));
     Cloned->SizeValue = SizeValue;
     return Cloned;
-    // Note: ResolvedSymbol is intentionally NOT copied — cloned ASTs are stale
-    // until re-resolved. The default-constructed field is nullptr. ✓
+    // What the Resolver decided is not copied: the clone's model entries are
+    // its own, made when it is resolved.
   }
 };
 
@@ -445,26 +362,10 @@ public:
 
   /// LANG-001: `operator<sym>` overloads (arity 1) whose name matches this
   /// node's opcode, gathered by Resolver::visitUnary() -- mirrors
-  /// BinaryExprAST::ResolvedOperatorCandidates exactly (empty for a
+  /// BinaryExprAST::operatorCandidates() exactly (empty for a
   /// non-overloadable opcode, e.g. unary '+', and for an overloadable one
   /// with no visible declaration -- plain `-5` on a numeric literal has
   /// none). clone() returns a fresh node, so this is empty in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedOperatorCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedOperatorCandidates() const {
-    return ResolvedOperatorCandidates;
-  }
-
-  /// The single overload TypeChecker::visitUnary() selected from
-  /// ResolvedOperatorCandidates by EXACT operand-type match (F-OP-1 -- no
-  /// numeric coercion). Null means "no operator overload applies" --
-  /// Codegen falls through to the builtin unary switch, exactly as it
-  /// always has. Not copied by clone() -- same contract as
-  /// BinaryExprAST::ResolvedOperatorTarget.
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedOperatorTarget;
-  const ResolverFunctionSymbol *getResolvedOperatorTarget() const {
-    return ResolvedOperatorTarget.get();
-  }
 
 
   llvm::Value *codegen() override;
@@ -501,22 +402,24 @@ public:
 
 class SizeOfExprAST : public ExprAST {
   SourceLocation Loc;
-  TurfTypePtr TypeArg;
+  TypeReprPtr TypeArg;
 
 public:
-  SizeOfExprAST(SourceLocation Loc, TurfTypePtr TypeArg)
+  SizeOfExprAST(SourceLocation Loc, TypeReprPtr TypeArg)
       : Loc(Loc), TypeArg(std::move(TypeArg)) {}
 
   const SourceLocation &getLoc() const { return Loc; }
-  TurfTypePtr getTypeArg() const { return TypeArg; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite `sizeof(T)` to
-  /// `sizeof(int)` (etc.) on a clone -- mirrors VarDeclExprAST::setTypePtr().
-  void setTypeArg(TurfTypePtr T) { TypeArg = std::move(T); }
+  /// As written; as resolved: sem::typeArg() (F-S3b).
+  const TypeReprPtr &getTypeArg() const { return TypeArg; }
+  /// Where the type between the parentheses is written.
+  SourceLocation TypeLoc;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitSizeOf(*this); }
   std::unique_ptr<ExprAST> clone() const override {
-    return std::make_unique<SizeOfExprAST>(Loc, TypeArg);
+    auto Cloned = std::make_unique<SizeOfExprAST>(Loc, TypeArg);
+    Cloned->TypeLoc = TypeLoc;
+    return Cloned;
   }
 };
 
@@ -630,17 +533,11 @@ public:
   const SourceLocation &getLoc() const { return Loc; }
   const std::string &getName() const { return Name; }
 
-  /// Set by the Resolver (the arm's shared symbol for this name). The
-  /// symbol's Type is a placeholder until TypeChecker::visitCompare() writes
-  /// the matched field's real type into it -- the same "placeholder now,
-  /// refine later" contract ForEachExprAST's loop variable uses.
-  std::shared_ptr<VariableSymbol> ResolvedVar;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitBindingPattern(*this); }
   std::unique_ptr<ExprAST> clone() const override {
     return std::make_unique<BindingPatternExprAST>(Loc, Name);
-    // Note: ResolvedVar intentionally NOT copied. ✓
   }
 };
 
@@ -653,44 +550,33 @@ struct FieldPattern {
   /// BindingPatternExprAST synthesized by the Parser, so a diagnostic about
   /// it can say "the field `x`" rather than point at text that isn't there.
   bool IsShorthand = false;
-  /// Set by the TypeChecker: the field's type for THIS instantiation (generic
-  /// parameters substituted, NamedType resolved), which Codegen reads to load
-  /// and compare the field without re-deriving it.
-  TurfTypePtr FieldType;
 };
 
 /// `Name { field: pattern, field, .. }` -- destructures a struct value.
 class StructPatternExprAST : public ExprAST {
   SourceLocation Loc;
   /// The struct as SPELLED (`Point`, `geometry::Point`), a NamedType the
-  /// Resolver validates and rewrites to a TypeIdentity exactly like a type
-  /// annotation's. Shared, not deep-copied, by clone() -- like every other
-  /// AST type pointer -- so a cloned pattern keeps its resolution.
-  TurfTypePtr TypeSpelling;
+  /// Resolver validates and resolves to a TypeIdentity exactly like a type
+  /// annotation's, recorded as sem::patternType() (F-S3b). A clone answers
+  /// its original's resolution until it has its own (sem::resolvedWritten()).
+  TypeReprPtr TypeSpelling;
   std::vector<FieldPattern> Fields;
   bool HasRest;            ///< a trailing `..`: fields not listed are ignored
   SourceLocation RestLoc;
 
 public:
-  StructPatternExprAST(SourceLocation Loc, TurfTypePtr TypeSpelling,
+  StructPatternExprAST(SourceLocation Loc, TypeReprPtr TypeSpelling,
                        std::vector<FieldPattern> Fields, bool HasRest,
                        SourceLocation RestLoc)
       : Loc(Loc), TypeSpelling(std::move(TypeSpelling)),
         Fields(std::move(Fields)), HasRest(HasRest), RestLoc(RestLoc) {}
 
   const SourceLocation &getLoc() const { return Loc; }
-  const TurfTypePtr &getTypeSpelling() const { return TypeSpelling; }
+  const TypeReprPtr &getTypeSpelling() const { return TypeSpelling; }
   const std::vector<FieldPattern> &getFields() const { return Fields; }
   std::vector<FieldPattern> &getFieldsMut() { return Fields; }
   bool hasRest() const { return HasRest; }
   const SourceLocation &getRestLoc() const { return RestLoc; }
-
-  /// Set by the TypeChecker: the type of the value this pattern is matched
-  /// against -- a struct, or a `&Struct` the pattern looks through. Kept as
-  /// the subject/field declared it (a NamedType or GenericType is NOT
-  /// resolved here): Codegen resolves it to the instantiated LLVM struct the
-  /// same way FieldAccessExprAST::codegen() resolves a base's type.
-  TurfTypePtr MatchedType;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitStructPattern(*this); }
@@ -753,18 +639,6 @@ public:
   bool hasRest() const { return HasRest; }
   const SourceLocation &getRestLoc() const { return RestLoc; }
 
-  /// Set by the TypeChecker: one entry per listed sub-pattern, the declared
-  /// type of the payload field it is matched against (NamedType resolved), for
-  /// Codegen to load and compare the field without re-deriving it.
-  std::vector<TurfTypePtr> FieldTypes;
-
-  /// Set by the TypeChecker: every listed field's pattern is irrefutable (`_`
-  /// or a name), so this header matches EVERY error of its variant. That is
-  /// what lets the variants of a declared error type, covered one by one,
-  /// make a `compare` exhaustive without `otherwise` -- though never a
-  /// catch-all arm, which only `_` is for an error value.
-  bool FieldsIrrefutable = false;
-
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitErrorVariantPattern(*this); }
   std::unique_ptr<ExprAST> clone() const override {
@@ -788,17 +662,6 @@ class CompareExprAST : public ExprAST {
   SourceLocation OtherLoc;
 
 public:
-  /// Set by TypeChecker when the subject is a string — selects strcmp chain codegen.
-  bool SubjectIsString = false;
-  bool SubjectIsEnum   = false;
-  /// Set by the TypeChecker: with no `otherwise`, the arms provably cover
-  /// every value of the subject (FREEZE.md §6.17: a complete set of enum
-  /// variants or bool values, or an unguarded irrefutable header), so the
-  /// "no arm matched" path cannot happen. The CFG reads it to decide whether
-  /// that path exists at all -- see CFGBuilder::visitCompare(). Generalizes
-  /// what SubjectIsEnum alone used to say before patterns existed.
-  bool Exhaustive = false;
-
   /// True when this compare needs the ordered test-chain lowering rather than
   /// the original `switch`/`strcmp` one: some header is a destructuring
   /// pattern or carries a guard. A compare of plain value patterns never
@@ -918,20 +781,17 @@ public:
 
 // Explicit type conversion: int(expr) / double(expr)
 class CastExprAST : public ExprAST {
-  TurfTypePtr DestType;
+  TypeReprPtr DestType;
   std::unique_ptr<ExprAST> Operand;
   SourceLocation Loc;
 
 public:
-  CastExprAST(SourceLocation Loc, TurfTypePtr DestType,
+  CastExprAST(SourceLocation Loc, TypeReprPtr DestType,
               std::unique_ptr<ExprAST> Operand)
       : DestType(std::move(DestType)), Operand(std::move(Operand)), Loc(Loc) {}
 
-  const TurfType *getDestType() const { return DestType.get(); }
-  TurfTypePtr getDestTypePtr() const { return DestType; }
-  /// TYPE-002 (S12a): lets the monomorphizer rewrite `x to T` to `x to int`
-  /// (etc.) on a clone -- mirrors VarDeclExprAST::setTypePtr().
-  void setDestType(TurfTypePtr T) { DestType = std::move(T); }
+  /// As written; as resolved: sem::destType() (F-S3b).
+  const TypeReprPtr &getDestTypePtr() const { return DestType; }
   const ExprAST *getOperand() const { return Operand.get(); }
 
   llvm::Value *codegen() override;

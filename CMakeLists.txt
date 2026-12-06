@@ -445,6 +445,7 @@ add_library(turfcore STATIC
   src/frontend/ParserDecl.cpp
   src/frontend/TestRegistry.cpp
   src/frontend/ParserModule.cpp
+  src/frontend/TypeRepr.cpp
   src/tooling/PackageGraph.cpp
   src/slm/Sandbox.cpp
   ${TURF_SLM_ENGINE_SOURCE}
@@ -469,6 +470,7 @@ add_library(turfcore STATIC
   src/sema/TypeCheckerVisibility.cpp
   src/sema/TypeCheckerPattern.cpp
   src/sema/TypeCheckerSlice.cpp
+  src/sema/SemanticModel.cpp
   src/sema/Types.cpp
   src/sema/TypeWalk.cpp
   src/analysis/ValueRange.cpp
@@ -681,7 +683,7 @@ endif()
 # The test runner (REL-002, `turfc --test`) belongs to the executable, not to
 # turfcore: it starts processes and is of no use to a tool linking the
 # front-end library.
-add_executable(turfc src/driver/main.cpp src/tooling/TestRunner.cpp
+add_executable(turfc src/driver/main.cpp src/driver/ColorOutput.cpp src/tooling/TestRunner.cpp
   src/tooling/TestExpectations.cpp src/codegen/BundledLink.cpp)
 
 if(TURF_EMBED_LLD)

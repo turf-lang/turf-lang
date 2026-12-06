@@ -127,6 +127,12 @@ public:
   // the code for WHICH shape (a missing ')' is not a missing type). Such a
   // class takes its ErrCode:: (ErrorCodes.h) in its constructor and records it
   // here. Must name a row of AllErrorCodes. (issue #263)
+  /// Replaces the class's default hint, for a site that knows better.
+  TurfError &withHint(const std::string &Hint) {
+    Hint_ = Hint;
+    return *this;
+  }
+
   TurfError &withCode(const char *Code) {
     CodeOverride_ = Code;
     return *this;
@@ -143,6 +149,11 @@ public:
   // Chainable: TurfError(loc, msg).withRelated(declLoc, "declared here").raise();
   TurfError &withRelated(SourceLocation RelLoc, const std::string &Desc) {
     RelatedLocations_.push_back({RelLoc, Desc});
+    return *this;
+  }
+  // A note built elsewhere, with everything it carries (ShowSource).
+  TurfError &withRelated(const RelatedLocation &R) {
+    RelatedLocations_.push_back(R);
     return *this;
   }
 
@@ -247,7 +258,7 @@ public:
                             EatBlanks Eat = EatBlanks::None) {
     const std::string *Line = FixItSourceLine(At);
     if (!Line || At.Col < 1 || !sameFileAsError(At) ||
-        Line->compare(At.Col - 1, Expected.size(), Expected) != 0)
+        !LineReadsAt(Line, At.Col, Expected))
       return *this;
     size_t Start = At.Col - 1, End = Start + Expected.size();
     if (Eat == EatBlanks::After)
@@ -267,7 +278,7 @@ public:
                                        const std::string &Text) {
     const std::string *Line = FixItSourceLine(At);
     if (!Line || At.Col < 1 || !sameFileAsError(At) ||
-        Line->compare(At.Col - 1, Token.size(), Token) != 0)
+        !LineReadsAt(Line, At.Col, Token))
       return *this;
     const int Col = At.Col + static_cast<int>(Token.size());
     return withFixIt(At.Line, Col, Col, Text);
@@ -303,11 +314,25 @@ public:
   }
 
   // E060: the variable assigned to is declared `immutable`/`immut` at
-  // `DeclLoc`, which is where that keyword starts; the fix declares it
-  // `mutable`/`mut` instead, in the same spelling. Nothing for a declaration
-  // that does not start with the keyword there (a parameter, a pattern
-  // binding, a loop variable), or one in another file.
-  TurfError &withMutableDeclarationFix(const SourceLocation &DeclLoc) {
+  // `At` -- the keyword itself, or the variable's name right after it (a
+  // symbol is declared at its name); the fix declares it `mutable`/`mut`
+  // instead, in the same spelling. Nothing for a declaration that has no
+  // such keyword there (a parameter, a pattern binding, a loop variable), or
+  // one in another file.
+  TurfError &withMutableDeclarationFix(const SourceLocation &At) {
+    SourceLocation DeclLoc = At;
+    if (const std::string *Src = FixItSourceLine(At);
+        Src && At.Col > 1 && !LineReadsAt(Src, At.Col, "immut")) {
+      // From the name back over the blanks to the word before it.
+      int End = At.Col - 1; // 0-based index just past that word
+      while (End > 0 && ((*Src)[End - 1] == ' ' || (*Src)[End - 1] == '\t'))
+        --End;
+      int Start = End;
+      while (Start > 0 && isIdentChar((*Src)[Start - 1]))
+        --Start;
+      if (End > Start && End < At.Col - 1)
+        DeclLoc.Col = Start + 1;
+    }
     const size_t Before = Hints_.FixIts.size();
     withTokenFixIt(DeclLoc, "immutable", "mutable");
     if (Hints_.FixIts.size() == Before)
@@ -426,7 +451,16 @@ public:
 
   void warn() const {
     DiagnosticEngine::add(Loc, Message, Hint_, /*IsWarning=*/true,
-                          RelatedLocations_, Category_);
+                          RelatedLocations_, Category_, getCode(), Hints_);
+  }
+
+  // Records the error and returns, where raise() would unwind. For a raise
+  // site that knows what the writer meant well enough to read on as if it
+  // were written that way (DX-7: `func f()` is a function), so what follows
+  // is parsed, and declared, instead of reported again as stray tokens.
+  void report() const {
+    DiagnosticEngine::add(Loc, Message, Hint_, /*IsWarning=*/false,
+                          RelatedLocations_, Category_, getCode(), Hints_);
   }
 
   static std::string formatRankedSuggestions(const RankedSuggestions &Suggestions) {
@@ -435,11 +469,16 @@ public:
     bool hasModule = !Suggestions.Module.empty();
 
     if (hasLocal) {
-      result += "\n  " + Colors::BRIGHT_GREEN + "Use a name from this file: ";
+      // The candidates are whatever the lookup could have meant: a local, a
+      // function, a field, a variant, a member of the module the call names,
+      // a built-in type. So the hint names them, not where they come from.
+      const bool One = Suggestions.Local.size() == 1;
+      result += "\n  " + Colors::BRIGHT_GREEN + (One ? "Write " : "Write one of these instead: ");
       for (size_t i = 0; i < Suggestions.Local.size(); ++i) {
         result += Colors::BRIGHT_YELLOW + "`" + Suggestions.Local[i] + "`" + Colors::BRIGHT_GREEN;
         if (i != Suggestions.Local.size() - 1) result += ", ";
       }
+      result += One ? " instead." : ".";
     }
     
     if (hasModule) {
@@ -518,6 +557,10 @@ public:
     RelatedLocations_.push_back({RelLoc, Desc});
     return *this;
   }
+  TurfWarning &withRelated(const RelatedLocation &R) {
+    RelatedLocations_.push_back(R);
+    return *this;
+  }
 
   // A warning's fix (TDP-2-001's `Fix:`, checked the way an error's is,
   // CompilerFix.h): a retired spelling's replacement (SY-2 … SY-5, B-17). The
@@ -547,18 +590,16 @@ public:
     const std::string *Line = FixItSourceLine(At);
     if (!Line || At.Col < 1 ||
         !(At.Filename.empty() || Loc.Filename.empty() || At.Filename == Loc.Filename) ||
-        Line->compare(At.Col - 1, Expected.size(), Expected) != 0)
+        !LineReadsAt(Line, At.Col, Expected))
       return *this;
     return withFixIt(At.Line, At.Col, At.Col + static_cast<int>(Expected.size()),
                      Replacement);
   }
 
-  // Mirrors TurfError::getCode() exactly (see its own doc comment) -- added
-  // for HYG-001, the first warning classes (UnreachableBlockWarning,
-  // DeadBranchWarning) to register a real "E0NN" code. Every other warning
-  // class predates this and has no registry entry, so this still returns ""
-  // for them, same as before this method existed (printDiag() only prints
-  // a "[E0NN]" tag when Code is non-empty).
+  // Mirrors TurfError::getCode() exactly (see its own doc comment). Every
+  // warning class has a row in AllErrorCodes, so every warning prints its
+  // "[E0NN]" and `--allow`/`--warn`/`--deny` can name it; the test runner
+  // fails a test whose output shows a warning without one.
   std::string getCode() const {
     const ErrorCodeEntry *Entry =
         ErrorCodes::lookupByClassName(demangleTypeName(typeid(*this).name()));

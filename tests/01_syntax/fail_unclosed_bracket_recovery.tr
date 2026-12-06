@@ -15,7 +15,7 @@
 // (and `main()`) were actually recovered and parsed/resolved instead of
 // being swallowed by the permanently-offset brace-depth counter.
 fn broken(: int {
-    }
+}
 
     fn ok(): int {
         return undefinedVariableXyz;

@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-HEADER = re.compile(r"^── (error|warning)\b.*?\[(E\d{3})")
+HEADER = re.compile(r"^  (error|warning) \[(E\d{3})\]")
 
 
 def check(compiler, path):

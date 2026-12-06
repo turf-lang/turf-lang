@@ -58,6 +58,11 @@ struct SourceLocation {
 struct RelatedLocation {
   SourceLocation Loc;
   std::string Description; // e.g. "declared here", "overload: fn foo(int)"
+  // DX-6: a note in the text form prints the source line it points at. A
+  // note whose words already are that code (an overload candidate's
+  // signature) leaves it out, or a list of candidates would print each one
+  // twice. The JSON form is the same either way.
+  bool ShowSource = true;
 };
 
 // A token lexed ahead of the parser's current one (LG-1, peekToken() below):
@@ -186,6 +191,10 @@ extern std::map<std::string, std::vector<std::string>> AllSourceLines;
 // FixIt-building call site reads to check that the source really says what it
 // is about to edit -- see TurfError::withFixIt() in Errors.h.
 const std::string *FixItSourceLine(const SourceLocation &Loc);
+// True when `Line` reads `Word` starting at the 1-based column `Col`. False for
+// a null line, a column before the line or past its end, or other text there,
+// so a location that does not match the source never throws or edits.
+bool LineReadsAt(const std::string *Line, int Col, const std::string &Word);
 // Reserved-word -> token-id table, consulted by gettok() after scanning any
 // identifier-shaped run of characters. Note that builtin/stdlib function
 // names (print, malloc, abs, ...) are deliberately NOT in this table -- they
@@ -303,6 +312,10 @@ public:
     // is an error in every respect that matters); this only lets printDiag()
     // say why a check that is normally advice failed the build.
     bool Denied = false;
+    // --smart: the model's suggestion, drawn as its own block below the
+    // compiler's message (printDiag()), which it never replaces. Empty when
+    // the model was not asked or had nothing that passed its checks.
+    std::string Assist;
   };
 
   // Record a diagnostic. Errors on a line that already has an error are
@@ -327,12 +340,21 @@ public:
   // Print all collected diagnostics (sorted by line) then clear them.
   static void flushAll();
 
+  // DX-8: how many errors flushAll() prints (`--error-limit <n>`, default
+  // 20); 0 prints every one. Warnings are not counted and are always
+  // printed. A run that reaches it says how many errors it did not print.
+  inline static size_t ErrorLimit = 20;
+
   // TDP-2-001: checks @p D's fix as flushAll() does for a printed error.
   // TDP-2-006: used for a compile_error test's own errors, which are never
   // printed (TestRegistry.h).
   static void checkFix(Diag &D);
 
   // Discard everything (used between passes if needed).
+  // An error line is per file: line 4 of an import says nothing about
+  // line 4 of the file that imports it.
+  using ErrorLineSet = std::set<std::pair<std::string, int>>;
+
   static void reset();
 
   // Restore a saved list of diagnostics without triggering SLM evaluation.
@@ -345,6 +367,10 @@ public:
     ErrorLines.clear();
   }
   static size_t getDiagnosticCount() { return Diagnostics.size(); }
+  // Every error add() was asked to record, counted before the one-per-line
+  // rule drops any: "did this step raise an error" even when the error
+  // repeats one already recorded (a module parsed again in the main pass).
+  static size_t getErrorsRaised() { return ErrorsRaised; }
 
   // Off by default: add() caps at one primary error per source line (see
   // its own doc comment) -- deliberate CLI noise reduction, unchanged for
@@ -367,7 +393,7 @@ public:
   // verbatim copy puts hasErrors() back the way it was.
   struct State {
     std::vector<Diag> Diagnostics;
-    std::set<int> ErrorLines;
+    ErrorLineSet ErrorLines;
     bool CollectAllDiagnostics = false;
     bool SLMFiredThisPass = false;
   };
@@ -380,7 +406,7 @@ public:
   // printed. Unlike State, this copies no diagnostics.
   struct Mark {
     size_t Count = 0;
-    std::set<int> ErrorLines;
+    ErrorLineSet ErrorLines;
     bool SLMFiredThisPass = false;
   };
   static Mark mark();
@@ -388,7 +414,8 @@ public:
 
 private:
   static std::vector<Diag> Diagnostics;
-  static std::set<int> ErrorLines; // lines that already have an error
+  static ErrorLineSet ErrorLines; // (file, line) pairs that already have an error
+  static size_t ErrorsRaised;
   static bool CollectAllDiagnostics;
 };
 
@@ -541,9 +568,9 @@ bool takeLookaheadToken(int &Tok);
 // hit. A typed TurfError gets its code from its C++ class; this untyped path
 // has no class, so the call site names the KIND of mistake instead. Making the
 // parameter mandatory (and not defaulted) is the point: a new raw diagnostic
-// that forgets its code is a compile error, not a silent dead end. Warnings
-// never come through here (they are TurfWarning, or a "Warning:" message that
-// isMessageWarning() recognises and which carries no code by design).
+// that forgets its code is a compile error, not a silent dead end. A warning
+// is a TurfWarning class with its own registry row; a "Warning:" message that
+// isMessageWarning() recognises here still carries the Code its site names.
 //
 // `Hints` (optional) is the same structured payload a typed TurfError carries
 // (TurfError::Hints_): the way for a raw site that knows the exact fix, such as

@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E201
+// EXPECT-FIX: replace 'x' with 'mut x'
+// DX-7: `x` is assigned again, so `immut` does not compile and `mut` is the
+// one fix.
+
+fn main(): int {
+    x: int = 5;
+    x = x - 5;
+    return x;
+}

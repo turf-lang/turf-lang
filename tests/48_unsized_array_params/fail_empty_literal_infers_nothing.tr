@@ -1,0 +1,6 @@
+// EXPECT-DIAG: E129
+// EXPECT-DIAG: I cannot tell what this empty array `[]` holds
+fn main(): int {
+    immut a = [];
+    return 0;
+}

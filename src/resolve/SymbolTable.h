@@ -256,7 +256,7 @@ public:
   // into every program via prelude.tr) was misread as the module, producing
   // an out-of-bounds std::vector crash once the Resolver started correctly
   // treating such a variable as a variable. The fix (see
-  // MethodCallExprAST::codegen()) was to check Var->ResolvedModuleName
+  // MethodCallExprAST::codegen()) was to check Var->resolvedModuleName()
   // instead -- the Resolver's own verdict, which already knows about
   // variable shadowing -- which removed HasModule()'s only remaining caller;
   // it was removed too, once confirmed via grep.
@@ -286,6 +286,22 @@ public:
 // Null outside any compilation, so a stray read outside one is a visible
 // null rather than a stale table.
 SymbolTable *Symbols();
+
+class StructDeclExprAST;
+class ErrorDeclExprAST;
+// A struct declaration's fields with their types resolved: its registered
+// TurfStructType's, the one copy of them (F-S3), which the Resolver builds
+// with every spelling resolved and a generic struct's own type parameters as
+// open TurfGenericParamTypes (Resolver::registerResolvedFields(),
+// visitStructDecl()). The declaration holds their syntax (F-S3b). With no
+// registration of its own (a monomorphized instantiation before it is
+// registered), the types the SemanticModel records for it, field by field;
+// with none of those either, the syntax lowered unresolved (lowerSyntax()).
+std::vector<StructField> resolvedFieldsOf(const StructDeclExprAST &Decl);
+// An error declaration's variants with their payload types resolved, the
+// same way: the registered TurfUserErrorType's
+// (Resolver::registerResolvedPayloads()).
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const ErrorDeclExprAST &Decl);
 
 // Makes `Table` the current symbol table (Symbols()) for this scope's
 // lifetime and puts the previous one back after, the way ParserScope does for

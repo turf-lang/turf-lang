@@ -1,0 +1,8 @@
+// EXPECT-DIAG: E087
+// EXPECT-DIAG: (1 error)
+// DX-8: `public` rejected as a variable name is the one error; its use in
+// `return public;` is the same mistake and is not reported again.
+fn main(): int {
+    mut public: int = 1;
+    return public;
+}

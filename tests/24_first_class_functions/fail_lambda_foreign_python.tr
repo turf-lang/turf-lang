@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: I cannot read `lambda x: ...` as a function value
+// A Python-style `lambda` is recognized as a lambda attempt.
+
+fn apply(f: fn(int): int, x: int): int {
+    return f(x);
+}
+
+fn main(): int {
+    mut y: int = apply(lambda x: x + 1, 2);
+    return y;
+}

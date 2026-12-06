@@ -10,16 +10,16 @@ CAUSE:
   Almost always one of:
   1. A typo in the enum/struct/module name itself (`Colr::Red` instead
      of `Color::Red`).
-  2. The module was never imported (`io::printline(...)` without an
-     `import io;` line first).
+  2. The module was never imported (`fs::is_dir(...)` without an
+     `import fs;` line first). `io`, `math` and `sys` need no import.
   3. `LeftName` is actually a variable holding an instance, not a type --
      that's a different, more specific error (ScopeOperatorOnInstanceError,
      E029) when the compiler can tell it's a variable; this one fires when
      it can't identify `LeftName` as anything at all.
 
 CORRECT SYNTAX:
-    import io;
-    io::printline("hello");        // module, imported first
+    import fs;
+    immut ok: bool = fs::is_dir("notes");   // module, imported first
 
     enum Color { Red, Green, Blue }
     immut c: Color = Color::Red;   // enum variant
@@ -37,8 +37,8 @@ CORRECT SYNTAX:
     mut p: Point = Point::new(1, 2);  // struct constructor
 
 INCORRECT:
-    io::printline("hello");   // 'io' was never imported
-    // ERROR: I cannot find an enum, struct or module named `io`.
+    immut ok: bool = fs::is_dir("notes");   // 'fs' was never imported
+    // ERROR: I cannot find an enum, struct or module named `fs`.
 
 FIX:
   Double-check the spelling of the name before '::'. If it's a module,

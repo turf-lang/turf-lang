@@ -25,13 +25,16 @@ inline std::string DisplayModuleName(const std::string &Identity) {
 // was always its file stem, and is wrong for a dependency's `geometry/util`.
 std::string ResolveModuleFile(const std::string &ModuleName,
                               const std::string &ImportingFile); // Parser.h
+std::string LoadedModuleFile(const std::string &Identity);       // Parser.h
 
 // A declaration's location in module `Module`, with the module's file when
 // the symbol table kept only a line and column: a note without it would be
 // read as a place in the file being compiled, and drawn there (DX-5).
 inline SourceLocation InModuleFile(SourceLocation DeclLoc, const std::string &Module) {
   if (DeclLoc.Filename.empty() && !Module.empty()) {
-    DeclLoc.Filename = ResolveModuleFile(Module, SourceFilename);
+    DeclLoc.Filename = LoadedModuleFile(Module);
+    if (DeclLoc.Filename.empty())
+      DeclLoc.Filename = ResolveModuleFile(Module, SourceFilename);
     if (DeclLoc.Filename.empty())
       DeclLoc.Filename = "<module " + Module + ">";
   }
@@ -70,7 +73,7 @@ public:
                            "I cannot export `" + Colors::CYAN + Name +
                            Colors::BRIGHT_RED +
                            "` as `export mut`, which is not supported yet.",
-                  "Write `export immut " + Name + ": <type> = <value>;` "
+                  "Write `pub immut " + Name + ": int = 0;` "
                   "instead: only a shared compile-time constant can be "
                   "exported.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
@@ -83,11 +86,11 @@ class ExportNonConstantInitializerError : public TurfError {
 public:
   ExportNonConstantInitializerError(SourceLocation Loc, const std::string &Name)
       : TurfError(Loc, Colors::BRIGHT_RED +
-                           "I cannot compute `export immut " + Colors::CYAN + Name +
+                           "I cannot compute the module constant `" + Colors::CYAN + Name +
                            Colors::BRIGHT_RED +
-                           "` at compile time, which an exported constant needs.",
+                           "` at compile time, which a module constant needs.",
                   "Initialise it with a plain literal: a number (which may "
-                  "start with `-`), a string or a bool, like `export immut " +
+                  "start with `-`), a string or a bool, like `pub immut " +
                   Name + ": int = 42;`. An expression or a call to another "
                   "function does not work.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
@@ -165,10 +168,11 @@ public:
 // the copy and mutate that, silently losing the write.
 class OperatorTemporaryWriteError : public TurfError {
 public:
-  OperatorTemporaryWriteError(SourceLocation Loc, const std::string &Problem)
+  OperatorTemporaryWriteError(SourceLocation Loc, const std::string &Problem,
+                              const std::string &ElemType)
       : TurfError(Loc, Colors::BRIGHT_RED + Problem + Colors::RESET,
                   "Read the element into a variable, change that, and store it "
-                  "back: `mut e: T = x[i]; e.field = v; x[i] = e;`. `x[i]` "
+                  "back: `mut e: " + ElemType + " = x[i]; e.field = v; x[i] = e;`. `x[i]` "
                   "returns the element by value, so a write would change only "
                   "a copy. Writing through a pointer or reference element, or "
                   "into a nested list (`grid[i][j] = v`), is fine.") {
@@ -686,7 +690,7 @@ public:
       break;
     case Where::WithExport:
       What = "I cannot combine `" + Pub + "` with `export`.";
-      Hint_ = "Remove `export` and write `pub immut NAME: T = value;`: `pub` "
+      Hint_ = "Remove `export` and write `pub immut LIMIT: int = 3;`: `pub` "
               "alone makes the constant visible to importers.";
       break;
     case Where::OnOperator:
@@ -705,7 +709,7 @@ public:
       What = "I cannot apply `" + Pub + "` to a variable.";
       Hint_ = "Remove `pub` from a local variable, which is never visible "
               "outside its function. Declare a module constant at the top "
-              "level with `pub immut NAME: T = value;`.";
+              "level with `pub immut LIMIT: int = 3;`.";
       break;
     case Where::OnEnumVariant:
       What = "I cannot apply `" + Pub + "` to an enum variant.";
@@ -806,7 +810,7 @@ public:
     const std::string Spelling = pubSpellingAtLoc();
     const std::string *FnLine = FixItSourceLine(FnLoc);
     if (Spelling.empty() || !FnLine || FnLoc.Col < 1 ||
-        FnLine->compare(FnLoc.Col - 1, 2, "fn") != 0)
+        !LineReadsAt(FnLine, FnLoc.Col, "fn"))
       return *this;
     withTokenFixIt(Loc, Spelling, "", EatBlanks::After);
     withFixIt(FnLoc.Line, FnLoc.Col, FnLoc.Col, Spelling + " ");
@@ -827,7 +831,7 @@ private:
     for (const char *Word : {"public", "pub"}) {
       const std::string W(Word);
       const size_t End = Loc.Col - 1 + W.size();
-      if (Line->compare(Loc.Col - 1, W.size(), W) == 0 &&
+      if (LineReadsAt(Line, Loc.Col, W) &&
           (End >= Line->size() || !isIdentChar((*Line)[End])))
         return W;
     }
@@ -909,7 +913,7 @@ public:
                 "declared in module `" + ModuleShown + "` without `pub`");
 
     const std::string File = DeclaringFileName(DeclLoc, Module);
-    Hint_ = "Mark `" + Shown + "` as `pub` in " + File + " with " + Fix +
+    Hint_ = "Mark `" + Shown + "` as `pub` in `" + File + "` with " + Fix +
             ", if other modules are meant to use it.";
     if (PublicAlternatives.empty()) {
       Hint_ += " " + Subject + " has no public " + Noun + " to use instead.";
@@ -921,7 +925,7 @@ public:
           Hint_ += ", ...";
           break;
         }
-        Hint_ += (Shown++ ? ", " : "") + Alt;
+        Hint_ += (Shown++ ? ", `" : "`") + Alt + "`";
       }
       Hint_ += ".";
     }
@@ -957,7 +961,7 @@ public:
                                  DisplayModuleName(Module) + "` without `pub`");
     const std::string File = DeclaringFileName(TypeDeclLoc, Module);
     Hint_ = "Make the type public with `pub " + TypeKeyword + " " +
-            TypeName + "` in " + File + ", or keep " +
+            TypeName + "` in `" + File + "`, or keep " +
             (IsField ? "the field" : "the " + ItemKind) +
             " internal by removing its `pub`. Other modules would otherwise "
             "receive values of `" + TypeName + "`, a type they cannot name.";
@@ -1024,7 +1028,9 @@ public:
                        const std::string &Message)
       : TurfWarning(Loc, TurfWarning::WarningLabel() + "`" + Colors::CYAN +
                              Name + Colors::BRIGHT_YELLOW +
-                             "` is deprecated: " + Message + Colors::RESET) {
+                             "` is deprecated: " + Message + Colors::RESET,
+                    "Change this use the way the deprecation says. To keep it for now, "
+                    "pass `--allow E172`.") {
     Category_ = SLM::ErrorCategory::DECLARATION;
   }
 };

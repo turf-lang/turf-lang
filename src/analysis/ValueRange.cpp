@@ -1,4 +1,5 @@
 #include "analysis/ValueRange.h"
+#include "sema/Decisions.h"
 #include "analysis/AnalysisFacts.h"
 #include "diagnostics/LintLevels.h"
 #include "frontend/AST.h"
@@ -48,7 +49,7 @@ static std::optional<long long> evalConstExpr(const ExprAST *E, const ConstMap &
     return std::nullopt;
   }
   if (auto V = dynamic_cast<const VariableExprAST *>(E)) {
-    const VariableSymbol *S = V->getResolvedSymbol();
+    const VariableSymbol *S = sem::getResolvedSymbol(*V);
     if (!S) return std::nullopt;
     auto it = M.find(S);
     if (it != M.end()) return it->second;
@@ -143,14 +144,14 @@ class TrackabilityScan : public ASTChildWalker {
 
   void taint(const ExprAST *E) {
     if (auto *V = dynamic_cast<const VariableExprAST *>(E))
-      if (const VariableSymbol *S = V->getResolvedSymbol())
+      if (const VariableSymbol *S = sem::getResolvedSymbol(*V))
         Tainted.insert(S);
   }
   // A child whose value is only read: a bare variable there is a read, and
   // anything else is scanned.
   void read(const ExprAST *C) {
     if (auto *V = dynamic_cast<const VariableExprAST *>(C)) {
-      if (const VariableSymbol *S = V->getResolvedSymbol())
+      if (const VariableSymbol *S = sem::getResolvedSymbol(*V))
         Read.insert(S);
     } else if (C) {
       visitChild(C);
@@ -188,7 +189,7 @@ public:
 
   void visitVarDecl(VarDeclExprAST &Node) override {
     if (&Node == Root)
-      if (const VariableSymbol *S = Node.getResolvedSymbol())
+      if (const VariableSymbol *S = sem::getResolvedSymbol(Node))
         Declared.insert(S);
     read(Node.getInitializer());
   }
@@ -250,7 +251,7 @@ static TrackedVars computeTrackedVars(const CFG &Cfg) {
     if (BB->ForStep && BB->ForStep->getStep())
       Scan.scanStatement(const_cast<ExprAST *>(BB->ForStep->getStep()));
     if (BB->ForTest)
-      if (const VariableSymbol *S = BB->ForTest->getResolvedLoopVar())
+      if (const VariableSymbol *S = sem::getResolvedLoopVar(*BB->ForTest))
         LoopVars.insert(S);
   }
   auto IsInt = [](const VariableSymbol *S) { return S->Type && S->Type->isInt(); };
@@ -280,22 +281,22 @@ static void applyTransfer(ExprAST *Stmt, ConstMap &Cur, const TrackedVars &TV) {
     if (S && TV.Trackable.count(S)) Cur[S] = V;
   };
   if (auto *Vd = dynamic_cast<VarDeclExprAST *>(Stmt)) {
-    Set(Vd->getResolvedSymbol(), evalConstExpr(Vd->getInitializer(), Cur));
+    Set(sem::getResolvedSymbol(*Vd), evalConstExpr(Vd->getInitializer(), Cur));
     return;
   }
   if (auto *A = dynamic_cast<AssignmentExprAST *>(Stmt)) {
     if (auto *L = dynamic_cast<const VariableExprAST *>(A->getLHS()))
-      Set(L->getResolvedSymbol(), evalConstExpr(A->getRHS(), Cur));
+      Set(sem::getResolvedSymbol(*L), evalConstExpr(A->getRHS(), Cur));
     return;
   }
   if (auto *CA = dynamic_cast<CompoundAssignmentExprAST *>(Stmt)) {
     if (auto *L = dynamic_cast<const VariableExprAST *>(CA->getLHS()))
-      Set(L->getResolvedSymbol(), std::nullopt);
+      Set(sem::getResolvedSymbol(*L), std::nullopt);
     return;
   }
   if (auto *P = dynamic_cast<PostfixExprAST *>(Stmt)) {
     if (auto *V = dynamic_cast<const VariableExprAST *>(P->getOperand()))
-      Set(V->getResolvedSymbol(), std::nullopt);
+      Set(sem::getResolvedSymbol(*V), std::nullopt);
     return;
   }
 }
@@ -443,7 +444,7 @@ public:
     if (auto *N = dynamic_cast<const NumberExprAST *>(E))
       return N->isInteger();
     if (auto *V = dynamic_cast<const VariableExprAST *>(E))
-      if (V->getResolvedSymbol() && TV.Ranged.count(V->getResolvedSymbol()))
+      if (sem::getResolvedSymbol(*V) && TV.Ranged.count(sem::getResolvedSymbol(*V)))
         return true;
     return F && E && F->isInt(E->getNodeID());
   }
@@ -456,7 +457,7 @@ public:
       return {V, V};
     }
     if (auto *V = dynamic_cast<const VariableExprAST *>(E)) {
-      const VariableSymbol *S = V->getResolvedSymbol();
+      const VariableSymbol *S = sem::getResolvedSymbol(*V);
       return S && TV.Ranged.count(S) ? lookup(M, S) : Range{};
     }
     if (auto *A = dynamic_cast<const AssignmentExprAST *>(E))
@@ -599,7 +600,7 @@ private:
   // `X op E` can hold with E in ER; false when there are none.
   bool relate(const ExprAST *X, int Op, const Range &ER, RangeMap &M) const {
     auto *V = dynamic_cast<const VariableExprAST *>(X);
-    const VariableSymbol *S = V ? V->getResolvedSymbol() : nullptr;
+    const VariableSymbol *S = V ? sem::getResolvedSymbol(*V) : nullptr;
     Range Cur = S && TV.Ranged.count(S) ? lookup(M, S) : eval(X, M);
     Wide Lo = Cur.Lo, Hi = Cur.Hi;
     switch (Op) {
@@ -634,18 +635,18 @@ static void applyRangeTransfer(const ExprAST *Stmt, RangeMap &M, const TrackedVa
     if (S && TV.Ranged.count(S)) store(M, S, R);
   };
   if (auto *Vd = dynamic_cast<const VarDeclExprAST *>(Stmt)) {
-    Set(Vd->getResolvedSymbol(), Ev.eval(Vd->getInitializer(), M));
+    Set(sem::getResolvedSymbol(*Vd), Ev.eval(Vd->getInitializer(), M));
   } else if (auto *A = dynamic_cast<const AssignmentExprAST *>(Stmt)) {
     if (auto *L = dynamic_cast<const VariableExprAST *>(A->getLHS()))
-      Set(L->getResolvedSymbol(), Ev.eval(A->getRHS(), M));
+      Set(sem::getResolvedSymbol(*L), Ev.eval(A->getRHS(), M));
   } else if (auto *CA = dynamic_cast<const CompoundAssignmentExprAST *>(Stmt)) {
     if (auto *L = dynamic_cast<const VariableExprAST *>(CA->getLHS()))
-      Set(L->getResolvedSymbol(), Ev.binary(CA->getOpcode(), CA->getLHS(), CA->getRHS(), M));
+      Set(sem::getResolvedSymbol(*L), Ev.binary(CA->getOpcode(), CA->getLHS(), CA->getRHS(), M));
   } else if (auto *P = dynamic_cast<const PostfixExprAST *>(Stmt)) {
     if (auto *V = dynamic_cast<const VariableExprAST *>(P->getOperand())) {
       Range R = Ev.eval(V, M);
       Wide D = P->getOpcode() == '+' ? 1 : -1;
-      Set(V->getResolvedSymbol(), R.full() ? Range{} : clamp(R.Lo + D, R.Hi + D));
+      Set(sem::getResolvedSymbol(*V), R.full() ? Range{} : clamp(R.Lo + D, R.Hi + D));
     }
   }
 }
@@ -668,13 +669,13 @@ static std::optional<RangeMap> edgeState(const TurfBasicBlock *P, const TurfBasi
   if (const ForExprAST *For = S->ForTest; For && P->ForStep != For) {
     store(M, For->getStart(), Ev.eval(For->getStart(), M));
     store(M, For->getEnd(), Ev.eval(For->getEnd(), M));
-    if (const VariableSymbol *V = For->getResolvedLoopVar(); V && TV.Ranged.count(V))
+    if (const VariableSymbol *V = sem::getResolvedLoopVar(*For); V && TV.Ranged.count(V))
       store(M, V, Ev.eval(For->getStart(), M));
   }
   // Into a range `for`'s body: the loop runs while `i < end` when the start
   // was below the end, else while `i > end` (CodegenControlFlow.cpp).
   if (const ForExprAST *For = P->ForTest; For && S == P->TrueSucc) {
-    const VariableSymbol *V = For->getResolvedLoopVar();
+    const VariableSymbol *V = sem::getResolvedLoopVar(*For);
     if (V && TV.Ranged.count(V)) {
       Range Start = lookup(M, For->getStart()), End = lookup(M, For->getEnd());
       Range I = lookup(M, V);
@@ -898,7 +899,7 @@ static void reportUnboundedPointerIndex(const ExprAST *N, const RangeMap &Ranges
   auto *AA = dynamic_cast<const ArrayAccessExprAST *>(N);
   if (!AA || LintLevels::levelOf("E191") == LintLevels::Level::Allow) return;
   auto *Base = dynamic_cast<const VariableExprAST *>(AA->getBase());
-  const VariableSymbol *S = Base ? Base->getResolvedSymbol() : nullptr;
+  const VariableSymbol *S = Base ? sem::getResolvedSymbol(*Base) : nullptr;
   if (!S || !S->Type || !S->Type->isPointer() || S->Type->isReference() ||
       S->Type->isNullableReference())
     return;
@@ -946,7 +947,7 @@ static void reportConstantOutOfBounds(const ExprAST *N, const ConstMap &cur,
     if (!idxVal) idxVal = literalIndex(AA->getIndex());
     if (idxVal.has_value()) {
       if (auto BaseVar = dynamic_cast<const VariableExprAST *>(AA->getBase())) {
-        const VariableSymbol *S = BaseVar->getResolvedSymbol();
+        const VariableSymbol *S = sem::getResolvedSymbol(*BaseVar);
         // A safe reference to one value is one element (CodegenArray.cpp):
         // `r[0]` and `r[-1]` are the value, any other index is out of bounds.
         const auto *Ref = S && S->Type ? dynamic_cast<const TurfPointerType *>(S->Type.get()) : nullptr;
@@ -1029,7 +1030,7 @@ public:
   bool HasNoReturn = false;  // sys::panic / sys::abort / sys::exit
 
   static bool isNoReturn(const FuncCallExprAST &Call) {
-    const ResolverFunctionSymbol *F = Call.getResolvedCallTarget();
+    const ResolverFunctionSymbol *F = sem::getResolvedCallTarget(Call);
     return F && F->SourceModule == "sys" &&
            (F->BaseName == "panic" || F->BaseName == "abort" || F->BaseName == "exit");
   }
@@ -1051,8 +1052,8 @@ bool testVariables(const ExprAST *E, std::unordered_set<const VariableSymbol *> 
   if (dynamic_cast<const NumberExprAST *>(E) || dynamic_cast<const BoolExprAST *>(E))
     return true;
   if (auto *V = dynamic_cast<const VariableExprAST *>(E)) {
-    if (!V->getResolvedSymbol()) return false;
-    Out.insert(V->getResolvedSymbol());
+    if (!sem::getResolvedSymbol(*V)) return false;
+    Out.insert(sem::getResolvedSymbol(*V));
     return true;
   }
   if (auto *B = dynamic_cast<const BinaryExprAST *>(E))
@@ -1071,9 +1072,9 @@ const VariableSymbol *writtenBy(const ExprAST *Stmt) {
   if (auto *A = dynamic_cast<const AssignmentExprAST *>(Stmt)) Target = A->getLHS();
   else if (auto *CA = dynamic_cast<const CompoundAssignmentExprAST *>(Stmt)) Target = CA->getLHS();
   else if (auto *P = dynamic_cast<const PostfixExprAST *>(Stmt)) Target = P->getOperand();
-  else if (auto *Vd = dynamic_cast<const VarDeclExprAST *>(Stmt)) return Vd->getResolvedSymbol();
+  else if (auto *Vd = dynamic_cast<const VarDeclExprAST *>(Stmt)) return sem::getResolvedSymbol(*Vd);
   auto *V = dynamic_cast<const VariableExprAST *>(Target);
-  return V ? V->getResolvedSymbol() : nullptr;
+  return V ? sem::getResolvedSymbol(*V) : nullptr;
 }
 
 std::string joinNames(const std::unordered_set<const VariableSymbol *> &Vars) {
@@ -1315,7 +1316,7 @@ static void markNode(ExprAST *N, const RangeMap &Cur, const TrackedVars &TV,
     // that adjustment too, so only [0, size) is proven.
     Range Idx = Ev.eval(AA->getIndex(), Cur);
     if (auto *BaseVar = dynamic_cast<const VariableExprAST *>(AA->getBase())) {
-      const VariableSymbol *S = BaseVar->getResolvedSymbol();
+      const VariableSymbol *S = sem::getResolvedSymbol(*BaseVar);
       if (S && S->Type && S->Type->isArray() && !TV.Tainted.count(S))
         if (const auto *AT = dynamic_cast<const ArrayType *>(S->Type.get()))
           if (AT->getSize() > 0 && Idx.Lo >= 0 && Idx.Hi < AT->getSize()) {

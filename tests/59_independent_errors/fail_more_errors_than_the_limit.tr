@@ -1,0 +1,116 @@
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: (20 errors)
+// EXPECT-DIAG: I stopped after 20 errors; 2 more are not shown. Pass `--error-limit 0` to see every error.
+// DX-8: a run prints its first 20 errors (`--error-limit <n>` changes that)
+// and says how many more it found.
+fn f0(): int {
+    immut b: bool = 0;
+    return 0;
+}
+
+fn f1(): int {
+    immut b: bool = 1;
+    return 0;
+}
+
+fn f2(): int {
+    immut b: bool = 2;
+    return 0;
+}
+
+fn f3(): int {
+    immut b: bool = 3;
+    return 0;
+}
+
+fn f4(): int {
+    immut b: bool = 4;
+    return 0;
+}
+
+fn f5(): int {
+    immut b: bool = 5;
+    return 0;
+}
+
+fn f6(): int {
+    immut b: bool = 6;
+    return 0;
+}
+
+fn f7(): int {
+    immut b: bool = 7;
+    return 0;
+}
+
+fn f8(): int {
+    immut b: bool = 8;
+    return 0;
+}
+
+fn f9(): int {
+    immut b: bool = 9;
+    return 0;
+}
+
+fn f10(): int {
+    immut b: bool = 10;
+    return 0;
+}
+
+fn f11(): int {
+    immut b: bool = 11;
+    return 0;
+}
+
+fn f12(): int {
+    immut b: bool = 12;
+    return 0;
+}
+
+fn f13(): int {
+    immut b: bool = 13;
+    return 0;
+}
+
+fn f14(): int {
+    immut b: bool = 14;
+    return 0;
+}
+
+fn f15(): int {
+    immut b: bool = 15;
+    return 0;
+}
+
+fn f16(): int {
+    immut b: bool = 16;
+    return 0;
+}
+
+fn f17(): int {
+    immut b: bool = 17;
+    return 0;
+}
+
+fn f18(): int {
+    immut b: bool = 18;
+    return 0;
+}
+
+fn f19(): int {
+    immut b: bool = 19;
+    return 0;
+}
+
+fn f20(): int {
+    immut b: bool = 20;
+    return 0;
+}
+
+fn f21(): int {
+    immut b: bool = 21;
+    return 0;
+}
+
+fn main(): int { return 0; }

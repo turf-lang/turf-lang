@@ -192,3 +192,14 @@ E194 tests/05_arrays_pointers_ffi/unsafe_checks_warn.tr --warn E194
 E195 tests/04_control_flow/warn_for_loop_var_never_advances.tr --warn E195
 E196 tests/07_functions_modules/02_type_check_funcs.tr --warn E196
 E197 tests/14_cfg_analysis/empty_bodies_warn.tr --warn E197
+E198 tests/24_first_class_functions/fail_closure_increments_capture.tr
+E199 tests/24_first_class_functions/fail_closure_captures_slice.tr
+E200 tests/24_first_class_functions/fail_capturing_lambda_to_extern.tr
+E201 tests/01_syntax/fail_declaration_without_mut.tr
+E202 tests/01_syntax/fail_foreign_let_declaration.tr
+E203 tests/03_typechecker/fail_assignment_in_condition.tr
+E204 tests/01_syntax/fail_type_before_variable_name.tr
+E205 tests/01_syntax/fail_type_called_as_conversion.tr
+E206 tests/01_syntax/fail_arrow_return_type.tr
+E207 tests/01_syntax/fail_word_not_operator.tr
+E208 tests/01_syntax/fail_brace_array_literal.tr

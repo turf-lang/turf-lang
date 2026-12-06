@@ -1,0 +1,15 @@
+TURF E208 -- ARRAY WRITTEN WITH BRACES:
+
+CAUSE:
+  An array literal written `{1, 2, 3}`. Turf writes `[1, 2, 3]`.
+
+CORRECT:
+    fn main(): int {
+        immut primes: int[3] = [2, 3, 5];
+        return primes[0] - 2;
+    }
+
+FIX:
+  `{` -> `[` and `}` -> `]`.
+
+RELATED: E103 (unexpected token).

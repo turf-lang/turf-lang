@@ -2,6 +2,7 @@
 // binary's root file. See UnusedDecls.h.
 
 #include "analysis/UnusedDecls.h"
+#include "sema/Decisions.h"
 
 #include "diagnostics/Errors.h"
 #include "frontend/ASTChildWalker.h"
@@ -57,22 +58,22 @@ public:
     ASTChildWalker::visitFuncDef(Node);
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
-    for (const auto &C : Node.getResolvedCandidates())
+    for (const auto &C : sem::callCandidates(Node))
       use(C.get());
-    use(Node.getResolvedCallTarget());
+    use(sem::getResolvedCallTarget(Node));
     ASTChildWalker::visitFuncCall(Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
-    use(Node.getResolvedCallTarget());
+    use(sem::getResolvedCallTarget(Node));
     // Inside a generic body (`a.get()` with `a: T`) the call is resolved only
     // in each instantiation, which this walk does not see: any method of
     // that name counts as used.
-    if (!Node.getResolvedCallTarget())
+    if (!sem::getResolvedCallTarget(Node))
       UsedMethodNames.insert(Node.getMethod());
     ASTChildWalker::visitMethodCall(Node);
   }
   void visitVariable(VariableExprAST &Node) override {
-    use(Node.ResolvedFunctionRef.get());
+    use(sem::resolvedFunctionRef(Node).get());
   }
   void visitModuleImport(ModuleImportExprAST &Node) override {
     const std::string SavedFile = File;
@@ -104,7 +105,7 @@ std::set<std::string> declaredNames(const ModuleImportExprAST &Import) {
   for (const auto &E : Body->getExpressions()) {
     std::string N;
     if (const auto *F = dynamic_cast<const FuncDefExprAST *>(E.get()))
-      N = F->getName();
+      N = sem::functionName(*F);
     else if (const auto *S = dynamic_cast<const StructDeclExprAST *>(E.get()))
       N = S->getName();
     else if (const auto *En = dynamic_cast<const EnumDeclExprAST *>(E.get()))
@@ -235,7 +236,7 @@ void report(const std::vector<const ExprAST *> &Program, bool IsBinaryRoot) {
 
   for (const Def &D : C.Defs) {
     const FuncDefExprAST &F = *D.Decl;
-    const std::string Name = F.getName();
+    const std::string Name = sem::functionName(F);
     const std::string Norm = normalized(Name);
     const size_t Dot = Norm.rfind('.');
     if (Name == "main" || Name.rfind("operator", 0) == 0 || isTest(F) ||
@@ -244,11 +245,11 @@ void report(const std::vector<const ExprAST *> &Program, bool IsBinaryRoot) {
       continue;
     if (!F.isPublic())
       UnusedPrivateFunctionWarning(F.getNameLoc().Line ? F.getNameLoc() : F.getLoc(),
-                                   normalized(F.getSourceName()))
+                                   normalized(sem::sourceName(F)))
           .emit();
     else if (D.InRoot && IsBinaryRoot)
       UnusedPubInBinaryWarning(F.getNameLoc().Line ? F.getNameLoc() : F.getLoc(),
-                               normalized(F.getSourceName()))
+                               normalized(sem::sourceName(F)))
           .emit();
   }
   reportUnusedImports(Program, C);

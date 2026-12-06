@@ -1,0 +1,16 @@
+// EXPECT-DIAG: E200
+// EXPECT-DIAG: I cannot pass this lambda to the C function `qsort`, because it captures `sign`
+// FREEZE F-FN-3: C calls one function pointer and has no place for the
+// captured values.
+unsafe module;
+
+extern fn qsort(base: ptr, n: int, size: int, cmp: fn(ptr, ptr): int32): void;
+
+fn main(): int {
+    mut v: int[3] = [3, 1, 2];
+    immut sign = -1;
+    qsort(&v[0] to ptr, 3, 8, fn(a: ptr, b: ptr): int32 {
+        return (((a to int*)[0] - (b to int*)[0]) * sign) to int32;
+    });
+    return 0;
+}

@@ -99,14 +99,15 @@ x = 5.5;
 ```
 
 ```text
-I cannot assign a `double` to `x`, which is an `int`.
+● I cannot assign a `double` to `x`, which is an `int`.
+  error [E066] type mismatch · main.tr:2:5
 
-Hint: Make both sides the same type: convert one with `to` (`x to int`), or change a declaration so the types agree.
+  1 │ mut x = 5;
+    │     ─ 'x' was inferred as 'int' here
+  2 │ x = 5.5;
+    │     ━━━ this is a `double`
 
-1 │ mut x = 5;
-  │ - 'x' was inferred as 'int' here
-2 │ x = 5.5;
-  │     ^~~ this is a `double`
+  Hint: `x` is an `int`: assign it an `int` value, such as `0`, or convert this one with `to int`.
 ```
 
 Inference is local and takes its type from one initializer. It does not apply

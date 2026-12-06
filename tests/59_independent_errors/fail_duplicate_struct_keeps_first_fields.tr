@@ -1,0 +1,17 @@
+// EXPECT-DIAG: E034
+// EXPECT-DIAG: (1 error)
+// EXPECT-NO-DIAG: E068
+// DX-8: a second `struct P` is E034 and does not replace the first one's
+// fields, so the code using the first `P` is not reported.
+struct P { x: int }
+
+fn a(): double {
+    struct P { y: double, z: double }
+    return 2.5;
+}
+
+fn main(): int {
+    mut q: P = P::default();
+    q.x = 3;
+    return q.x - 3;
+}

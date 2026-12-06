@@ -24,11 +24,13 @@
 #include "diagnostics/ErrorCategory.h"
 #include "diagnostics/ErrorCodes.h"
 #include "diagnostics/DiagnosticsJson.h" // DX-2: --diagnostics=json
+#include "driver/ColorOutput.h"         // --color=auto|always|never
 #include "slm/SLMIntegration.h"        // SL-1: --smart=thorough
 #include "tooling/Formatter.h"
 #include "diagnostics/LintLevels.h"
 #include "analysis/UnusedDecls.h"
 #include "analysis/AnalysisFacts.h"
+#include "sema/SemanticModel.h"
 #include "analysis/MutualRecursion.h"
 #include "analysis/Analysis.h" // runProgramFlowPasses()
 #include "frontend/Lexer.h"
@@ -66,6 +68,7 @@
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
+#include <cstring>
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -158,8 +161,12 @@ static constexpr int TurfcInterfaceMajor = 1;
 // 1.14 (IF-3) adds `--registry-json`, the diagnostic-code registry with each
 // code's explanation; the release archive and the website's error pages read it.
 // 1.15 (SL-1) adds `--smart=thorough`: the model is asked for two more
-// samples and a fix they disagree with is shown as plausible.
-static constexpr int TurfcInterfaceMinor = 15;
+// samples and a fix they disagree with is shown as plausible. 1.16 adds
+// `--color=auto|always|never` (ColorOutput.h): output that is not a terminal
+// carries no escape codes; `turf` passes its own stderr through, so it needs
+// nothing new. 1.17 (DX-8) adds `--error-limit <n>`: how many errors a run
+// prints (default 20, 0 for all); `turf` passes it through.
+static constexpr int TurfcInterfaceMinor = 17;
 
 /// IF-1: the name of each addition to the driver interface, in the order of
 /// the history above, with the minor that added it. `turfc --version --json`
@@ -176,7 +183,8 @@ static constexpr InterfaceFeature InterfaceFeatures[] = {
     {"diagnostics-json", 9},      {"version-json", 10},
     {"test-functions", 11},       {"unsafe-report", 12},
     {"test-tags", 13},            {"registry-json", 14},
-    {"smart-thorough", 15},
+    {"smart-thorough", 15},       {"color", 16},
+    {"error-limit", 17},
 };
 
 // The exit statuses (FREEZE.md 6.21, F-CLI-1, REL-001). The split exists so a script
@@ -208,6 +216,7 @@ struct CompilerOptions {
   std::string SmartFixOutPath;        // --smart-write-fix=<path>: write the program with its shown fixes applied here: every compiler fix (TDP-2-001), or the --smart model's validated one
   bool AllowUnsafeModules = false;    // --allow-unsafe-modules: LANG-002, honor `unsafe module;` outside the install root
   bool DiagnosticsJson = false;       // --diagnostics=json: DX-2, one JSON object per diagnostic
+  size_t ErrorLimit = 20;             // --error-limit <n>: DX-8, errors printed (0: all)
   bool ShowStdlibWarnings = false;    // --stdlib-warnings: OVH-012, print warnings anchored inside lib/std instead of hiding them
   bool DumpAST = false;               // --dump-ast: print AST via ASTPrinter
   bool RunResolver = false;           // --resolve: run Resolver pass (shadow mode, Issue #4)
@@ -538,8 +547,8 @@ static void handleExplainFlagIfPresent(int argc, char **argv) {
     const ErrorCodeEntry *Entry = ErrorCodes::lookupByCode(Code);
     if (!Entry) {
       std::cerr << "Unknown error code: " << Code
-                << "\nRun `turf --explain E0NN` with a code shown in an "
-                   "error's \"[E0NN]\" header, e.g. `turf --explain E001`.\n";
+                << "\nRun `turf explain E0NN` with a code a diagnostic shows in its "
+                   "\"[E0NN]\", e.g. `turf explain E001`.\n";
       std::exit(ExitUsage);
     }
 
@@ -573,6 +582,7 @@ static const char *turfcUsage() {
   return "Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thorough]]\n"
          "         [--smart-write-fix=<path>] [--link <libname>]\n"
          "         [--allow-unsafe-modules] [--stdlib-warnings] [--diagnostics=json|text]\n"
+         "         [--color=auto|always|never] [--error-limit <n>]\n"
          "         [--allow <code>] [--warn <code>] [--deny <code>] [--lint-set <2.N>]\n"
          "         [-O0|-O1|-O2|-O3|-Os] [-g] [--target=<triple>] [-mcpu=<cpu>]\n"
          "         [--check [--module]] [--package-graph <file>] [--test-build <manifest>]\n"
@@ -615,8 +625,8 @@ static const char *const KnownOptions[] = {
     "--diag-register",    "--exclude",      "--only",
     "--tag",              "--skip-tag",
     "--skip-unlexable", "--allow",      "--warn",         "--deny",
-    "--lint-set",         "--diagnostics=", "--test-build",
-    "--unsafe-report",
+    "--lint-set",         "--diagnostics=", "--test-build",       "--color=",
+    "--unsafe-report",    "--error-limit",
 };
 
 /// `--allow|--warn|--deny <code>` and `--lint-set <2.N>` (V-1, LintLevels.h):
@@ -710,6 +720,14 @@ static CompilerOptions parseArgs(int argc, char **argv) {
       opts.AllowUnsafeModules = true;
     } else if (arg == "--stdlib-warnings") {
       opts.ShowStdlibWarnings = true;
+    } else if (arg.rfind("--color=", 0) == 0) {
+      // Decided in main() before anything is printed; checked here so a bad
+      // value is a usage error like any other.
+      ColorOutput::Mode Ignored;
+      if (!ColorOutput::parseMode(arg.substr(std::string("--color=").size()), Ignored)) {
+        std::cerr << "Error: '" << arg << "' is not a colour mode (expected auto, always or never).\n";
+        std::exit(ExitUsage);
+      }
     } else if (arg.rfind("--diagnostics=", 0) == 0) {
       const std::string Form = arg.substr(std::string("--diagnostics=").size());
       if (Form != "json" && Form != "text") {
@@ -718,6 +736,17 @@ static CompilerOptions parseArgs(int argc, char **argv) {
         std::exit(ExitUsage);
       }
       opts.DiagnosticsJson = Form == "json";
+    } else if (arg == "--error-limit") {
+      // DX-8: a whole number, 0 for no limit.
+      const std::string Value = i + 1 < argc ? argv[i + 1] : "";
+      if (Value.empty() || Value.find_first_not_of("0123456789") != std::string::npos ||
+          Value.size() > 9) {
+        std::cerr << "Error: '--error-limit' takes a whole number of errors to print "
+                     "(0 prints every one).\n";
+        std::exit(ExitUsage);
+      }
+      opts.ErrorLimit = std::stoul(Value);
+      ++i;
     } else if (arg == "--check") {
       opts.Check = true;
     } else if (arg == "--module") {
@@ -1870,6 +1899,7 @@ static int runCompilerMain(int argc, char **argv) {
   // g_AllowUnsafeModules just above, nothing during parsing/resolving reads it.
   g_ShowStdlibWarnings = opts.ShowStdlibWarnings;
   DiagnosticsJson::Enabled = opts.DiagnosticsJson;
+  DiagnosticEngine::ErrorLimit = opts.ErrorLimit;
   // TDP-2-006: before anything is parsed, since the Parser registers each
   // test and every pass after it asks the registry about errors.
   TestRegistry::setMode(opts.TestManifest.empty() ? TestRegistry::Mode::Build
@@ -1935,6 +1965,9 @@ static int runCompilerMain(int argc, char **argv) {
   SymbolTableScope ProgramSymbolsScope(ProgramSymbols.get());
   AnalysisFacts ProgramFacts;
   AnalysisFactsScope ProgramFactsScope(&ProgramFacts);
+  // F-S3: what resolution and type checking decide (SemanticModel.h).
+  SemanticModel ProgramModel;
+  SemanticModelScope ProgramModelScope(&ProgramModel);
 
   // Pre-pass: hoist 'fn' function prototypes so that forward calls work.
   // We perform a second full parse of the file, i.e. only processing
@@ -1997,15 +2030,13 @@ static int runCompilerMain(int argc, char **argv) {
       // ClaimEntryFileImportSlot()'s own doc comment (ParserModule.cpp) for
       // the full rationale and why this call must sit exactly here (after
       // prelude injection, before this loop).
-      // Set when sub-pass 1 steps over a token that starts no declaration
-      // (`immut K = 3;`, `function f() {}` at the top level). Only the main
-      // pass reports those, so a pre-pass resolver failure must not end the
-      // compile before the main pass has parsed them (issue #321).
-      bool PrePassSkippedTopLevel = false;
+      // Sub-pass 1 steps over a token that starts no declaration (`immut K
+      // = 3;`, `function f() {}` at the top level); only the main pass
+      // reports those (issue #321).
       if (!ClaimEntryFileImportSlot(SourceFilename)) {
       while (Parser().CurTok != TOK_EOF) {
         if (Parser().CurTok == ';') { getNextToken(); continue; }
-        if (Parser().CurTok == TOK_FN || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
+        if (Parser().CurTok == TOK_FN || AtForeignFunctionKeyword() || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
             Parser().CurTok == TOK_MACHINE ||
             Parser().CurTok == TOK_AT || Parser().CurTok == TOK_EXTERN || Parser().CurTok == TOK_EXPORT || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_IMMUTABLE ||
             Parser().CurTok == TOK_OPERATOR || Parser().CurTok == TOK_ERROR || Parser().CurTok == TOK_UNSAFE ||
@@ -2068,7 +2099,6 @@ static int runCompilerMain(int argc, char **argv) {
           }
           g_recoverActive = false;
         } else {
-          PrePassSkippedTopLevel = true;
           getNextToken();
         }
       }
@@ -2077,11 +2107,11 @@ static int runCompilerMain(int argc, char **argv) {
       // ── Pre-pass sub-pass 2a: Resolve ─────────────────────────────────────
       // Run the Resolver over everything parsed so far (user fns only -- no
       // prelude to resolve first any more).
-      // This populates ResolvedCandidates on every FuncCallExprAST and sets
+      // This populates callCandidates() on every FuncCallExprAST and sets
       // ResolvedCallTarget for unambiguous single-overload calls.
       Resolver PreR;
-      // The rest of the pre-pass is skipped and the main pass reports
-      // everything; see PrePassSkippedTopLevel.
+      // After a resolution error the rest of the pre-pass is skipped and the
+      // main pass reports everything.
       bool PrePassAbandoned = false;
       {
         bool PreResolverClean = true;
@@ -2092,13 +2122,11 @@ static int runCompilerMain(int argc, char **argv) {
           PreResolverClean = false;
         }
         g_recoverActive = false;
-        if (!PreResolverClean) {
-          if (!PrePassSkippedTopLevel) {
-            DiagnosticEngine::flushAll();
-            return 1;
-          }
+        // DX-8: the main pass resolves and checks every declaration and
+        // reports each independent error, so a pre-pass failure only stops
+        // the pre-pass.
+        if (!PreResolverClean)
           PrePassAbandoned = true;
-        }
       }
 
       // ── Pre-pass sub-pass 2b: TypeCheck ───────────────────────────────────
@@ -2425,6 +2453,11 @@ static int runCompilerMain(int argc, char **argv) {
   // from scratch, and this call must re-check/re-claim against THIS pass's
   // fresh cache. See ClaimEntryFileImportSlot()'s own doc comment
   // (ParserModule.cpp).
+  //
+  // DX-8: this pass's AST is never compiled after an error (the pre-pass
+  // compiles the bodies), so a statement that fails to parse is skipped and
+  // the block goes on (ParserState::RecoverStatements).
+  Parser().RecoverStatements = true;
   if (!ClaimEntryFileImportSlot(SourceFilename)) {
   while (true) {
     if (Parser().CurTok == TOK_EOF)
@@ -2443,7 +2476,7 @@ static int runCompilerMain(int argc, char **argv) {
     // in the pre-pass. TOK_EXPORT (export immut NAME: TYPE = LITERAL;) is
     // included for the same reason -- it's a genuine top-level declaration,
     // not a statement, and needs the exact same hoist-then-lint treatment.
-    if (Parser().CurTok == TOK_FN || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
+    if (Parser().CurTok == TOK_FN || AtForeignFunctionKeyword() || Parser().CurTok == TOK_STRUCT || Parser().CurTok == TOK_ENUM ||
         Parser().CurTok == TOK_MACHINE ||
         Parser().CurTok == TOK_AT || Parser().CurTok == TOK_EXTERN || Parser().CurTok == TOK_EXPORT || Parser().CurTok == TOK_STATIC || Parser().CurTok == TOK_IMMUTABLE ||
         Parser().CurTok == TOK_OPERATOR || Parser().CurTok == TOK_ERROR || Parser().CurTok == TOK_UNSAFE ||
@@ -2568,6 +2601,7 @@ static int runCompilerMain(int argc, char **argv) {
     g_recoverActive = false;
   }
   } // OVH-011: end of "if (!ClaimEntryFileImportSlot(...))"
+  Parser().RecoverStatements = false;
 
   // Phase Separation: Lint All
   // Only TopLevelASTs (non-fn statements) are linted here. FnASTs are
@@ -2601,25 +2635,27 @@ static int runCompilerMain(int argc, char **argv) {
   // targets so that Codegen can read them blindly without re-doing any name
   // lookup or arity checking.
   //
-  // If resolution fails the process aborts here — Codegen must never run on
-  // an unresolved AST.
+  // Each top-level declaration recovers on its own (DX-8), so one
+  // declaration's error leaves every other one resolved and type-checked; a
+  // hoisting (Pass 1) failure still ends the run here. Codegen never runs
+  // after an error.
   Resolver R;
   // `--check --module`: the entry file is a module some other file imports, so
   // its `pub` signatures are a public surface (E089) like any imported module's.
   if (opts.Check && opts.CheckAsModule)
     R.setEntryModuleFile(opts.InputFile);
   {
-    bool ResolverClean = true;
+    bool HoistingClean = true;
     g_recoverActive = true;
     try {
-      R.resolveAll(FnASTs);
-      R.resolveAll(TopLevelASTs);
+      R.resolveAll(FnASTs, /*RecoverPerDeclaration=*/true);
+      R.resolveAll(TopLevelASTs, /*RecoverPerDeclaration=*/true);
     } catch (const RecoverUnwind &) {
-      ResolverClean = false;
+      HoistingClean = false;
     }
     g_recoverActive = false;
 
-    if (!ResolverClean) {
+    if (!HoistingClean) {
       DiagnosticEngine::flushAll();
       return 1;
     }
@@ -2672,15 +2708,16 @@ static int runCompilerMain(int argc, char **argv) {
   // annotated-AST dump, but the TC pass itself is not optional.
   TypeChecker TC(R.symbolTable());
   {
-    bool TCClean = true;
     g_recoverActive = true;
     try {
-      TC.checkAll(FnASTs);
-      TC.checkAll(TopLevelASTs);
+      TC.checkAll(FnASTs, /*RecoverPerDeclaration=*/true);
+      TC.checkAll(TopLevelASTs, /*RecoverPerDeclaration=*/true);
     } catch (const RecoverUnwind &) {
-      TCClean = false;
     }
     g_recoverActive = false;
+    // Resolution and type checking both recover per declaration (DX-8): the
+    // phases are clean when nothing reported an error.
+    const bool TCClean = !DiagnosticEngine::hasErrors();
 
     // AN-7 (UnusedDecls.h): dead code, once the whole program has checked.
     if (TCClean && !DiagnosticEngine::hasErrors()) {
@@ -3042,6 +3079,14 @@ int main(int argc, char **argv) {
   // process. Seen once in CI as a "Compile Error" with empty output that
   // never reproduced; this at least leaves a stack trace next time.
   llvm::sys::PrintStackTraceOnErrorSignal(argv[0]);
+  // Colour is decided before anything is printed, a usage error included.
+  {
+    ColorOutput::Mode Color = ColorOutput::Mode::Auto;
+    for (int I = 1; I < argc; ++I)
+      if (std::strncmp(argv[I], "--color=", 8) == 0)
+        ColorOutput::parseMode(argv[I] + 8, Color);
+    ColorOutput::install(Color);
+  }
   int ExitCode;
   try {
     ExitCode = runCompilerMain(argc, argv);

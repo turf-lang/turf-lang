@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E107
+// EXPECT-DIAG: A Turf function has a block body, not `=>`
+// A lambda with an arrow body is told to write a block.
+
+fn apply(f: fn(int): int, x: int): int {
+    return f(x);
+}
+
+fn main(): int {
+    mut y: int = apply(fn(x: int): int => x + 1, 2);
+    return y;
+}

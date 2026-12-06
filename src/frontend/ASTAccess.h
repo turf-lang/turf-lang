@@ -7,7 +7,6 @@
 
 #include <unordered_map>
 
-
 // Call to a user-defined function: name(arg1, arg2, ...)
 class FuncCallExprAST : public ExprAST {
   std::unique_ptr<ExprAST> Callee;
@@ -25,83 +24,16 @@ public:
   // argument count). Set by the parser; empty for a call it did not parse.
   CallArgSpans ArgSpans;
 
-  /// All overloads matching the call name.  TypeChecker narrows this to one.
-  /// clone() returns a fresh node, so this is empty in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedCandidates;
-  const std::vector<std::shared_ptr<ResolverFunctionSymbol>> &
-  getResolvedCandidates() const {
-    return ResolvedCandidates;
-  }
+  // What the passes decided about this call lives in the SemanticModel, by
+  // node id (F-S3); these read and record it. A clone is a new node, so it
+  // starts with nothing decided.
 
-  /// The single overload selected by TypeChecker::visitFuncCall() after
-  /// narrowing ResolvedCandidates to one match (arity + type compatible).
-  /// For bare intrinsics (typeof, sizeof, …) without a ResolvedCandidates
-  /// entry this field is left null — the TypeChecker still sets the node's
-  /// type directly.
-  /// clone() returns a fresh node, so this is null in cloned trees — same
-  /// clone-semantics contract as ResolvedSymbol. ✓
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedCallTarget;
-  const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return ResolvedCallTarget.get();
-  }
 
-  /// Which language-level bare intrinsic (`heap`, `typeof`, `gc_alloc`, ...)
-  /// this call is, or BareIntrinsic::None. Set by the Resolver ONLY when no
-  /// declared function of the callee's name exists, so a program's own
-  /// `heap()` is an ordinary call and never this. Every pass after the
-  /// Resolver reads this tag instead of comparing the callee's name
-  /// (src/sema/Intrinsics.h).
-  /// clone() returns a fresh node, so this is None in cloned trees -- the
-  /// same clone-semantics contract as ResolvedCallTarget; the Resolver sets it
-  /// again when it re-resolves the clone.
-  BareIntrinsic ResolvedIntrinsic = BareIntrinsic::None;
-  bool isIntrinsic(BareIntrinsic I) const { return ResolvedIntrinsic == I; }
 
-  /// The function type of a callee that is neither a name nor `Left::Right`
-  /// (`pick()("x")`, `ops[0](1)`): TypeChecker::visitFuncCall() sets it when
-  /// the call checks, and Codegen calls through the callee's value with it.
-  /// Null for every other call. clone() returns a fresh node, so this is null
-  /// in cloned trees; the TypeChecker sets it again when it checks the clone.
-  TurfTypePtr IndirectCalleeType;
 
-  /// TYPE-002 (docs/development/changes/TYPE-002.md, S11b): the concrete
-  /// type-parameter-name -> concrete-type map TypeChecker::visitFuncCall()
-  /// builds via collectGenericSubstitution() to resolve this call's return
-  /// type (TypeCheckerCall.cpp). Previously computed and immediately
-  /// discarded, function-local; persisted here so the monomorphizer can
-  /// read it back as an instantiation request without recomputing it.
-  /// Empty for the overwhelming majority of calls, which aren't generic at
-  /// all -- an empty map is not itself an instantiation request.
-  /// clone() returns a fresh node, so this is empty in cloned trees — same
-  /// clone-semantics contract as ResolvedCallTarget.
-  std::unordered_map<std::string, TurfTypePtr> GenericSubstitution;
 
-  /// TYPE-002 (S13b): for a `StructName::default()`/`StructName::new(...)`
-  /// construction call (ScopeAccessKind::DefaultConstruct/ConstructorCall)
-  /// whose result is being bound to a GenericType-typed declaration (e.g.
-  /// `mut b: Box<Big> = Box::default();`), the CONCRETE instantiation type
-  /// (`Box<Big>`, not the bare `Box` this call's own getType() is always
-  /// stuck at -- see U-5, docs/development/changes/TYPE-002.md: a
-  /// construction call structurally CANNOT carry its own type argument,
-  /// only the enclosing declared type can). Set by
-  /// TypeChecker::visitVarDecl() when it discovers this exact shape,
-  /// nullptr otherwise (the overwhelming majority of calls). Read by
-  /// FuncCallExprAST::codegen()'s DefaultConstruct/ConstructorCall branch
-  /// (CodegenFunc.cpp) so the alloca it builds uses the per-instantiation
-  /// TurfStructType (drainStructRequests(), S13a) instead of always the
-  /// shared, erasure-era base struct -- without this, `Box<Big>`'s
-  /// declared-type alloca (VarDeclExprAST, sized correctly) and its
-  /// initializer's OWN alloca (this call, sized from the WRONG, shared
-  /// "Box" layout) silently disagree.
-  /// clone() returns a fresh node, so this is null in cloned trees — same
-  /// clone-semantics contract as ResolvedCallTarget.
-  TurfTypePtr ConstructedType;
 
-  /// `typeof(x)`: the TypeChecker's type for `x`, which Codegen names. Its own
-  /// getExprType() is a separate inference that can disagree (`'a'`, and
-  /// `int32 + int32`, which is an `int`). Null when the type is still open
-  /// (a generic body) or the node is a clone; Codegen then infers it itself.
-  TurfTypePtr TypeOfOperand;
+
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitFuncCall(*this); }
@@ -110,50 +42,13 @@ public:
                                                     CloneExprList(Args));
     Cloned->ArgSpans = ArgSpans; // where the source writes it, like Loc
     return Cloned;
-    // Note: ResolvedCandidates, ResolvedCallTarget, GenericSubstitution,
-    // ConstructedType and TypeOfOperand are intentionally NOT copied — cloned ASTs are stale
-    // until re-resolved. ✓
+    // What the passes decided is not copied: a clone's model entries are
+    // its own, made when it is resolved and checked.
   }
 };
 
-// What a `Left::Right` scope-access expression turns out to mean, decided
-// by the Resolver (the parser stays fully agnostic -- see ScopeAccessExprAST
-// below). Unresolved is the state every node starts in; a fresh clone()
-// resets back to it since a cloned tree is stale until re-resolved, same
-// convention as FuncDefExprAST::ResolvedDef.
-enum class ScopeAccessKind {
-    Unresolved,
-    EnumVariant,      // Color::Red
-    ModuleFunctionRef, // io::printline (as a call target)
-    ModuleTypeRef,     // list::List<int> (in type position)
-    StaticMethodRef,   // StructName::method(...) (as a call target, no instance)
-    ModuleConstantRef, // math::PI -- a qualified reference to an `export immut` constant
-    ConstructorCall,   // StructName::new(...) (as a call target)
-    DefaultConstruct,  // StructName::default() (as a call target)
-    // ErrorType::Variant -- a bare, non-callable reference to a user-
-    // declared `error` type's variant
-    // (docs/architecture/errors_and_recover.md), e.g. the
-    // `MathError::DivisionByZero` in `err == MathError::DivisionByZero` or
-    // `return MathError::DivisionByZero;`. Semantically identical to
-    // EnumVariant (bare name, no payload, rejected if called) -- kept as a
-    // separate kind rather than reusing EnumVariant only because error types
-    // lower differently in Codegen (a tag string, not an integer ordinal) and
-    // participate in `!T`/`recover`/AnyErrorType comparisons that plain enums
-    // don't.
-    ErrorVariantRef,
-    // `ErrorType::Variant(args)` -- the construction of an error value, as a
-    // call target. A variant with N >= 1 declared payload fields takes those N
-    // arguments, or N + 1 where the extra trailing `string` is the message
-    // (LEC-004, FREEZE.md §6.18); a variant with no fields takes exactly one
-    // argument, its message (STD-002, ARCHITECTURE_OVERHAUL.md
-    // §8/§15.6(c)). Any other count is rejected by Resolver::visitFuncCall()'s
-    // isErrorTypeName() branch (ResolverCall.cpp). Reuses `Left::Right(args)`'s
-    // existing generic call parsing (§2.3/§2.5 of errors_and_recover.md) with
-    // zero new grammar, exactly like ConstructorCall/DefaultConstruct above.
-    // (Named ErrorVariantConstructWithMessage until LEC-004 gave variants
-    // fields of their own.)
-    ErrorVariantConstruct,
-};
+// ScopeAccessKind (what a `Left::Right` turns out to mean) is in
+// sema/SemanticModel.h: the Resolver decides it, and the model holds it.
 
 // `Left::Right` -- the general namespace-resolution operator. Originally
 // only ever meant an enum-variant reference (EnumName::Variant); now also
@@ -182,31 +77,9 @@ class ScopeAccessExprAST : public ExprAST {
     // meaningful when ResolvedKind == EnumVariant; validated the same way
     // as a qualified type/struct-literal (Resolver::validateModuleQualifier()).
     std::string ModuleQualifier;
-    // FDN-003: LeftName has been rewritten from a spelling to a
-    // TypeIdentity by the Resolver (resolveScopeLeftType()). Needed for the
-    // same reason as NamedType's own flag (Types.h): a main-file type's
-    // identity is its bare spelling, so the text alone can't say "done".
-    bool LeftIsTypeIdentity = false;
 public:
-    // Set by the Resolver (visitScopeAccess / visitFuncCall for the call
-    // form) once it decides what this node actually refers to. A future
-    // LSP driving the same Resolver can read this post-resolution to know
-    // what kind of hover/go-to-definition target this is.
-    ScopeAccessKind ResolvedKind = ScopeAccessKind::Unresolved;
 
-    /// Set by the Resolver on a bare `ErrorType::Variant` that is a direct
-    /// operand of `==`/`!=` or the head of a pattern, where only the variant's
-    /// IDENTITY is read. Only there may it name a variant that has payload
-    /// fields: anywhere else a bare reference is a value, and a variant with
-    /// fields has no value without its payload (LEC-004, FREEZE.md §6.18).
-    /// Resolve-time state: never copied by clone().
-    bool IsTagOperand = false;
 
-    /// Populated by the Resolver when ResolvedKind == ModuleConstantRef
-    /// (a qualified `module::CONST` value reference) -- see
-    /// VariableExprAST::ResolvedConstant's doc comment for the storage-
-    /// lifetime reasoning, identical here.
-    const ResolverConstantSymbol *ResolvedConstant = nullptr;
 
     ScopeAccessExprAST(SourceLocation Loc, std::string LeftName,
                        SourceLocation LeftLoc, std::string RightName,
@@ -219,22 +92,26 @@ public:
     ScopeAccessExprAST(SourceLocation Loc, std::string LeftName, std::string RightName)
         : ScopeAccessExprAST(Loc, std::move(LeftName), Loc, std::move(RightName), Loc) {}
 
+    /// `Left` as written. The TypeIdentity it names, when it names a type:
+    /// sem::leftName() / sem::leftTypeIdentity() (F-S3b).
     const std::string& getLeftName()  const { return LeftName; }
     const std::string& getRightName() const { return RightName; }
     const SourceLocation& getLeftLoc()  const { return LeftLoc; }
     const SourceLocation& getRightLoc() const { return RightLoc; }
+    /// `Left::Right` as written, from the left name to the end of the right.
+    SourceLocation getPathSpan() const {
+      SourceLocation S = LeftLoc.Line > 0 ? LeftLoc : Loc;
+      if (RightLoc.Line > 0 && RightLoc.EndCol > 0) {
+        S.EndLine = RightLoc.EndLine > 0 ? RightLoc.EndLine : RightLoc.Line;
+        S.EndCol = RightLoc.EndCol;
+      }
+      return S;
+    }
     const SourceLocation& getLoc()   const { return Loc; }
     const std::string& getModuleQualifier() const { return ModuleQualifier; }
-    bool isLeftTypeIdentity() const { return LeftIsTypeIdentity; }
-    /// FDN-003: the Resolver's one write -- see LeftIsTypeIdentity.
-    void resolveLeftTypeTo(std::string Identity) {
-        LeftName = std::move(Identity);
-        LeftIsTypeIdentity = true;
-    }
     // Pre-existing call sites written against the enum-only meaning of this
     // node (TypeChecker's compare/matches exhaustiveness checks, Codegen's
-    // enum-variant codegen) keep working unchanged via these aliases.
-    const std::string& getEnumName() const { return LeftName; }
+    // enum-variant codegen) keep working unchanged via this alias.
     const std::string& getVariant()  const { return RightName; }
     llvm::Value* codegen() override;
     void accept(ASTVisitor& V) override { V.visitScopeAccess(*this); }
@@ -242,17 +119,16 @@ public:
     /// arguments, as the GenericType a type position would parse
     /// (`List<int>` in `List<int>::default()`). Null for every other
     /// `Left::Right`. The Resolver validates it like a declared type.
-    TurfTypePtr LeftType;
+    TypeReprPtr LeftType;
 
     /// LG-2: `module::f::<T>` -- type arguments written for the generic
     /// function this names. Empty for every other `Left::Right`.
-    std::vector<TurfTypePtr> TypeArgs;
+    std::vector<TypeReprPtr> TypeArgs;
 
     std::unique_ptr<ExprAST> clone() const override {
         auto Cloned = std::make_unique<ScopeAccessExprAST>(Loc, LeftName, LeftLoc,
                                                             RightName, RightLoc,
                                                             ModuleQualifier);
-        Cloned->LeftIsTypeIdentity = LeftIsTypeIdentity;
         Cloned->LeftType = LeftType;
         Cloned->TypeArgs = TypeArgs;
         return Cloned;
@@ -292,7 +168,6 @@ class ArrayLiteralExprAST : public ExprAST {
   SourceLocation Loc;
 
 public:
-  TurfTypePtr CachedType;
   ArrayLiteralExprAST(SourceLocation Loc, std::vector<std::unique_ptr<ExprAST>> Elements)
       : Elements(std::move(Elements)), Loc(Loc) {}
 
@@ -306,7 +181,6 @@ public:
     for (const auto &E : Elements)
       ClonedElements.push_back(CloneExprAST(E.get()));
     auto Cloned = std::make_unique<ArrayLiteralExprAST>(Loc, std::move(ClonedElements));
-    Cloned->CachedType = CachedType;
     return Cloned;
   }
 };
@@ -326,25 +200,6 @@ public:
   const ExprAST *getBase() const { return Base.get(); }
   const ExprAST *getIndex() const { return Index.get(); }
 
-  /// LANG-001: `operator[]` (read) candidates -- gathered by
-  /// Resolver::visitArrayAccess() whenever the base ISN'T already a real
-  /// array/pointer/string (those keep their existing builtin indexing
-  /// unchanged; a struct base is the only case an `operator[]` overload can
-  /// apply to at all, since builtins can't declare one -- see
-  /// Resolver::validateOperatorDecl()'s all-primitive rejection, which
-  /// still runs for `operator[]`'s self type via the ordinary struct/enum
-  /// check). Mirrors BinaryExprAST's ResolvedOperatorCandidates/Target
-  /// pattern exactly. Empty/null in cloned trees.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedIndexGetCandidates;
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedIndexGetTarget;
-
-  /// `operator[]=` (write) candidates -- gathered alongside the read
-  /// candidates above (the Resolver can't yet know whether THIS particular
-  /// access will end up as an assignment target; that's decided later, in
-  /// TypeChecker::visitAssignment(), by exact-matching (BaseType, IndexType,
-  /// RHSType) against these). Never consulted by an ordinary read.
-  std::vector<std::shared_ptr<ResolverFunctionSymbol>> ResolvedIndexSetCandidates;
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedIndexSetTarget;
 
 
   llvm::Value *codegen() override;
@@ -416,60 +271,18 @@ public:
   const std::string &getMethod() const { return Method; }
   const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return Args; }
 
-  /// The single overload selected by TypeChecker::visitMethodCall() after
-  /// narrowing module-qualified candidates (e.g. io.printline).
-  /// null until TypeChecker runs; also null in cloned trees (not copied). ✓
-  std::shared_ptr<ResolverFunctionSymbol> ResolvedCallTarget;
-  const ResolverFunctionSymbol *getResolvedCallTarget() const {
-    return ResolvedCallTarget.get();
-  }
 
-  /// True when TypeChecker resolved this call via UFCS (a free function
-  /// taking the receiver as its first argument, per
-  /// STRING_UFCS_OPERATOR_CHAR_RFC.md §5) rather than a real bound struct
-  /// method. Codegen needs to know which convention to use for passing the
-  /// receiver -- by-value, like an ordinary argument, vs the self-pointer
-  /// convention every bound method uses. Not copied by clone() -- same
-  /// contract as ResolvedCallTarget.
-  bool ResolvedViaUFCS = false;
+  // How this call lowers, decided by TypeChecker::visitMethodCall() and kept
+  // in the SemanticModel by node id (F-S3); a clone starts with none of it.
 
-  /// True when the UFCS callee takes a struct and the receiver is a pointer
-  /// to it (`self.f()` inside a method): Codegen loads the receiver and
-  /// passes the value (TypeChecker::tryUFCSOnReceiver()). Not copied by
-  /// clone() -- same contract as ResolvedViaUFCS.
-  bool UFCSLoadsReceiver = false;
 
-  /// True once TypeChecker::visitMethodCall() confirms this is a
-  /// `.transition(State)` call on a `TurfMachineType`-typed receiver (see
-  /// src/sema/Types.h's TurfMachineType doc comment). Codegen branches on
-  /// this the same way it branches on ResolvedViaUFCS -- a machine
-  /// transition needs a completely different lowering (a plain store or a
-  /// runtime-guarded switch, never an ordinary call). Not copied by
-  /// clone() -- same contract as ResolvedCallTarget/ResolvedViaUFCS.
-  bool IsMachineTransition = false;
 
-  /// True only when IsMachineTransition is also true AND
-  /// TypeChecker::visitCompare() statically narrowed the receiver to one
-  /// specific state for the compare arm this call sits in, and verified the
-  /// declared edge exists -- see TypeChecker's MachineNarrowStack_. Lets
-  /// Codegen skip the runtime switch/panic guard entirely and emit a plain,
-  /// zero-cost store, since the transition's validity is already proven.
-  bool TransitionCompileTimeProven = false;
 
-  /// TYPE-002 (docs/development/changes/TYPE-002.md, S11b): mirrors
-  /// FuncCallExprAST::GenericSubstitution, but built from a different
-  /// source for a method call -- the RECEIVER's own GenericType (e.g.
-  /// `l: List<int>` => T=int), recovered by scanning the struct's fields
-  /// (TypeChecker::visitMethodCall, TypeCheckerCall.cpp), not by
-  /// unifying arguments against declared parameter types. Empty for a
-  /// non-generic method call or a call on a non-generic struct.
-  /// clone() returns a fresh node, so this is empty in cloned trees — same
-  /// clone-semantics contract as ResolvedCallTarget.
-  std::unordered_map<std::string, TurfTypePtr> GenericSubstitution;
+
 
   /// LG-2: `obj.method::<T>(...)` -- type arguments written for a generic
   /// function called through UFCS. Empty for every other method call.
-  std::vector<TurfTypePtr> TypeArgs;
+  std::vector<TypeReprPtr> TypeArgs;
 
   llvm::Value *codegen() override;
   void accept(ASTVisitor &V) override { V.visitMethodCall(*this); }
@@ -479,10 +292,11 @@ public:
     Cloned->TypeArgs = TypeArgs;
     Cloned->ArgSpans = ArgSpans;
     return Cloned;
-    // Note: ResolvedCallTarget, ResolvedViaUFCS, UFCSLoadsReceiver, IsMachineTransition,
-    // TransitionCompileTimeProven, and GenericSubstitution intentionally
-    // NOT copied — cloned ASTs are stale until re-resolved. ✓
+    // What the passes decided is not copied: a clone's model entries are
+    // its own, made when it is resolved and checked.
   }
+
+private:
 };
 
 #endif

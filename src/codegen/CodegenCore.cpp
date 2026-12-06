@@ -17,6 +17,7 @@
  */
 
 #include "codegen/Codegen.h"
+#include "sema/Decisions.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
 #include "sema/Builtins.h"
@@ -30,6 +31,7 @@
 #include "resolve/SymbolTable.h"
 #include "sema/Types.h"
 #include "sema/TypeWalk.h"
+#include "sema/SemanticModel.h"
 #include "codegen/CodegenInternal.h"
 #include "sema/Monomorphize.h" // Monomorphize::instantiatedDeclName() -- getLLVMType()'s GenericType branch, TYPE-002 S13b
 #include "llvm/ADT/SmallString.h"
@@ -73,9 +75,8 @@ llvm::Function *CurrentFunction = nullptr;
 
 // Tracks full param types for user-defined functions. Declared `extern` in
 // CodegenInternal.h -- CodegenFunc.cpp (FuncDefExprAST/ExternFuncDeclExprAST)
-// populates these; CodegenCore.cpp's own getExprType() also reads them.
+// populates it; a call site reads its parameter types.
 std::map<std::string, std::vector<TurfTypePtr>> FuncParamTypes;
-std::map<std::string, TurfTypePtr> FuncReturnTypes;
 
 // Type cache for Monomorphization: maps type name -> LLVM type
 std::map<std::string, llvm::Type *> LLVMTypeCache;
@@ -588,13 +589,13 @@ Value *CallOperator(Function *F, const ResolverFunctionSymbol &Target,
 /// True if `E` is an error-tag-shaped operand for `==`/`!=`
 /// (docs/architecture/errors_and_recover.md): either a bare
 /// `ErrorType::Variant` reference, or a variable already known (via its
-/// Resolver-set ResolvedSymbol, not TypeChecker's type map -- see
+/// Resolver-set resolvedSymbol(), not TypeChecker's type map -- see
 /// IsErrorConstructionExpr's doc comment for why) to hold an error tag -- `err`
 /// inside `recover as err run { ... }` being the only way such a variable is
 /// ever created today.
 bool IsErrorTagExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef;
+    return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef;
   // STD-002: `ErrorType::Variant("msg")` -- a FuncCallExprAST wrapping the
   // same ScopeAccessExprAST callee shape, mirroring how ConstructorCall/
   // DefaultConstruct are ALSO FuncCallExprAST-wrapped (§2.8.1a of
@@ -603,10 +604,10 @@ bool IsErrorTagExpr(const ExprAST *E) {
   // reference) but not illegal -- handled here rather than left to crash.
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct;
+      return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct;
   }
   if (auto *Var = dynamic_cast<const VariableExprAST *>(E)) {
-    if (const auto *Sym = Var->getResolvedSymbol())
+    if (const auto *Sym = sem::getResolvedSymbol(*Var))
       return Sym->Type && (Sym->Type->isAnyError() || Sym->Type->isUserError());
   }
   return false;
@@ -627,13 +628,13 @@ bool IsErrorTagExpr(const ExprAST *E) {
 /// `TurfErrorValue*` now, so its tag needs an actual field read.
 Value *GetErrorTagValue(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E)) {
-    if (SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef)
-      return BuildBareTagString(SA->getLeftName(), SA->getRightName());
+    if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef)
+      return BuildBareTagString(sem::leftName(*SA), SA->getRightName());
   }
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee())) {
-      if (SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct)
-        return BuildBareTagString(SA->getLeftName(), SA->getRightName());
+      if (sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct)
+        return BuildBareTagString(sem::leftName(*SA), SA->getRightName());
     }
   }
   Value *ErrVal = const_cast<ExprAST *>(E)->codegen();
@@ -653,13 +654,13 @@ Value *GetErrorTagValue(const ExprAST *E) {
 /// codegens function bodies in a pre-pass that runs its own full pipeline
 /// on its own AST instance -- see main.cpp's "Pre-pass sub-pass 2b"
 /// comment -- so only structural info set directly on the AST node by the
-/// Resolver, like ResolvedKind, is safe to depend on here).
+/// Resolver, like resolvedKind(), is safe to depend on here).
 bool IsErrorConstructionExpr(const ExprAST *E) {
   if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(E))
-    return SA->ResolvedKind == ScopeAccessKind::ErrorVariantRef;
+    return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantRef;
   if (auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
-      return SA->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct;
+      return sem::resolvedKind(*SA) == ScopeAccessKind::ErrorVariantConstruct;
   }
   return false;
 }
@@ -700,6 +701,92 @@ bool isUnsizedArrayType(const TurfType *T) {
   return AT && AT->getSize() < 0;
 }
 
+llvm::StructType *getFnValueLLVMType() {
+  llvm::Type *Ptr = llvm::PointerType::get(*TheContext, 0);
+  return llvm::StructType::get(*TheContext, {Ptr, Ptr});
+}
+
+Value *MakeFnValue(Value *Code, Value *Env) {
+  llvm::Type *Ptr = llvm::PointerType::get(*TheContext, 0);
+  if (!Env)
+    Env = ConstantPointerNull::get(llvm::cast<PointerType>(Ptr));
+  if (auto *C = dyn_cast<Constant>(Code))
+    if (auto *E = dyn_cast<Constant>(Env))
+      return ConstantStruct::get(getFnValueLLVMType(), {C, E});
+  Value *V = UndefValue::get(getFnValueLLVMType());
+  V = Builder->CreateInsertValue(V, Code, 0, "fn.code");
+  return Builder->CreateInsertValue(V, Env, 1, "fn.value");
+}
+
+llvm::StructType *getLambdaEnvLLVMType(const FuncDefExprAST &Lambda,
+                                       const std::string &FnName) {
+  const std::string Name = "turf.env." + FnName;
+  if (auto *Existing = llvm::StructType::getTypeByName(*TheContext, Name))
+    return Existing;
+  std::vector<llvm::Type *> Fields;
+  for (const auto &C : sem::captures(Lambda))
+    Fields.push_back(getLLVMType(C.Type.get()));
+  return llvm::StructType::create(*TheContext, Fields, Name);
+}
+
+Value *CallFnValue(Value *FnVal, const FuncType *FT, const std::vector<Value *> &Args) {
+  std::vector<llvm::Type *> ParamTys;
+  for (const auto &PT : FT->getParamTypes())
+    ParamTys.push_back(getLLVMType(PT.get()));
+  llvm::Type *RetTy = getLLVMType(FT->getReturnType().get());
+  auto *PlainTy = llvm::FunctionType::get(RetTy, ParamTys, false);
+  std::vector<llvm::Type *> WithEnvTys = ParamTys;
+  WithEnvTys.push_back(llvm::PointerType::get(*TheContext, 0));
+  auto *EnvTy = llvm::FunctionType::get(RetTy, WithEnvTys, false);
+
+  Value *Code = Builder->CreateExtractValue(FnVal, 0, "fn.code");
+  Value *Env = Builder->CreateExtractValue(FnVal, 1, "fn.env");
+  Function *TheFunction = Builder->GetInsertBlock()->getParent();
+  BasicBlock *PlainBB = BasicBlock::Create(*TheContext, "fn.plain", TheFunction);
+  BasicBlock *EnvBB = BasicBlock::Create(*TheContext, "fn.closure", TheFunction);
+  BasicBlock *JoinBB = BasicBlock::Create(*TheContext, "fn.called", TheFunction);
+  Builder->CreateCondBr(Builder->CreateIsNull(Env, "fn.noenv"), PlainBB, EnvBB);
+
+  Builder->SetInsertPoint(PlainBB);
+  Value *PlainRes = Builder->CreateCall(PlainTy, Code, Args);
+  Builder->CreateBr(JoinBB);
+  PlainBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(EnvBB);
+  std::vector<Value *> EnvArgs = Args;
+  EnvArgs.push_back(Env);
+  Value *EnvRes = Builder->CreateCall(EnvTy, Code, EnvArgs);
+  Builder->CreateBr(JoinBB);
+  EnvBB = Builder->GetInsertBlock();
+
+  Builder->SetInsertPoint(JoinBB);
+  if (RetTy->isVoidTy())
+    return PlainRes;
+  PHINode *Phi = Builder->CreatePHI(RetTy, 2, "calltmp");
+  Phi->addIncoming(PlainRes, PlainBB);
+  Phi->addIncoming(EnvRes, EnvBB);
+  return Phi;
+}
+
+Value *FnValueToCPointer(Value *FnVal, const std::string &CalleeName, SourceLocation Loc) {
+  Value *Code = Builder->CreateExtractValue(FnVal, 0, "fn.code");
+  Value *Env = Builder->CreateExtractValue(FnVal, 1, "fn.env");
+  if (isa<ConstantPointerNull>(Env))
+    return Code;
+  Function *TheFunction = Builder->GetInsertBlock()->getParent();
+  BasicBlock *BadBB = BasicBlock::Create(*TheContext, "fn.to.c.captures", TheFunction);
+  BasicBlock *OkBB = BasicBlock::Create(*TheContext, "fn.to.c", TheFunction);
+  Builder->CreateCondBr(Builder->CreateIsNull(Env, "fn.noenv"), OkBB, BadBB);
+  Builder->SetInsertPoint(BadBB);
+  CodegenPanic(Builder->CreateGlobalString("A lambda that captures values was passed to the C "
+                                           "function `" + CalleeName + "`"),
+               Loc);
+  if (!blockHasTerminator(Builder->GetInsertBlock()))
+    Builder->CreateUnreachable();
+  Builder->SetInsertPoint(OkBB);
+  return Code;
+}
+
 
 /**
  * @brief Maps a frontend TurfType to its corresponding backend llvm::Type.
@@ -738,11 +825,11 @@ llvm::Type *getLLVMType(const TurfType *T) {
   if (T->isNamed("ptr") || dynamic_cast<const OpaquePointerType *>(T))
     return LLVMTypeCache[Key] = llvm::PointerType::get(*TheContext, 0);
 
-  // First-class function value (fn(T): R) — functions are already pointer-
-  // shaped values under LLVM's opaque-pointer model; a variable/parameter of
-  // this type just stores that pointer, same representation as `ptr`/T*.
+  // First-class function value (fn(T): R): `{ code, env }`, see
+  // getFnValueLLVMType(). A C-facing position lowers it to the code pointer
+  // alone (ExternFuncDeclExprAST::codegen()).
   if (T->isFunc())
-    return LLVMTypeCache[Key] = llvm::PointerType::get(*TheContext, 0);
+    return LLVMTypeCache[Key] = getFnValueLLVMType();
 
   // Array types — an llvm::ArrayType for a fixed size; a slice for `T[]`.
   //
@@ -962,846 +1049,25 @@ static bool isPointerLike(const TurfType *T) {
   if (!T) return false;
   return T->isNamed("string") || T->isNamed("ptr") || T->isNamed("void*") ||
          dynamic_cast<const OpaquePointerType *>(T) ||
-         dynamic_cast<const TurfPointerType *>(T) || T->isFunc();
+         dynamic_cast<const TurfPointerType *>(T);
 }
 
 
 
+// F-S3: the type of an expression is the TypeChecker's, read from the
+// compilation's SemanticModel; Codegen infers none of its own. Null when the
+// model has no type for the node. A declared type naming a struct, enum or
+// error (an operator's or `operator[]`'s return type) is the registered type
+// of that name.
 const TurfType *getExprType(const ExprAST *E) {
-  if (!E)
+  if (!E || !Model())
     return nullptr;
-  if (auto *Num = dynamic_cast<const NumberExprAST *>(E)) {
-    if (!Num->isInteger())
-      return TurfDouble().get();
-    return TurfInt().get();
-  }
-  if (auto *BoolE = dynamic_cast<const BoolExprAST *>(E)) {
-    return TurfBool().get();
-  }
-  if (auto *Str = dynamic_cast<const StringExprAST *>(E)) {
-    return TurfString().get();
-  }
-  if (auto *NullE = dynamic_cast<const NullExprAST *>(E)) {
-    return TurfNull().get();
-  }
-  // An overloaded operator is a call: its type is the declared return type,
-  // whatever the symbol. The fixed answers below are for the built-in forms
-  // only; `(a & b).x` with an `operator &` returning a struct was a Codegen
-  // error because `&` "returns int".
-  auto OperatorResultType = [](const ResolverFunctionSymbol *Op) -> const TurfType * {
-    if (!Op || !Op->ReturnType)
-      return nullptr;
-    const TurfType *RetTy = Op->ReturnType.get();
+  const TurfType *T = Model()->typeOf(E->getNodeID()).get();
+  if (const auto *NT = dynamic_cast<const NamedType *>(T))
     if (Symbols())
-      if (const auto *NT = dynamic_cast<const NamedType *>(RetTy))
-        if (auto Resolved = Symbols()->LookupType(NT->getName()))
-          return Resolved.get();
-    return RetTy;
-  };
-  if (auto *Bin = dynamic_cast<const BinaryExprAST *>(E)) {
-    if (const TurfType *T = OperatorResultType(Bin->getResolvedOperatorTarget()))
-      return T;
-    int Op = Bin->getOp();
-    if (Op == '<' || Op == '>' || Op == '!' || Op == '=' ||
-        Op == TOK_EQ || Op == TOK_NEQ || Op == TOK_LEQ || Op == TOK_GEQ ||
-        Op == TOK_AND || Op == TOK_OR)
-      return TurfBool().get();
-    // Bitwise operators return int
-    if (Op == '&' || Op == '|' || Op == '^' ||
-        Op == TOK_LSHIFT || Op == TOK_RSHIFT)
-      return TurfInt().get();
-    const TurfType *LType = getExprType(Bin->getLHS());
-    const TurfType *RType = getExprType(Bin->getRHS());
-    // Exponentiation is int unless either side is double (visitBinary()).
-    if (Op == TOK_POWER)
-      return ((LType && LType->isDouble()) || (RType && RType->isDouble()))
-                 ? TurfDouble().get()
-                 : TurfInt().get();
-    if (!LType)
-      return RType;
-    if (!RType)
-      return LType;
-    if (LType->isNamed("double") || RType->isNamed("double"))
-      return TurfDouble().get();
-    return LType;
-  }
-  if (auto *Unary = dynamic_cast<const UnaryExprAST *>(E)) {
-    if (const TurfType *T = OperatorResultType(Unary->getResolvedOperatorTarget()))
-      return T;
-    return getExprType(Unary->getOperand());
-  }
-  if (auto *FuncCall = dynamic_cast<const FuncCallExprAST *>(E)) {
-    auto *VarCallee = dynamic_cast<const VariableExprAST *>(FuncCall->getCallee());
-    auto *ScopeCallee = dynamic_cast<const ScopeAccessExprAST *>(FuncCall->getCallee());
-    if (VarCallee || ScopeCallee) {
-      std::string CalleeName = VarCallee ? VarCallee->getName() : ScopeCallee->getRightName();
-
-      if (FuncCall->isIntrinsic(BareIntrinsic::TypeOf))
-        return TurfString().get();
-      if (FuncCall->isIntrinsic(BareIntrinsic::HashOf))
-        return TurfInt().get();
-
-      // MEM-001: gc_alloc/gc_alloc_zeroed/gc_realloc always evaluate to a
-      // raw `void*`, exactly like typeof always evaluates to `string` above
-      // -- short-circuit here for the same reason (these are bare
-      // intrinsics with no ResolverFunctionSymbol/FuncReturnTypes entry, so
-      // falling through to the mangled-name reconstruction below would just
-      // fail to find one and return nullptr instead of the real answer).
-      if (FuncCall->isIntrinsic(BareIntrinsic::GcAlloc) ||
-          FuncCall->isIntrinsic(BareIntrinsic::GcAllocZeroed) ||
-          FuncCall->isIntrinsic(BareIntrinsic::GcRealloc)) {
-        static const TurfPointerType VoidPtrTy(TurfVoid());
-        return &VoidPtrTy;
-      }
-
-      // FDN-001 (DEC-5): heap(expr) → &T, where T is the OPERAND's own
-      // type -- data-dependent, unlike every fixed-signature bare intrinsic
-      // above. Mirrors AddressOfExprAST's own caching approach further down
-      // in this function for the identical reason: the returned &T must
-      // stay valid for the caller's lifetime without leaking a fresh
-      // TurfReferenceType per call, and without assuming ownership over a
-      // pointee type this function doesn't itself own (InnerTy here is
-      // already whatever a NESTED getExprType() call returned -- itself
-      // either a function-local `static const`/`TurfXxx().get()` singleton
-      // or a long-lived Symbols()/ResolvedSymbol entry, per every
-      // branch in this function -- so aliasing it with a no-op deleter is
-      // safe: nothing here ever outlives what InnerTy already points at).
-      if (FuncCall->isIntrinsic(BareIntrinsic::Heap)) {
-        const TurfType *InnerTy = getExprType(FuncCall->getArgs()[0].get());
-        if (!InnerTy)
-          return nullptr;
-        static std::map<std::string, TurfTypePtr> HeapRefTypeCache;
-        std::string Key = InnerTy->getMangledName();
-        auto It = HeapRefTypeCache.find(Key);
-        if (It == HeapRefTypeCache.end()) {
-          TurfTypePtr InnerCopy;
-          if (InnerTy->isNamed("int"))         InnerCopy = TurfInt();
-          else if (InnerTy->isNamed("double"))  InnerCopy = TurfDouble();
-          else if (InnerTy->isNamed("bool"))    InnerCopy = TurfBool();
-          else
-            InnerCopy = TurfTypePtr(const_cast<TurfType *>(InnerTy), [](TurfType *) {});
-          HeapRefTypeCache[Key] =
-              std::make_shared<TurfReferenceType>(std::move(InnerCopy));
-        }
-        return HeapRefTypeCache[Key].get();
-      }
-
-      // MEM-002: gc_is_managed(p) always evaluates to `bool`, for the
-      // identical short-circuit reason as gc_alloc's own branch above.
-      // gc_collect() returns void, which needs no branch here at all --
-      // getExprType() is only ever asked about a VALUE-producing
-      // expression, and a bare `gc_collect();` statement is never one.
-      if (FuncCall->isIntrinsic(BareIntrinsic::GcIsManaged)) {
-        static const BoolType BoolTy;
-        return &BoolTy;
-      }
-
-      // `StructName::new(...)` / `StructName::default()` -- both evaluate to
-      // the constructed struct, looked up the same way the removed
-      // StructInitExprAST branch (further below) used to for the old
-      // brace-literal form.
-      if (ScopeCallee &&
-          (ScopeCallee->ResolvedKind == ScopeAccessKind::ConstructorCall ||
-           ScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct)) {
-        if (Symbols()) {
-          if (auto T = Symbols()->LookupType(ScopeCallee->getLeftName()))
-            return T.get();
-        }
-        return nullptr;
-      }
-
-      // Mangled names are built from the CALL SITE's actual argument types
-      // (not the function's own declared param types) so that a generic
-      // function's type-erased instantiation resolves correctly below (see
-      // the Unify()-based substitution further down) -- so we can't just
-      // take ResolvedCallTarget->mangledName() wholesale, that reflects the
-      // declared signature, not this call site's. What WAS missing here
-      // entirely is the MODULE PREFIX: a module function actually mangles
-      // as turf_<module>_<name>_<paramtypes>, and this manual reconstruction
-      // never accounted for that at all -- for a call reached via a
-      // ScopeAccessExprAST callee (Module::func(...)) or a bare self-
-      // reference/on-demand-imported module call, it always missed
-      // FuncReturnTypes and fell through to `return nullptr`. Invisible for
-      // int-returning functions (an int compare doesn't care), but a real,
-      // silent wrong-answer bug for a string-returning one: e.g.
-      // `strings::trim(s) == "hello"` needs an accurate LHS type to choose
-      // strcmp over a raw pointer comparison, and a null type here meant it
-      // silently chose the wrong one. Recovered from ResolvedCallTarget's
-      // own SourceModule (Issue #9: trust the Resolver for WHERE this
-      // function lives, even though its declared types aren't usable here).
-      std::string ModulePrefix;
-      if (const auto *Target = FuncCall->getResolvedCallTarget())
-        if (!Target->SourceModule.empty())
-          ModulePrefix = Target->SourceModule + "_";
-
-      std::string MangledName =
-          (CalleeName == "main") ? CalleeName : "turf_" + ModulePrefix + CalleeName;
-      std::vector<const TurfType *> ArgTypes;
-      for (const auto &Arg : FuncCall->getArgs()) {
-        const TurfType *T = getExprType(Arg.get());
-        if (!T)
-          return nullptr;
-        ArgTypes.push_back(T);
-        if (CalleeName != "main")
-          MangledName += "_" + T->getMangledName();
-      }
-      // Check FuncReturnTypes for user-declared extern fn first.
-      // This covers both normal turf functions and extern fn declarations.
-      auto It = FuncReturnTypes.find(MangledName);
-      if (It != FuncReturnTypes.end())
-        return It->second.get();
-      // Also check by raw CalleeName (extern fns register under their C name)
-      auto ItRaw = FuncReturnTypes.find(CalleeName);
-      if (ItRaw != FuncReturnTypes.end())
-        return ItRaw->second.get();
-
-      // An overload or instantiation whose parameters are EXACTLY the
-      // argument types wins over the merely compatible ones below. With
-      // `g0<double>` and `g0<int32>` both instantiated, `g0(c, x, y)` on
-      // int32 arguments is compatible with the double clone too (int32
-      // widens), and whichever the map yielded first typed the call: as
-      // double, `(g0(...) to int)` emitted an fptosi on an i32 (invalid IR;
-      // found by turf-fuzz).
-      for (const auto &[Name, ParamTypes] : FuncParamTypes) {
-        std::string Prefix = "turf_" + ModulePrefix + CalleeName;
-        if (!(Name == Prefix ||
-              (Name.size() > Prefix.size() && Name[Prefix.size()] == '_' &&
-               Name.compare(0, Prefix.size(), Prefix) == 0)) ||
-            ParamTypes.size() != ArgTypes.size())
-          continue;
-        bool Exact = true;
-        for (size_t i = 0; i < ArgTypes.size() && Exact; ++i)
-          Exact = ParamTypes[i] &&
-                  ParamTypes[i]->getMangledName() == ArgTypes[i]->getMangledName();
-        if (!Exact)
-          continue;
-        auto RetIt = FuncReturnTypes.find(Name);
-        if (RetIt != FuncReturnTypes.end() && RetIt->second)
-          return RetIt->second.get();
-      }
-
-      for (const auto &[Name, ParamTypes] : FuncParamTypes) {
-        std::string Prefix = "turf_" + ModulePrefix + CalleeName;
-        if (Name == Prefix ||
-            (Name.size() > Prefix.size() && Name[Prefix.size()] == '_' &&
-             Name.compare(0, Prefix.size(), Prefix) == 0)) {
-          if (ParamTypes.size() == ArgTypes.size()) {
-            bool Compatible = true;
-            for (size_t i = 0; i < ArgTypes.size(); ++i) {
-              if (!typesCompatible(ArgTypes[i], ParamTypes[i].get())) {
-                Compatible = false;
-                break;
-              }
-            }
-            if (Compatible) {
-              // Same class of gap as the struct-method case just above
-              // (getExprType() is a completely separate, independent
-              // type-inference pass from TypeChecker/the Monomorphizer --
-              // it never consults either one's results): the exact-mangled-
-              // name lookups above only hit `FuncReturnTypes` when this
-              // function's `getMangledName()` reconstruction of the call
-              // matches how the Monomorphizer actually named the clone it
-              // generated. When it doesn't -- or when nothing here has
-              // registered a per-instantiation entry at all -- this falls
-              // through to the generic TEMPLATE's own declared signature
-              // (still registered under its bare name, e.g.
-              // TurfGenericParamType("T") for `fn<T> firstElem(arr: T[]):
-              // T`), which is unsubstituted. Returning it as-is meant
-              // `firstElem(intArray) to string` failed with "I can't
-              // convert 'T' to a string!" even though TypeChecker had
-              // already correctly resolved this call's type as int.
-              // Recover T -> int by unifying each DECLARED parameter type
-              // against the ACTUAL argument type at this call site
-              // (recursing through pointer/array wrapping, e.g. T[] vs
-              // int[] -> T=int), then substitute it into the declared
-              // return type.
-              std::unordered_map<std::string, TurfTypePtr> Subst;
-              std::function<void(const TurfTypePtr &, const TurfType *)> Unify =
-                  [&](const TurfTypePtr &ParamTy, const TurfType *ArgTy) {
-                    if (!ParamTy || !ArgTy) return;
-                    if (auto *GP = dynamic_cast<const TurfGenericParamType *>(ParamTy.get())) {
-                      if (!Subst.count(GP->getName())) {
-                        // Subst stores an owning TurfTypePtr; ArgTypes are
-                        // raw pointers into caches that outlive this call,
-                        // so wrap without taking ownership of a temporary.
-                        Subst.emplace(GP->getName(), TurfTypePtr(const_cast<TurfType *>(ArgTy), [](TurfType*){}));
-                      }
-                    } else if (auto *NT = dynamic_cast<const NamedType *>(ParamTy.get())) {
-                      bool KnownElsewhere = Symbols() &&
-                                           Symbols()->LookupType(NT->getName()) != nullptr;
-                      if (!KnownElsewhere && !Subst.count(NT->getName()))
-                        Subst.emplace(NT->getName(), TurfTypePtr(const_cast<TurfType *>(ArgTy), [](TurfType*){}));
-                    } else if (auto *PPT = dynamic_cast<const TurfPointerType *>(ParamTy.get())) {
-                      if (auto *APT = dynamic_cast<const TurfPointerType *>(ArgTy))
-                        Unify(PPT->getPointee(), APT->getPointee().get());
-                    } else if (isArrayType(ParamTy.get()) && isArrayType(ArgTy)) {
-                      Unify(dynamic_cast<const ::ArrayType *>(ParamTy.get())->getElementTypePtr(),
-                            getArrayElementType(ArgTy));
-                    }
-                  };
-              for (size_t i = 0; i < ArgTypes.size(); ++i)
-                Unify(ParamTypes[i], ArgTypes[i]);
-
-              const TurfType *RetTy = FuncReturnTypes[Name].get();
-              if (!Subst.empty() && RetTy) {
-                if (auto *GP = dynamic_cast<const TurfGenericParamType *>(RetTy)) {
-                  auto It2 = Subst.find(GP->getName());
-                  if (It2 != Subst.end())
-                    return It2->second.get();
-                } else if (auto *NT = dynamic_cast<const NamedType *>(RetTy)) {
-                  auto It2 = Subst.find(NT->getName());
-                  if (It2 != Subst.end())
-                    return It2->second.get();
-                }
-              }
-              return RetTy;
-            }
-          }
-        }
-      }
-      // A monomorphized clone called through `module::` (`arrays::fill(0)`):
-      // the clone's name is not the one rebuilt above, but the call target
-      // the monomorphizer pointed it at declares the concrete type.
-      if (const auto *Target = FuncCall->getResolvedCallTarget())
-        if (Target->TypeParams.empty() && Target->ReturnType &&
-            !TypeWalk::containsOpenParam(Target->ReturnType.get(),
-                                         TypeWalk::ParamScope::ThroughGenericArgs))
-          return Target->ReturnType.get();
-    }
-    return nullptr;
-  }
-  if (auto *Cast = dynamic_cast<const CastExprAST *>(E)) {
-    return Cast->getDestType();
-  }
-  if (auto *Var = dynamic_cast<const VariableExprAST *>(E)) {
-    // A bare struct TYPE NAME used as a static-method-call qualifier
-    // (`MathUtil` in `MathUtil.square(5)`, Var->IsStructName set by the
-    // Resolver) is not a real variable/symbol at all, so none of the three
-    // lookups below could ever find it -- this branch fell all the way
-    // through to `return nullptr;` at the end of the function, and the
-    // null propagated to a `report_fatal_error("could not determine type
-    // of method call base... this is a compiler bug")` further down in
-    // MethodCallExprAST::codegen(), crashing the WHOLE compiler process on
-    // ANY static struct method call, correctly-typed arguments or not.
-    // Confirmed: no test in the suite exercised this at all before now.
-    if (Var->IsStructName && Symbols()) {
-      if (auto T = Symbols()->LookupType(Var->getName()))
-        return T.get();
-    }
-    if (Var->ResolvedSymbol && Var->ResolvedSymbol->Type)
-      return Var->ResolvedSymbol->Type.get();
-    // An `export immut` constant (no ResolvedSymbol -- see its field's doc
-    // comment in AST.h).
-    if (Var->ResolvedConstant && Var->ResolvedConstant->Type)
-      return Var->ResolvedConstant->Type.get();
-    auto It = NamedValues.find(Var->getName());
-    if (It != NamedValues.end() && It->second.Type)
-      return It->second.Type.get();
-    if (Symbols()) {
-      Symbol *Sym = Symbols()->LookupSymbol(Var->getName());
-      if (Sym)
-        return Sym->Type.get();
-    }
-  }
-  // `arr[a..b]` is a `T[]` slice of the base's element type, whatever the
-  // base's own size. getExprType() hands out a borrowed pointer, so each
-  // element type's slice type is kept alive in a cache.
-  // `arr.copy()` is the same `T[]` (TypeChecker::visitMethodCall()).
-  const auto *CopyCall = dynamic_cast<const MethodCallExprAST *>(E);
-  const bool IsArrayCopy = CopyCall && CopyCall->getMethod() == "copy" &&
-                           CopyCall->getArgs().empty() &&
-                           dynamic_cast<const ::ArrayType *>(getExprType(CopyCall->getBase()));
-  if (IsArrayCopy || dynamic_cast<const SliceExprAST *>(E)) {
-    const ExprAST *SliceBase = IsArrayCopy
-                                   ? CopyCall->getBase()
-                                   : static_cast<const SliceExprAST *>(E)->getBase();
-    const auto *BaseArr = dynamic_cast<const ::ArrayType *>(getExprType(SliceBase));
-    if (!BaseArr)
-      return nullptr;
-    static std::unordered_map<const TurfType *, TurfTypePtr> SliceTypes;
-    TurfTypePtr &Slot = SliceTypes[BaseArr->getElementType()];
-    if (!Slot)
-      Slot = makeArrayType(BaseArr->getElementTypePtr(), -1);
-    return Slot.get();
-  }
-  // `arr.length()` on any array or slice is the builtin `int` count
-  // (TypeChecker::visitMethodCall()). Without this case the type came back
-  // null, and an array literal whose first element was `a.length()` crashed
-  // ArrayLiteralExprAST::codegen() (found by turf-fuzz).
-  if (CopyCall && CopyCall->getMethod() == "length" && CopyCall->getArgs().empty() &&
-      dynamic_cast<const ::ArrayType *>(getExprType(CopyCall->getBase())))
-    return TurfInt().get();
-  if (auto *ArrAcc = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-    // LANG-001: `operator[]` -- checked before the array/pointer/string
-    // paths below for the identical reason TypeChecker::visitArrayAccess()
-    // checks it first: a struct base is never ALSO a real array/pointer/
-    // string, so there is no ambiguity between the two.
-    if (ArrAcc->ResolvedIndexGetTarget && ArrAcc->ResolvedIndexGetTarget->ReturnType) {
-      const TurfType *RetTy = ArrAcc->ResolvedIndexGetTarget->ReturnType.get();
-      if (Symbols()) {
-        if (const auto *NT = dynamic_cast<const NamedType *>(RetTy)) {
-          if (auto Resolved = Symbols()->LookupType(NT->getName()))
-            return Resolved.get();
-        }
-      }
-      return RetTy;
-    }
-    const TurfType *BaseTy = getExprType(ArrAcc->getBase());
-    if (BaseTy) {
-      // FDN-004: mirrors TypeChecker::visitArrayAccess()'s `char` result for
-      // `s[i]` -- Codegen's getExprType() is a separate, independent
-      // type-inference pass (see this function's other cross-references)
-      // and must agree or callers relying on it (e.g. a further `.method()`
-      // UFCS dispatch on `s[i]`) silently get the wrong answer.
-      if (BaseTy->isString())
-        return TurfChar().get();
-      const TurfType *ElemTy = nullptr;
-      if (isArrayType(BaseTy)) {
-        ElemTy = getArrayElementType(BaseTy);
-      } else if (auto *PtrTy = dynamic_cast<const TurfPointerType *>(BaseTy)) {
-        // A `&T[N]` indexes the array it refers to (visitArrayAccess()).
-        ElemTy = PtrTy->getPointee().get();
-        if (PtrTy->isReference() && isArrayType(ElemTy))
-          ElemTy = getArrayElementType(ElemTy);
-      }
-      
-      if (ElemTy) {
-        // Issue #17 fix: resolve NamedType element types (e.g. struct User)
-        // to TurfStructType so that arr[0].field codegen works correctly.
-        if (Symbols()) {
-          if (const auto *NT = dynamic_cast<const NamedType *>(ElemTy)) {
-            if (auto Resolved = Symbols()->LookupType(NT->getName()))
-              return Resolved.get();
-          }
-        }
-        return ElemTy;
-      }
-    }
-  }
-  if (auto *MethodCall = dynamic_cast<const MethodCallExprAST *>(E)) {
-    // A UFCS call (`s.split(",")`) is an ordinary free-function call whose
-    // target the TypeChecker already chose; a non-generic target's declared
-    // return type is the call's type. The struct-method search below would
-    // find nothing for a receiver that is not a struct, such as a string.
-    if (MethodCall->ResolvedViaUFCS) {
-      if (const auto *RCT = MethodCall->getResolvedCallTarget())
-        if (RCT->TypeParams.empty() && RCT->ReturnType)
-          return RCT->ReturnType.get();
-    }
-    const TurfType *BaseTy = getExprType(MethodCall->getBase());
-
-    if (!BaseTy) {
-      // Could be a module call (e.g. mem.malloc)
-      if (auto *VarBase = dynamic_cast<const VariableExprAST *>(MethodCall->getBase())) {
-        std::string CalleeName = VarBase->getName() + "_" + MethodCall->getMethod();
-        std::string MangledName = "turf_" + CalleeName;
-        std::vector<const TurfType *> ArgTypes;
-        for (const auto &Arg : MethodCall->getArgs()) {
-          const TurfType *T = getExprType(Arg.get());
-          if (!T) {
-            return nullptr;
-          }
-          ArgTypes.push_back(T);
-          MangledName += "_" + T->getMangledName();
-        }
-        auto It = FuncReturnTypes.find(MangledName);
-        if (It != FuncReturnTypes.end()) {
-          return It->second.get();
-        }
-          
-        for (const auto &[Name, ParamTypes] : FuncParamTypes) {
-          std::string Prefix = "turf_" + CalleeName;
-          if (Name == Prefix ||
-              (Name.size() > Prefix.size() && Name[Prefix.size()] == '_' &&
-               Name.compare(0, Prefix.size(), Prefix) == 0)) {
-            if (ParamTypes.size() == ArgTypes.size()) {
-              bool Compatible = true;
-              for (size_t i = 0; i < ArgTypes.size(); ++i) {
-                if (!typesCompatible(ArgTypes[i], ParamTypes[i].get())) {
-                  Compatible = false;
-                  break;
-                }
-              }
-              if (Compatible)
-                return FuncReturnTypes[Name].get();
-            }
-          }
-        }
-      }
-      return nullptr;
-    }
-
-    if (auto *PtrTy = dynamic_cast<const TurfPointerType *>(BaseTy))
-      BaseTy = PtrTy->getPointee().get();
-
-    // Resolve NamedType base (e.g. the pointee of a method's own `Counter*`
-    // return type) to the real TurfStructType, mirroring what the sibling
-    // FieldAccessExprAST case below already does. Without this, a chained
-    // method call three levels deep (`c.increment().increment().increment()`,
-    // where `increment(): Counter*` returns self for chaining) crashed with
-    // "Internal error: could not determine type of method call base": the
-    // middle level's BaseTy resolved fine (a bare VariableExprAST base), but
-    // the outermost level's Base is itself a MethodCallExprAST whose type
-    // came back as NamedType("Counter") (the unresolved pointee of the
-    // previous call's Counter* return type) instead of TurfStructType --
-    // which the `dynamic_cast<const TurfStructType *>(BaseTy)` check just
-    // below silently failed to match, falling through to `return nullptr`
-    // with no other fallback since the Base isn't a VariableExprAST either.
-    if (auto *NT = dynamic_cast<const NamedType *>(BaseTy)) {
-      if (Symbols()) {
-        if (auto R = Symbols()->LookupType(NT->getName()))
-          BaseTy = R.get();
-      }
-    }
-
-    // Resolve a GenericType base (e.g. List<int>) to its underlying
-    // TurfStructType, mirroring the NamedType unwrap just above -- without
-    // this, the general lookup just below (which only matches
-    // TurfStructType) never fired for ANY method call on a generic struct
-    // instance, including 'push'. That gap used to be papered over by a
-    // hardcoded `if (MethodName == "push") return BaseTy;` special case
-    // (removed) that assumed EVERY method literally named "push", on ANY
-    // struct, generic or not, returns its receiver's bare type -- which
-    // happens to not matter for List<T>.push (declared 'void', and its
-    // result is never used), but is flatly wrong for a user-defined struct
-    // whose OWN "push" method has a real, different declared return type.
-    // Confirmed via a `Builder.push(x: int): Builder*` fluent/chaining
-    // method (returns self by pointer, like the already-covered
-    // `Counter.increment(): Counter*` pattern): this hack made
-    // getExprType() report the chained call's type as bare `Builder`
-    // instead of `Builder*`, so MethodCallExprAST::codegen()'s self-pointer
-    // logic (which branches on "is Base's type actually a pointer") took
-    // the wrong path -- spilling the returned pointer into a fresh temp
-    // alloca and passing THAT ALLOCA'S ADDRESS as `self` instead of the
-    // pointer itself, an extra level of indirection. Only the FIRST call in
-    // `b.push(1).push(2)` ever mutated the real struct; the second silently
-    // wrote through to a throwaway temporary.
-    // Capture the ORIGINAL GenericType's type arguments (e.g. `int` for
-    // `Box<int>`) before BaseTy gets overwritten to the resolved
-    // TurfStructType just below -- needed for the substitution a few lines
-    // down. Copied into an owning vector so it stays valid regardless of
-    // what BaseTy is reassigned to.
-    std::vector<TurfTypePtr> GenericTypeArgs;
-    if (auto *GT0 = dynamic_cast<const GenericType *>(BaseTy))
-      GenericTypeArgs = GT0->getTypeArgs();
-
-    if (auto *GT = dynamic_cast<const GenericType *>(BaseTy)) {
-      if (Symbols()) {
-        if (auto R = Symbols()->LookupType(GT->getBaseName()))
-          BaseTy = R.get();
-      }
-    }
-    if (BaseTy && dynamic_cast<const TurfStructType *>(BaseTy)) {
-      std::string MethodName =
-          BaseTy->getName() + "." + MethodCall->getMethod();
-      std::string MangledName =
-          "turf_" + MethodName + "_" + BaseTy->getName() + "_ptr";
-      std::vector<const TurfType *> ArgTypes;
-      for (const auto &Arg : MethodCall->getArgs()) {
-        const TurfType *T = getExprType(Arg.get());
-        if (!T)
-          return nullptr;
-        ArgTypes.push_back(T);
-        MangledName += "_" + T->getMangledName();
-      }
-
-      // Recover this struct's own type-parameter substitution (T -> int,
-      // from GenericTypeArgs captured above) by scanning its fields for a
-      // NamedType/TurfGenericParamType name that isn't a known struct/enum
-      // -- mirrors TypeChecker::visitMethodCall()'s identical Subst-
-      // building code exactly (see that function's doc comment for why
-      // Symbols()'s copy of a generic struct's fields is
-      // permanently stuck as NamedType, never rewritten to
-      // TurfGenericParamType).
-      //
-      // Without this, a method's FuncReturnTypes entry -- the function's
-      // own DECLARED return type, e.g. TurfGenericParamType("T") for
-      // `fn<T> Box.get(): T` -- was returned completely unsubstituted.
-      // This used to be silently papered over for exactly three method
-      // names (pop/peek/dequeue, handled above by a hardcoded special
-      // case using GenTy->getTypeArg(0) directly), but ANY OTHER
-      // generically-returning method fell through to here with zero
-      // substitution. Confirmed via `fn<T> Box.get(): T` on a `Box<int>`:
-      // `b.get() to string` failed with "I can't convert 'T' to a
-      // string!" even though TypeChecker had already correctly inferred
-      // `int` for the very same call -- Codegen's getExprType() is a
-      // completely separate, independent type-inference pass that never
-      // consults TypeChecker's results.
-      std::unordered_map<std::string, TurfTypePtr> Subst;
-      if (!GenericTypeArgs.empty())
-        if (auto *STy2 = dynamic_cast<const TurfStructType *>(BaseTy))
-          Subst = TypeWalk::structTypeArgSubst(*STy2, GenericTypeArgs, isRegisteredTypeName);
-      // Substitute a TurfGenericParamType/NamedType return type through
-      // Subst -- a no-op for a non-generic struct (Subst stays empty) or a
-      // return type that doesn't mention any of this struct's parameters.
-      auto ApplySubst = [&](const TurfType *RetTy) -> const TurfType * {
-        if (Subst.empty() || !RetTy)
-          return RetTy;
-        if (auto *GP = dynamic_cast<const TurfGenericParamType *>(RetTy)) {
-          auto It2 = Subst.find(GP->getName());
-          if (It2 != Subst.end())
-            return It2->second.get();
-        } else if (auto *NT = dynamic_cast<const NamedType *>(RetTy)) {
-          auto It2 = Subst.find(NT->getName());
-          if (It2 != Subst.end())
-            return It2->second.get();
-        }
-        return RetTy;
-      };
-
-      // OVH-003: `ResolvedCallTarget` (TypeCheckerCall.cpp's visitMethodCall(),
-      // set for every successfully-resolved BOUND struct method call) already
-      // names the exact candidate this specific call resolved to -- reuse it
-      // directly instead of falling through to the MangledName-based lookup
-      // below, whose Prefix/Suffix scan matches on `MethodName` alone
-      // (`BaseTy->getName()` has already been collapsed to the shared
-      // generic TEMPLATE name a few lines up, e.g. "List", never the concrete
-      // per-instantiation name "List_gen1_At64"). That ambiguity is silent
-      // and load-bearing-wrong the moment two DIFFERENT instantiations of
-      // the same generic method coexist: confirmed live with `List<At63>`
-      // and `List<At64>` (structs differing by exactly one field) both in
-      // scope -- `l64.get(0)` resolved its return type via WHICHEVER
-      // instantiation's entry the (unordered_map-iteration-order-dependent)
-      // scan happened to hit first, silently reusing At63's struct layout
-      // for an At64 value and reading `.tail` at the wrong byte offset (an
-      // out-of-bounds/misinterpreted-field read -- `strlen()` on garbage,
-      // SIGSEGV). `ResolvedCallTarget->ReturnType` is still the TEMPLATE's
-      // own un-substituted declared type (e.g. literal `T`) -- TypeChecker
-      // sets `ResolvedCallTarget` before its own substitution step runs --
-      // so `ApplySubst` above (built from THIS call's own concrete
-      // `GenericTypeArgs`, captured earlier from the un-collapsed BaseTy)
-      // still does the real work; this just removes the ambiguous NAME
-      // re-derivation neither TypeChecker's own resolution nor this call's
-      // `Subst` map ever needed in the first place.
-      if (const auto *RCT = MethodCall->getResolvedCallTarget()) {
-        if (RCT->ReturnType)
-          return ApplySubst(RCT->ReturnType.get());
-      }
-
-      auto It = FuncReturnTypes.find(MangledName);
-      if (It != FuncReturnTypes.end())
-        return ApplySubst(It->second.get());
-
-      for (const auto &[Name, ParamTypes] : FuncParamTypes) {
-        std::string Prefix = "turf_" + MethodName;
-        std::string Suffix = "_" + MethodName;
-        bool Match = false;
-        if (Name == Prefix || (Name.size() > Prefix.size() && Name[Prefix.size()] == '_' &&
-                               Name.compare(0, Prefix.size(), Prefix) == 0)) {
-          Match = true;
-        } else {
-          size_t Pos = Name.find(Suffix);
-          if (Pos != std::string::npos && (Pos + Suffix.size() == Name.size() || Name[Pos + Suffix.size()] == '_')) {
-            Match = true;
-          }
-        }
-        if (Match) {
-          if (ParamTypes.size() == ArgTypes.size() + 1) {
-            bool Compatible = true;
-            for (size_t i = 0; i < ArgTypes.size(); ++i) {
-              if (!typesCompatible(ArgTypes[i], ParamTypes[i + 1].get())) {
-                Compatible = false;
-                break;
-              }
-            }
-            if (Compatible)
-              return ApplySubst(FuncReturnTypes[Name].get());
-          }
-        }
-      }
-    }
-  }
-  if (auto *FieldAccess = dynamic_cast<const FieldAccessExprAST *>(E)) {
-    const TurfType *BaseTy = getExprType(FieldAccess->getBase());
-    if (!BaseTy) return nullptr;
-    if (auto *PtrTy = dynamic_cast<const TurfPointerType *>(BaseTy))
-      BaseTy = PtrTy->getPointee().get();
-    // Resolve NamedType base (e.g. field type from a parent struct field)
-    if (auto *NT = dynamic_cast<const NamedType *>(BaseTy)) {
-      if (Symbols()) {
-        if (auto R = Symbols()->LookupType(NT->getName()))
-          BaseTy = R.get();
-      }
-    }
-    // Resolve a GenericType base (e.g. List<Entry>) to its underlying
-    // TurfStructType, mirroring the identical MethodCallExprAST handling
-    // above (see its extensive doc comment for the full rationale). Without
-    // this, `someList.data` (a FIELD access on a GENERIC struct instance)
-    // never matched the `dynamic_cast<TurfStructType>` check just below at
-    // all -- GenericType doesn't inherit from TurfStructType -- so this
-    // whole branch fell through to `return nullptr` for ANY field access on
-    // a generic struct, including the publicly-exposed `data`/`len`/`cap`
-    // fields List<T>/Stack<T>/Queue<T> all have. Confirmed live: `someList.
-    // data[0].value` (index into a `List<Entry>`, then read a field off the
-    // result) crashed the WHOLE COMPILER with "Internal error: Could not
-    // determine type of array/list base" in ArrayAccessExprAST::
-    // codegenLValue() -- getExprType() on `someList.data` (the array being
-    // indexed) silently returned null here, and that function has no
-    // graceful fallback for a null base type.
-    std::vector<TurfTypePtr> GenericTypeArgs;
-    if (auto *GT0 = dynamic_cast<const GenericType *>(BaseTy))
-      GenericTypeArgs = GT0->getTypeArgs();
-    if (auto *GT = dynamic_cast<const GenericType *>(BaseTy)) {
-      if (Symbols()) {
-        if (auto R = Symbols()->LookupType(GT->getBaseName()))
-          BaseTy = R.get();
-      }
-    }
-    if (auto *STy = dynamic_cast<const TurfStructType *>(BaseTy)) {
-      TurfTypePtr FieldTy = STy->getFieldType(FieldAccess->getFieldName());
-      if (!FieldTy) return nullptr;
-
-      // Substitute this struct's own generic type parameter(s) into the
-      // field's declared type (e.g. T -> Entry for a List<Entry> instance,
-      // turning the field's stuck-as-declared `T*` into `Entry*`). Fixing
-      // the GenericType-base gap above alone isn't enough on its own: even
-      // once `.data`'s declared type (`T*`) is found at all, it's still the
-      // UNSUBSTITUTED generic placeholder -- indexing into it would report
-      // each element's type as bare `T`, and `T` isn't a real struct, so a
-      // further `.value` field access on THAT would fail too. Mirrors the
-      // identical scan-the-fields Subst-recovery technique the
-      // MethodCallExprAST branch above already uses for method return
-      // types (Symbols()'s copy of a generic struct's fields is
-      // permanently stuck as NamedType/TurfGenericParamType, never
-      // rewritten per-instantiation -- see that branch's own doc comment).
-      if (!GenericTypeArgs.empty()) {
-        std::unordered_map<std::string, TurfTypePtr> Subst =
-            TypeWalk::structTypeArgSubst(*STy, GenericTypeArgs, isRegisteredTypeName);
-
-        if (!Subst.empty()) {
-          // Recursively substitute FieldTy through Subst, rebuilding
-          // wrapper (pointer) types as needed. A freshly-constructed
-          // wrapper type is cached statically, keyed by its mangled name,
-          // so the raw pointer this function ultimately returns stays
-          // valid for the caller's lifetime without leaking or dangling --
-          // the exact same pattern AddressOfExprAST's case below already
-          // uses for the same reason (a locally-constructed TurfTypePtr
-          // would otherwise be destroyed the moment this function returns,
-          // leaving `.get()` a dangling pointer).
-          static std::map<std::string, TurfTypePtr> FieldSubstCache;
-          std::function<TurfTypePtr(const TurfTypePtr &)> Apply =
-              [&](const TurfTypePtr &FTy) -> TurfTypePtr {
-            if (!FTy) return FTy;
-            if (auto *GP = dynamic_cast<const TurfGenericParamType *>(FTy.get())) {
-              auto It = Subst.find(GP->getName());
-              if (It != Subst.end()) return It->second;
-            } else if (auto *NT2 = dynamic_cast<const NamedType *>(FTy.get())) {
-              auto It = Subst.find(NT2->getName());
-              if (It != Subst.end()) return It->second;
-            } else if (auto *PT = dynamic_cast<const TurfPointerType *>(FTy.get())) {
-              TurfTypePtr NewPointee = Apply(PT->getPointee());
-              if (NewPointee.get() != PT->getPointee().get()) {
-                std::string Key = "fieldsubst_ptr_" + NewPointee->getMangledName();
-                auto CacheIt = FieldSubstCache.find(Key);
-                if (CacheIt != FieldSubstCache.end())
-                  return CacheIt->second;
-                auto NewPtr = std::make_shared<TurfPointerType>(NewPointee);
-                FieldSubstCache[Key] = NewPtr;
-                return NewPtr;
-              }
-            } else if (auto *NestedGT = dynamic_cast<const GenericType *>(FTy.get())) {
-              // OVH-007: the rebuild side of the NestedGT scan above -- a
-              // field declared as `Pair<T, T>` must come back as
-              // `Pair<int, int>` here, not the literal, still-open
-              // `Pair<T, T>` -- so codegenLValue()'s own mangled-clone
-              // lookup (Monomorphize::instantiatedDeclName()) resolves to
-              // the REAL registered clone instead of a name nothing ever
-              // requested. Same cache-and-key idiom as the pointer branch
-              // just above, since this can construct a fresh GenericType.
-              std::vector<TurfTypePtr> NewArgs;
-              bool Changed = false;
-              for (const auto &Arg : NestedGT->getTypeArgs()) {
-                TurfTypePtr NewArg = Apply(Arg);
-                Changed |= (NewArg.get() != Arg.get());
-                NewArgs.push_back(std::move(NewArg));
-              }
-              if (Changed) {
-                auto NewGT = NestedGT->withTypeArgs(NewArgs);
-                std::string Key = "fieldsubst_gen_" + NewGT->getMangledName();
-                auto CacheIt = FieldSubstCache.find(Key);
-                if (CacheIt != FieldSubstCache.end())
-                  return CacheIt->second;
-                FieldSubstCache[Key] = NewGT;
-                return NewGT;
-              }
-            }
-            return FTy;
-          };
-          FieldTy = Apply(FieldTy);
-        }
-      }
-
-      // Resolve NamedType field types so chained access (a.b.c) works correctly.
-      if (auto *NT = dynamic_cast<const NamedType *>(FieldTy.get())) {
-        if (Symbols()) {
-          if (auto R = Symbols()->LookupType(NT->getName()))
-            return R.get();
-        }
-      }
-      return FieldTy.get();
-    }
-  }
-  if (auto *ArrLit = dynamic_cast<const ArrayLiteralExprAST *>(E)) {
-    return ArrLit->CachedType.get();
-  }
-  // `(c give a otherwise b)`: both arms share one type (TypeChecker), so it
-  // is the first arm's. A statement `if` has block bodies, which have no
-  // type, so it still answers null.
-  if (auto *If = dynamic_cast<const IfExprAST *>(E)) {
-    if (If->getBranches().size() == 1 && If->getElse() &&
-        !dynamic_cast<const BlockExprAST *>(If->getThen()))
-      return getExprType(If->getThen());
-  }
-  // Address-of: &expr produces a pointer to the operand's type.
-  // We cache one TurfPointerType per call site inside a static map keyed by
-  // the pointee's mangled name so the returned pointer stays valid for the
-  // caller's lifetime without leaking.
-  if (auto *AddrOf = dynamic_cast<const AddressOfExprAST *>(E)) {
-    const TurfType *InnerTy = getExprType(AddrOf->getOperand());
-    if (!InnerTy) return nullptr;
-    static std::map<std::string, TurfTypePtr> AddrOfTypeCache;
-    std::string Key = InnerTy->getMangledName();
-    auto It = AddrOfTypeCache.find(Key);
-    if (It == AddrOfTypeCache.end()) {
-      // Build a TurfPointerType wrapping a shared_ptr to a copy of InnerTy.
-      // We cannot hold a bare pointer because InnerTy may be a temporary.
-      TurfTypePtr InnerCopy;
-      // Attempt cheap reconstruction from known primitive names first.
-      if (InnerTy->isNamed("int"))    InnerCopy = TurfInt();
-      else if (InnerTy->isNamed("double")) InnerCopy = TurfDouble();
-      else if (InnerTy->isNamed("bool"))   InnerCopy = TurfBool();
-      else {
-        // For structs / named types, wrap the raw pointer with a no-op deleter.
-        InnerCopy = TurfTypePtr(const_cast<TurfType*>(InnerTy), [](TurfType*){});
-      }
-      AddrOfTypeCache[Key] = std::make_shared<TurfPointerType>(std::move(InnerCopy));
-    }
-    return AddrOfTypeCache[Key].get();
-  }
-  // ScopeAccess as an enum variant: Direction::North → the type is Direction
-  // (TurfEnumType). A module-function-ref ScopeAccess (io::printline) falls
-  // through to nullptr below since "io" was never registered as a TYPE --
-  // it has no standalone type of its own, same as visitScopeAccess() in
-  // TypeChecker.cpp.
-  if (auto *EA = dynamic_cast<const ScopeAccessExprAST *>(E)) {
-    // module::CONST -- an `export immut` constant reference (Node.
-    // ResolvedConstant, set by Resolver::visitScopeAccess).
-    if (EA->ResolvedKind == ScopeAccessKind::ModuleConstantRef &&
-        EA->ResolvedConstant)
-      return EA->ResolvedConstant->Type.get();
-    // `En::COUNT` is an int (TypeChecker::visitScopeAccess agrees), not the
-    // enum: typed as the enum, `(En::COUNT to string)` printed
-    // "<unknown enum>" and `(En::COUNT to double)` was E134 (found by
-    // turf-fuzz).
-    if (EA->ResolvedKind == ScopeAccessKind::EnumVariant &&
-        EA->getRightName() == "COUNT")
-      return TurfInt().get();
-    if (Symbols()) {
-      if (auto Registered = Symbols()->LookupType(EA->getLeftName()))
-        return Registered.get();
-    }
-  }
-  return nullptr;
+      if (auto R = Symbols()->LookupType(NT->getName()))
+        return R.get();
+  return T;
 }
 
 
@@ -2104,6 +1370,15 @@ Value *CastToType(Value *Val, const TurfType *DestType,
                          const std::string &Name, SourceLocation Loc) {
   Type *ValTy = Val->getType();
 
+  // A function value is already `{ code, env }`; a bare code pointer (a C
+  // function pointer an `extern fn` returned) has no environment.
+  if (DestType && DestType->isFunc()) {
+    if (ValTy == getFnValueLLVMType())
+      return Val;
+    if (ValTy->isPointerTy())
+      return MakeFnValue(Val, nullptr);
+  }
+
   if (isa<ConstantPointerNull>(Val)) {
     if (isPointerLike(DestType)) {
       return Builder->CreateBitCast(Val, getLLVMType(DestType), Name);
@@ -2306,8 +1581,11 @@ llvm::Constant *GetDefaultValue(const TurfType *T) {
   if (isUnsizedArrayType(T))
     return llvm::Constant::getNullValue(getSliceLLVMType());
 
+  if (T->isFunc())
+    return llvm::Constant::getNullValue(getFnValueLLVMType());
+
   if (isArrayType(T) || dynamic_cast<const TurfPointerType *>(T) ||
-      dynamic_cast<const TurfGenericParamType *>(T) || T->isFunc()) {
+      TypeWalk::containsOpenParam(T, TypeWalk::ParamScope::Bare)) {
     return llvm::ConstantPointerNull::get(llvm::PointerType::get(*TheContext, 0));
   }
 
@@ -2536,8 +1814,12 @@ static llvm::Value *emitHashRec(llvm::Value *V, const TurfType *T, llvm::Value *
   }
   if (VT->isIntegerTy()) // int, int32, char, bool, an enum
     return hashCombine(H, Builder->CreateIntCast(V, I64, VT->getIntegerBitWidth() > 8));
-  if (VT->isPointerTy()) // a reference, a pointer, a function: by address
+  if (VT->isPointerTy()) // a reference, a pointer: by address
     return hashCombine(H, Builder->CreatePtrToInt(V, I64));
+  if (T && T->isFunc() && VT == getFnValueLLVMType()) { // code and environment, as `==`
+    H = hashCombine(H, Builder->CreatePtrToInt(Builder->CreateExtractValue(V, 0), I64));
+    return hashCombine(H, Builder->CreatePtrToInt(Builder->CreateExtractValue(V, 1), I64));
+  }
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(T)) {
     llvm::Type *ElemTy = getLLVMType(AT->getElementType());
     if (AT->getSize() < 0 && VT->isStructTy()) { // a slice: {ptr, len}
@@ -2749,6 +2031,20 @@ DIType *getDebugType(const TurfType *T) {
   if (const auto *PT = dynamic_cast<const TurfPointerType *>(T)) {
     DIType *PointeeTy = getDebugType(PT->getPointee().get());
     return DebugTypeCache[Key] = DBuilder->createPointerType(PointeeTy, 64);
+  }
+  // A function value, `{ code, env }` (getFnValueLLVMType()).
+  if (T->isFunc()) {
+    DIFile *File = DebugCU ? DebugCU->getFile() : nullptr;
+    DIType *PtrTy = DBuilder->createUnspecifiedType("ptr");
+    DIType *CodeTy = DBuilder->createPointerType(PtrTy, 64);
+    Metadata *Members[] = {
+        DBuilder->createMemberType(DebugCU, "code", File, 0, 64, 0, 0,
+                                   DINode::FlagZero, CodeTy),
+        DBuilder->createMemberType(DebugCU, "env", File, 0, 64, 0, 64,
+                                   DINode::FlagZero, CodeTy)};
+    return DebugTypeCache[Key] = DBuilder->createStructType(
+              DebugCU, T->getName(), File, 0, 128, 0, DINode::FlagZero,
+              nullptr, DBuilder->getOrCreateArray(Members));
   }
   if (T->isNamed("ptr") || dynamic_cast<const OpaquePointerType *>(T))
     return DebugTypeCache[Key] = DBuilder->createUnspecifiedType("ptr");

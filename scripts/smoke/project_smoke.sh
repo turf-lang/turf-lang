@@ -450,7 +450,7 @@ lints_case() { # lints_case <label> <rc> <fragment> <[lints] body> [turf args...
 lints_case "no table: the warning is shown and the build succeeds" 0 "[E163" ""
 lints_case "allow" 0 "" 'E163 = "allow"\n'
 expect_no_out "lints: allow" lints_case "E163"
-lints_case "deny" 1 "error at line 2, col 5 [E163" 'E163 = "deny"\n'
+lints_case "deny" 1 "error [E163]" 'E163 = "deny"\n'
 lints_case "a flag on the command line beats the table" 0 "" 'E163 = "deny"\n' build --allow E163
 lints_case "lint-set is accepted" 0 "[E163" 'lint-set = "2.0"\n'
 lints_case "an unknown code is the compiler's usage error" 2 "unknown diagnostic code 'E999'" 'E999 = "deny"\n'

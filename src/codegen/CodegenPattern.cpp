@@ -29,6 +29,7 @@
  */
 
 #include "frontend/AST.h"
+#include "sema/Decisions.h"
 #include "codegen/Codegen.h"
 #include "codegen/CodegenInternal.h"
 #include "diagnostics/Errors.h"
@@ -99,8 +100,8 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
     return true;
 
   if (auto *B = dynamic_cast<BindingPatternExprAST *>(Pat)) {
-    const TurfType *BTy = B->ResolvedVar && B->ResolvedVar->Type
-                              ? B->ResolvedVar->Type.get()
+    const TurfType *BTy = sem::resolvedVar(*B) && sem::resolvedVar(*B)->Type
+                              ? sem::resolvedVar(*B)->Type.get()
                               : Ty;
     Value *V = Builder->CreateLoad(getLLVMType(BTy), Addr, B->getName());
     Builder->CreateStore(V, Slots.at(B->getName()));
@@ -108,7 +109,8 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
   }
 
   if (auto *S = dynamic_cast<StructPatternExprAST *>(Pat)) {
-    const TurfType *ValTy = S->MatchedType.get();
+    TurfTypePtr MatchedTy = sem::typeFor(*S, SemanticModel::TypeRole::Matched);
+    const TurfType *ValTy = MatchedTy.get();
     Value *StructAddr = Addr;
     if (const auto *PT = dynamic_cast<const TurfPointerType *>(ValTy)) {
       // Matched through a reference: the slot holds the pointer, the struct is
@@ -124,14 +126,17 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
                          "registered struct at Codegen. The TypeChecker should "
                          "have rejected it.");
 
-    for (auto &F : S->getFieldsMut()) {
+    const auto &FieldTys = sem::fieldTypes(*S);
+    for (size_t FI = 0; FI < S->getFields().size(); ++FI) {
+      auto &F = S->getFieldsMut()[FI];
       // `x: _` and `{ .. }` ignored fields need no load at all.
       if (dynamic_cast<WildcardPatternExprAST *>(F.Sub.get()))
         continue;
       int Idx = ST->getFieldIndex(F.Name);
       Value *FieldAddr = Builder->CreateStructGEP(LLVMST, StructAddr, Idx, "pat.field");
-      if (!emitPatternTest(F.Sub.get(), FieldAddr, F.FieldType.get(),
-                           getLLVMType(F.FieldType.get()), FailBB, TheFunction, Slots))
+      const TurfType *FieldTy = FI < FieldTys.size() ? FieldTys[FI].get() : nullptr;
+      if (!emitPatternTest(F.Sub.get(), FieldAddr, FieldTy,
+                           getLLVMType(FieldTy), FailBB, TheFunction, Slots))
         return false;
     }
     return true;
@@ -151,7 +156,7 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
     Value *Tag = LoadErrorValueField(ErrPtr, /*FieldIdx=*/0, "tag");
     Value *Cmp = Builder->CreateCall(
         getOrCreateStrcmpFn(),
-        {Tag, BuildErrorVariantTag(Head->getLeftName(), Head->getRightName())},
+        {Tag, BuildErrorVariantTag(sem::leftName(*Head), Head->getRightName())},
         "pat.tagcmp");
     Value *SameTag = Builder->CreateICmpEQ(
         Cmp, ConstantInt::get(Type::getInt32Ty(*TheContext), 0), "pat.tageq");
@@ -167,7 +172,7 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
       return true;
 
     llvm::StructType *PTy =
-        getErrorPayloadStructType(Head->getLeftName(), Head->getRightName());
+        getErrorPayloadStructType(sem::leftName(*Head), Head->getRightName());
     if (!PTy)
       report_fatal_error("Internal error: an error-variant pattern names fields "
                          "of a variant that has none. The TypeChecker should "
@@ -178,8 +183,9 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
       if (dynamic_cast<WildcardPatternExprAST *>(Sub))
         continue;
       Value *FieldAddr = Builder->CreateStructGEP(PTy, Payload, I, "pat.payload");
-      if (!emitPatternTest(Sub, FieldAddr, EV->FieldTypes[I].get(),
-                           getLLVMType(EV->FieldTypes[I].get()), FailBB, TheFunction,
+      const TurfType *PayloadTy = sem::fieldTypes(*EV)[I].get();
+      if (!emitPatternTest(Sub, FieldAddr, PayloadTy,
+                           getLLVMType(PayloadTy), FailBB, TheFunction,
                            Slots))
         return false;
     }

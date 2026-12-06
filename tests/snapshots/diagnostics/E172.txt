@@ -1,11 +1,12 @@
 tests/49_annotations/deprecated_warns_on_call.tr (1 warning)
 
-── warning at line 18, col 19 [E172 · use of a deprecated item]
-
-  `add_old` is deprecated: use 'add' instead
+● `add_old` is deprecated: use 'add' instead
+  warning [E172] use of a deprecated item · tests/49_annotations/deprecated_warns_on_call.tr:18:12
 
   18 │     return add_old(1, 2) - 3;
-     │                   ^ this is deprecated
+     │            ━━━━━━━ this is deprecated
 
-  Run `turf --explain E172` for more details.
+  Hint: Change this use the way the deprecation says. To keep it for now, pass `--allow E172`.
+
+  More: turf explain E172
 

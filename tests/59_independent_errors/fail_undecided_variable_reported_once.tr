@@ -1,0 +1,23 @@
+// EXPECT-DIAG: E040
+// EXPECT-DIAG: (1 error)
+// EXPECT-DIAG: I cannot find anything named `missing`.
+// DX-8: `a` gets its type from a name that does not exist, so its type is
+// undecided: every later use of `a` is a consequence of the one mistake and
+// is not reported again.
+import io;
+
+struct P { x: int }
+
+fn f(): int {
+    immut a = missing;
+    immut b: int = a + 1;
+    immut c = a.x;
+    io::printline(a);
+    immut d = a * b;
+    if a > 3 {
+        return a;
+    }
+    return d;
+}
+
+fn main(): int { return f(); }

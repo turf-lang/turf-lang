@@ -1,0 +1,62 @@
+// LG-3 (TDP-2-010, issue #369): with no written type arguments and no type
+// it goes into, `::new(...)` takes a struct's type arguments from its own
+// arguments, as a generic function call does. A declared or expected type
+// still wins.
+import test;
+import list::List;
+
+struct Box<T> {
+    val: T
+}
+
+fn<T> Box.new(v: T): void {
+    self.val = v;
+}
+
+fn<T> Box.get(): T {
+    return self.val;
+}
+
+struct Pair<A, B> {
+    a: A,
+    b: B
+}
+
+fn<A, B> Pair.new(a: A, b: B): void {
+    self.a = a;
+    self.b = b;
+}
+
+fn<T> unbox(b: Box<T>): T {
+    return b.val;
+}
+
+fn takes(b: Box<double>): double {
+    return b.val;
+}
+
+fn main(): int {
+    mut b = Box::new(42);
+    test::assert(b.val == 42, "Box<int> from the argument");
+    immut p = Pair::new("a", 1);
+    test::assert(p.a == "a" && p.b == 1, "Pair<string, int>");
+    immut q = Pair::new(1, 2.5);
+    test::assert(q.b == 2.5, "Pair<int, double>: each parameter its own argument");
+    immut n = Box::new(Box::new(5));
+    test::assert(n.val.val == 5, "nested");
+    test::assert(Box::new(9).get() == 9, "a method on the result");
+    test::assert(unbox(Box::new("s")) == "s", "passed to a generic function");
+    immut boxes = [Box::new(1), Box::new(2)];
+    test::assert(boxes[1].val == 2, "an array of them");
+    mut l = List<Box<int>>::default();
+    l.push(Box::new(3));
+    test::assert(l.get(0).val == 3, "pushed into a list");
+
+    // The type it goes into wins, and the argument widens.
+    mut d: Box<double> = Box::new(4);
+    test::assert(d.val == 4.0, "declared Box<double>");
+    d = Box::new(7);
+    test::assert(d.val == 7.0, "assigned");
+    test::assert(takes(Box::new(3)) == 3.0, "a parameter's type");
+    return b.val - 42;
+}

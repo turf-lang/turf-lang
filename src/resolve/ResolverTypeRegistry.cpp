@@ -53,6 +53,13 @@ bool ResolverTypeRegistry::isKnownStruct(const std::string &Name) const {
   return RegisteredStructs_.count(Name) > 0;
 }
 
+bool ResolverTypeRegistry::isStructDeclaredAt(const std::string &Name,
+                                              ResolverSourceLocation Loc) const {
+  auto It = RegisteredStructs_.find(Name);
+  return It != RegisteredStructs_.end() && It->second.Line == Loc.Line &&
+         It->second.Col == Loc.Col;
+}
+
 std::vector<std::string> ResolverTypeRegistry::getAllStructNames() const {
   std::vector<std::string> Names;
   Names.reserve(RegisteredStructs_.size());
@@ -175,6 +182,24 @@ std::shared_ptr<TurfUserErrorType> ResolverTypeRegistry::lookupErrorType(const s
     return It->second;
   }
   return nullptr;
+}
+
+bool ResolverTypeRegistry::replaceErrorType(const std::string &Name,
+                                            ResolverSourceLocation Loc,
+                                            std::shared_ptr<TurfUserErrorType> ET) {
+  auto LocIt = ErrorDeclLocs_.find(Name);
+  if (LocIt == ErrorDeclLocs_.end() || LocIt->second.Line != Loc.Line ||
+      LocIt->second.Col != Loc.Col)
+    return false;
+  RegisteredErrorTypes_[Name] = std::move(ET);
+  return true;
+}
+
+bool ResolverTypeRegistry::isErrorTypeDeclaredAt(const std::string &Name,
+                                                 ResolverSourceLocation Loc) const {
+  auto LocIt = ErrorDeclLocs_.find(Name);
+  return LocIt != ErrorDeclLocs_.end() && LocIt->second.Line == Loc.Line &&
+         LocIt->second.Col == Loc.Col;
 }
 
 bool ResolverTypeRegistry::isErrorTypeName(const std::string& Name) const {

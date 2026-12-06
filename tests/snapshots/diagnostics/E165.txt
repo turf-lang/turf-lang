@@ -1,24 +1,22 @@
 tests/04_control_flow/fail_break_outside_loop.tr (1 error, 1 warning)
 
-── error at line 5, col 9 [E007 · break, continue or return out of place]
-
-  I cannot use `break` outside of a loop.
-
-  Hint: Move `break` and `continue` inside a loop, and `return` inside a function.
+● I cannot use `break` outside of a loop.
+  error [E007] break, continue or return out of place · tests/04_control_flow/fail_break_outside_loop.tr:5:9
 
   5 │         break;
-    │         ^~~~~ this is not inside a loop or a function
+    │         ━━━━━ this is not inside a loop or a function
 
-  Run `turf --explain E007` for more details.
+  Hint: Move the `break` into the loop it should leave, or remove it.
 
-── warning at line 6, col 7 [E165 · empty branch]
+  More: turf explain E007
 
-  The `else` branch is empty.
+● The `else` branch is empty.
+  warning [E165] empty branch · tests/04_control_flow/fail_break_outside_loop.tr:6:7
+
+  6 │     } else {}
+    │       ━━━━ this branch is empty
 
   Hint: Write the code for it, or add a comment such as `// TODO` if it is not written yet. If the branch is not needed, simplify the `if` statement, or pass `--allow E165` to silence this.
 
-  6 │     } else {}
-    │       ^~~~ this branch is empty
-
-  Run `turf --explain E165` for more details.
+  More: turf explain E165
 

@@ -17,6 +17,7 @@
  */
 
 #include "analysis/AnalysisFacts.h"
+#include "sema/Decisions.h"
 #include "codegen/Codegen.h"
 #include "frontend/AST.h"
 #include "analysis/Algorithms.h"
@@ -62,7 +63,7 @@ void VarDeclExprAST::emitLocalDebugVariable(AllocaInst *Alloca) const {
                                           : NameLoc.Filename);
   unsigned DeclLine = NameLoc.Line > 0 ? NameLoc.Line : Loc.Line;
   DILocalVariable *LV = DBuilder->createAutoVariable(
-      CurrentDebugScope, Name, File, DeclLine, getDebugType(Type.get()),
+      CurrentDebugScope, Name, File, DeclLine, getDebugType(sem::declaredType(*this)),
       /*AlwaysPreserve=*/true);
   DBuilder->insertDeclare(
       Alloca, LV, DBuilder->createExpression(),
@@ -75,7 +76,7 @@ Value *VarDeclExprAST::codegen() {
   // `export immut` constants have no real LLVM storage at all -- Resolver
   // Pass 1 (Resolver::hoistExportedConstant) already extracted their literal
   // value into the symbol table, and every reference site inlines it
-  // directly (see VariableExprAST/ScopeAccessExprAST's ResolvedConstant
+  // directly (see VariableExprAST/ScopeAccessExprAST's resolvedConstant()
   // field + CodegenConstantValue()). This is a genuine no-op, not just an
   // optimization: an exported constant is reached here from MULTIPLE blind-
   // iteration call sites with no valid insertion point at all -- top-level
@@ -141,7 +142,7 @@ Value *VarDeclExprAST::codegen() {
   if (InitVal) {
     // An inferred view (`mut v = mk()[1..];`) keeps its source, so a
     // temporary needs storage of its own -- CodegenStoredView().
-    Init = isUnsizedArrayType(Type.get()) ? CodegenStoredView(InitVal.get())
+    Init = isUnsizedArrayType(sem::declaredType(*this)) ? CodegenStoredView(InitVal.get())
                                           : InitVal->codegen();
     if (!Init)
       return nullptr;
@@ -163,8 +164,8 @@ Value *VarDeclExprAST::codegen() {
     }();
     bool IsConstructionInit =
         InitScopeCallee &&
-        (InitScopeCallee->ResolvedKind == ScopeAccessKind::ConstructorCall ||
-         InitScopeCallee->ResolvedKind == ScopeAccessKind::DefaultConstruct);
+        (sem::resolvedKind(*InitScopeCallee) == ScopeAccessKind::ConstructorCall ||
+         sem::resolvedKind(*InitScopeCallee) == ScopeAccessKind::DefaultConstruct);
     if (IsConstructionInit) {
       if (auto *LI = llvm::dyn_cast<llvm::LoadInst>(Init)) {
         if (auto *SrcAlloca = llvm::dyn_cast<AllocaInst>(LI->getPointerOperand())) {
@@ -177,21 +178,21 @@ Value *VarDeclExprAST::codegen() {
           // fine.
           emitLocalDebugVariable(SrcAlloca);
           if (Symbols())
-            Symbols()->DeclareSymbol(Name, Type, Loc, SrcAlloca);
-          NamedValues[Name] = {SrcAlloca, Type};
+            Symbols()->DeclareSymbol(Name, sem::declaredTypePtr(*this), Loc, SrcAlloca);
+          NamedValues[Name] = {SrcAlloca, sem::declaredTypePtr(*this)};
           return Init;
         }
       }
     }
     // ──────────────────────────────────────────────────────────────────────
   } else {
-    Init = GetDefaultValue(Type.get());
+    Init = GetDefaultValue(sem::declaredType(*this));
   }
 
-  Init = CastToType(Init, Type, "initcast", Loc);
+  Init = CastToType(Init, sem::declaredTypePtr(*this), "initcast", Loc);
 
   Function *TheFunction = Builder->GetInsertBlock()->getParent();
-  AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunction, Name, Type.get());
+  AllocaInst *Alloca = CreateEntryBlockAlloca(TheFunction, Name, sem::declaredType(*this));
 
   Builder->CreateStore(Init, Alloca);
 
@@ -199,18 +200,18 @@ Value *VarDeclExprAST::codegen() {
 
   // Register in symbol table
   if (Symbols()) {
-    Symbols()->DeclareSymbol(Name, Type, Loc, Alloca);
+    Symbols()->DeclareSymbol(Name, sem::declaredTypePtr(*this), Loc, Alloca);
   }
 
   // Also keep in NamedValues for backward compatibility
-  NamedValues[Name] = {Alloca, Type};
+  NamedValues[Name] = {Alloca, sem::declaredTypePtr(*this)};
   return Init;
 }
 
 
 Value *VariableExprAST::codegen() {
-  if (ResolvedConstant)
-    return CodegenConstantValue(*ResolvedConstant);
+  if (sem::resolvedConstant(*this))
+    return CodegenConstantValue(*sem::resolvedConstant(*this));
   // A size parameter's read in an instantiation (Monomorphize).
   if (SizeValue)
     return ConstantInt::get(Type::getInt64Ty(*TheContext), *SizeValue, /*isSigned=*/true);
@@ -220,12 +221,12 @@ Value *VariableExprAST::codegen() {
   // `apply(double_it, 5)`) -- functions are already first-class values under
   // LLVM's opaque-pointer model, so this just looks up the existing
   // llvm::Function* by its mangled name and returns it directly; no alloca/
-  // load involved (see ResolvedFunctionRef's doc comment in AST.h).
-  if (ResolvedFunctionRef) {
-    std::string MangledName = ResolvedFunctionRef->mangledName();
+  // load involved (see resolvedFunctionRef()'s doc comment in AST.h).
+  if (sem::resolvedFunctionRef(*this)) {
+    std::string MangledName = sem::resolvedFunctionRef(*this)->mangledName();
     Function *F = TheModule->getFunction(MangledName);
     if (!F)
-      F = TheModule->getFunction(ResolvedFunctionRef->BaseName);
+      F = TheModule->getFunction(sem::resolvedFunctionRef(*this)->BaseName);
     if (!F) {
       SemanticError(Loc, "Internal error: LLVM function '" + MangledName +
                              "' not found after successful name resolution. "
@@ -233,13 +234,33 @@ Value *VariableExprAST::codegen() {
           .raise();
       return nullptr;
     }
-    return F;
+    // F-1 phase 2 (#368): a lambda that captures gets its environment here,
+    // where it is written: a GC-heap block holding the value of each capture
+    // read now (CaptureReads), traced by its descriptor.
+    const FuncDefExprAST *Lambda = sem::resolvedFunctionRef(*this)->Decl;
+    if (CaptureReads.empty())
+      return MakeFnValue(F, nullptr);
+    if (!Lambda || sem::captures(*Lambda).size() != CaptureReads.size()) {
+      llvm::report_fatal_error("Internal error: a lambda's captures do not match "
+                               "where it is written. This is a compiler bug.");
+      return nullptr;
+    }
+    llvm::StructType *EnvTy = getLambdaEnvLLVMType(*Lambda, F->getName().str());
+    Value *Env = UndefValue::get(EnvTy);
+    for (size_t I = 0; I < CaptureReads.size(); ++I) {
+      Value *V = CaptureReads[I]->codegen();
+      if (!V)
+        return nullptr;
+      V = CastToType(V, sem::captures(*Lambda)[I].Type, "capture", Loc);
+      Env = Builder->CreateInsertValue(Env, V, static_cast<unsigned>(I), "env.field");
+    }
+    return MakeFnValue(F, HeapAllocateValue(Env));
   }
 
   // Use the mangled name resolved by Resolver/TypeChecker (Issue #5)
   Symbol *Sym = nullptr;
-  if (Symbols() && ResolvedSymbol) {
-    Sym = Symbols()->LookupSymbol(ResolvedSymbol->Name);
+  if (Symbols() && sem::resolvedSymbol(*this)) {
+    Sym = Symbols()->LookupSymbol(sem::resolvedSymbol(*this)->Name);
   }
 
   if (Sym) {
@@ -269,7 +290,7 @@ Value *VariableExprAST::codegen() {
 
 
 Value *VariableExprAST::codegenLValue() {
-  if (ResolvedConstant) {
+  if (sem::resolvedConstant(*this)) {
     // No real storage exists (see CodegenConstantValue's doc comment) --
     // return nullptr so callers get the SAME "not addressable" handling as
     // any other non-lvalue expression (AddressOfExprAST::codegen() already
@@ -279,8 +300,8 @@ Value *VariableExprAST::codegenLValue() {
     return nullptr;
   }
   Symbol *Sym = nullptr;
-  if (Symbols() && ResolvedSymbol)
-    Sym = Symbols()->LookupSymbol(ResolvedSymbol->Name);
+  if (Symbols() && sem::resolvedSymbol(*this))
+    Sym = Symbols()->LookupSymbol(sem::resolvedSymbol(*this)->Name);
   if (Sym)
     return Sym->Alloca;
 
@@ -304,21 +325,21 @@ Value *VariableExprAST::codegenLValue() {
 Value *AssignmentExprAST::codegen() {
   // ── operator[]= dispatch (LANG-001) ──────────────────────────────────────
   // TypeChecker::visitAssignment() already resolved ArrayAccessExprAST::
-  // ResolvedIndexSetTarget (if any) via exact (BaseType, IndexType,
+  // indexSetTarget() (if any) via exact (BaseType, IndexType,
   // ValueType) match, for a struct LHS base with no physical address
   // codegenLValue() could ever GEP into. Checked first and returns early --
   // an operator[]= write is an ordinary 3-argument function call, not a
   // store, so none of the getExprType()/CastToType()/codegenLValue()
   // machinery below applies to it at all.
   if (const auto *ArrAcc = dynamic_cast<const ArrayAccessExprAST *>(LHS.get())) {
-    if (ArrAcc->ResolvedIndexSetTarget) {
+    if (sem::indexSetTarget(*ArrAcc)) {
       // Self is passed BY ADDRESS when the overload declared it `&T`
       // (operatorSelfOperandMatches()'s deliberate relaxation,
       // TypeCheckerCall.cpp) -- BY VALUE otherwise, exactly matching
       // whichever form the exact-match check actually accepted.
-      const bool SelfByRef = !ArrAcc->ResolvedIndexSetTarget->Params.empty() &&
-          ArrAcc->ResolvedIndexSetTarget->Params[0].Type &&
-          ArrAcc->ResolvedIndexSetTarget->Params[0].Type->isReference();
+      const bool SelfByRef = !sem::indexSetTarget(*ArrAcc)->Params.empty() &&
+          sem::indexSetTarget(*ArrAcc)->Params[0].Type &&
+          sem::indexSetTarget(*ArrAcc)->Params[0].Type->isReference();
       // The value is evaluated first, then the container and the index, as
       // for every other assignment (`a[i] = e` on an array, `s.f = e`):
       // assignment is value-first everywhere (owner decision 2026-10-11;
@@ -350,7 +371,7 @@ Value *AssignmentExprAST::codegen() {
       Value *IndexVal = const_cast<ExprAST *>(ArrAcc->getIndex())->codegen();
       if (!IndexVal)
         return nullptr;
-      std::string MangledName = ArrAcc->ResolvedIndexSetTarget->mangledName();
+      std::string MangledName = sem::indexSetTarget(*ArrAcc)->mangledName();
       Function *CalleeF = TheModule->getFunction(MangledName);
       if (!CalleeF) {
         llvm::report_fatal_error(
@@ -358,7 +379,7 @@ Value *AssignmentExprAST::codegen() {
                             MangledName + "' was resolved but never codegenned."));
         return nullptr;
       }
-      CallOperator(CalleeF, *ArrAcc->ResolvedIndexSetTarget, {BaseVal, IndexVal, ValueVal}, Loc);
+      CallOperator(CalleeF, *sem::indexSetTarget(*ArrAcc), {BaseVal, IndexVal, ValueVal}, Loc);
       // Assignment expressions usually return the value assigned (allows
       // x = arr[i] = 5) -- same convention as the ordinary store path below.
       return ValueVal;
@@ -451,14 +472,14 @@ Value *CompoundAssignmentExprAST::codegen() {
 
   // ── Operator overload dispatch (F-OP-2's desugaring) ─────────────────────
   // TypeChecker::visitCompoundAssignment() already resolved
-  // ResolvedOperatorTarget (if any) via exact (LHSType, RHSType) match.
+  // operatorTarget() (if any) via exact (LHSType, RHSType) match.
   // LHSVal/Ptr above are already the CORRECT struct-typed load/address (no
   // getTurfTypeFromLLVM() round-trip needed for this path, unlike the
   // builtin numeric branches below) -- call the overload directly and
   // store its result back through the SAME Ptr, so the LHS location is
   // still only ever evaluated once (§13.5's explicit requirement).
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (sem::operatorTarget(*this)) {
+    std::string MangledName = sem::operatorTarget(*this)->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -466,7 +487,7 @@ Value *CompoundAssignmentExprAST::codegen() {
                           MangledName + "' was resolved but never codegenned."));
       return nullptr;
     }
-    Value *Result = CallOperator(CalleeF, *ResolvedOperatorTarget, {LHSVal, Val}, Loc,
+    Value *Result = CallOperator(CalleeF, *sem::operatorTarget(*this), {LHSVal, Val}, Loc,
                                  "compassign.optmp");
     Builder->CreateStore(Result, Ptr);
     return Result;
@@ -631,12 +652,12 @@ Value *PostfixExprAST::codegen() {
   Value *OldVal = Builder->CreateLoad(LLVMTy, Ptr, "postfix.load");
 
   // ── Operator overload dispatch (D21) ─────────────────────────────────────
-  // TypeChecker::visitPostfixExpr() already resolved ResolvedOperatorTarget
+  // TypeChecker::visitPostfixExpr() already resolved operatorTarget()
   // (if any) via exact match against (OperandType, int). Postfix returns
   // the OLD value, prefix the NEW one -- everything about computing and
   // storing the new value is otherwise identical between the two.
-  if (ResolvedOperatorTarget) {
-    std::string MangledName = ResolvedOperatorTarget->mangledName();
+  if (sem::operatorTarget(*this)) {
+    std::string MangledName = sem::operatorTarget(*this)->mangledName();
     Function *CalleeF = TheModule->getFunction(MangledName);
     if (!CalleeF) {
       llvm::report_fatal_error(
@@ -645,7 +666,7 @@ Value *PostfixExprAST::codegen() {
       return nullptr;
     }
     Value *DeltaOne = ConstantInt::get(*TheContext, APInt(64, 1, true));
-    Value *NewVal = CallOperator(CalleeF, *ResolvedOperatorTarget, {OldVal, DeltaOne}, Loc,
+    Value *NewVal = CallOperator(CalleeF, *sem::operatorTarget(*this), {OldVal, DeltaOne}, Loc,
                                  "postfix.optmp");
     Builder->CreateStore(NewVal, Ptr);
     return IsPrefix ? NewVal : OldVal;

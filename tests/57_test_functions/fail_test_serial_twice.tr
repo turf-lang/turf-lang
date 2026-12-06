@@ -1,5 +1,5 @@
 // EXPECT-DIAG: E146
-// EXPECT-DIAG: `@test` has `serial` twice. Write each option once.
+// EXPECT-DIAG: I found `serial` twice in this `@test`.
 // TDP-2-026: `serial`, the option with no value, at most once too.
 @test(serial, serial)
 fn a(): void {

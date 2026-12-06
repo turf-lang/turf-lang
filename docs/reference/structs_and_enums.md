@@ -293,6 +293,29 @@ Static methods are reachable from other modules both fully qualified
 (`module::Type::method()`) and, after an on-demand import, bare
 (`Type::method()`).
 
+A file may add a static method to a struct it imports, the same way it adds an
+instance method, and calls it with either spelling. A method another module
+adds this way is callable only if that module marks it `pub`:
+
+```turflang
+import list;
+import list::List;
+
+static fn<T> List.mine(items: T[]): List<T> {
+    mut out: List<T> = List<T>::default();
+    for x in items {
+        out.push(x);
+    }
+    return out;
+}
+
+fn main(): int {
+    immut a = List::mine([1, 2, 3]);
+    immut b = list::List::mine([4, 5]);
+    return 0;
+}
+```
+
 ### Methods on generic structs
 
 A struct can take type parameters:
@@ -305,7 +328,8 @@ struct Box<T> {
 
 Every method on a generic struct repeats the struct's type parameters
 after `fn`. Omitting them is `E138` (`` `Box` is generic, so its method `get` must declare the type parameters too ``: declare it
-as `fn<T> Box.get(...)`):
+as `fn<T> Box.get(...)`). A method that does not name them all binds its
+leading type parameters to the struct's by position:
 
 ```turflang
 struct Box<T> {
@@ -407,15 +431,17 @@ fn main(): int { return 0; }
 ```
 
 ```text
-I cannot let the struct `A` contain itself by value.
+● I cannot let the struct `A` contain itself by value.
   cycle: A -> B -> A
-  Note: field `B::a` has type `A` (line 2, col 12)
-  Hint: Make one of these fields a reference or pointer (`&A`, `&?A`, `A*`) instead of holding the struct by value, which would give it no finite size.
+  error [E069] struct layout cycle · main.tr:1:8
 
   1 │ struct A { b: B }
-    │ ^~~~~~     - field `A::b` has type `B`
-    │ │
-    │ this struct contains itself
+    │        ━   ─ field `A::b` has type `B`
+    │        │
+    │        this struct contains itself
+
+  Note: field `B::a` has type `A`  main.tr:2:12
+  Hint: Make one of these fields a reference or pointer (`&A`, `&?A`, `A*`) instead of holding the struct by value, which would give it no finite size.
 ```
 
 The direct form (`struct Node { me: Node }`) and the array form

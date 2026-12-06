@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: (1 error)
+// DX-8: `a`'s declaration fails to parse after its name, so `a` is still
+// declared (its type undecided), and its uses are not reported as unknown
+// names or type mismatches.
+fn f(): int {
+    immut a = 1 +;
+    immut b: int = a * 2;
+    immut c: string = a;
+    return b;
+}
+
+fn main(): int { return f(); }

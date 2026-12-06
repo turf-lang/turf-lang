@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E202
+// EXPECT-FIX: replace 'let' with 'mut'
+// DX-7: `let` reads as either `mut` or `immut`; `n` is assigned again below,
+// so only `mut` compiles, and that is the fix.
+
+fn main(): int {
+    let n: int = 3;
+    n = n - 3;
+    return n;
+}

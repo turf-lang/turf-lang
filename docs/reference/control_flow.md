@@ -268,7 +268,7 @@ The default step counts up, so `for i in 5..1 { ... }` never reaches its end and
 A `step` need not mention the loop variable, but one that never changes it, in a body that does not change it either, is almost certainly a mistake. The compiler warns:
 
 ```text
-The loop variable `i` is never changed by this loop's `step` or its body, so the loop runs forever, because `i` starts below the end value and never changes.
+Neither the `step` nor the body of this loop changes its variable `i`, so the loop never ends: `i` stays below the end value.
 ```
 
 If a different variable controls when the loop ends, use `while`.
@@ -648,7 +648,7 @@ fn main(): int {
 
 ### What may be deferred
 
-A deferred statement is a single statement: a call, an assignment, a loop. A loop or other statement that ends in a `}` takes a `;` after it. A block (`defer { ... }`) or a declaration (`defer mut q: int = 3;`) is a syntax error.
+A deferred statement is a single statement: a call, an assignment, a loop. A loop or other statement that ends in a `}` takes a `;` after it. A block (`defer { ... }`) or a declaration (`defer mut q: int = 3;`) is a syntax error, and so is a `defer` of a `defer` (`defer defer x = 1;`, E103): the deferred statement runs while its block is already leaving, too late to register another. The compiler's fix removes the second `defer`. A loop inside a deferred statement may use `defer` in its own body, which runs at the end of each of its iterations.
 
 A deferred statement **cannot jump out of itself**. `return`, `break` and `continue` aimed at something outside the `defer` are error E083 (`` I cannot let a deferred statement `return` ``), and `try` is error E095, because a defer runs while the function is already leaving and has nowhere to go:
 

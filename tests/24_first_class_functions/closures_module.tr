@@ -1,0 +1,14 @@
+// Companion of 17_closure_from_module.tr: a module function returning a
+// closure over its parameter, and a private one calling a closure it made.
+
+pub fn make_offset(by: int): fn(int): int {
+    return fn(x: int): int { return x + by; };
+}
+
+fn run(f: fn(): int): int {
+    return f();
+}
+
+pub fn run_sum(a: int, b: int): int {
+    return run(fn(): int { return a + b; });
+}

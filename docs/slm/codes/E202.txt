@@ -1,0 +1,21 @@
+TURF E202 -- DECLARATION WRITTEN IN ANOTHER LANGUAGE'S WAY:
+
+CAUSE:
+  A declaration begins with another language's word: `let`, `var`, `const`, `val`,
+  `auto`, `let mut`, or uses Go's `name := value`. Turf declares every variable with
+  `mut` (assigned again later) or `immut` (never assigned again).
+
+CORRECT:
+    fn main(): int {
+        mut total = 0;           // was `var total = 0;` or `let mut total = 0;`
+        immut stride: int = 2;     // was `const stride: int = 2;` or `const int stride = 2;`
+        total = total + stride;
+        return total;
+    }
+
+FIX:
+  `var`, `let mut` -> `mut`. `const`, `val` -> `immut`. `let`, `auto`, `:=` -> `mut`
+  if the variable is assigned again later, otherwise `immut`. A type written before
+  the name moves after it: `const int x = 5;` -> `immut x: int = 5;`.
+
+RELATED: E201 (no `mut`/`immut`), E204 (type before the name).

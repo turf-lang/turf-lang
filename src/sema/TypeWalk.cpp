@@ -76,19 +76,9 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     auto It = Subst.find(GP->getName());
     return It != Subst.end() ? It->second : Ty;
   }
-  // A generic struct's own field types (and a not-yet-substituted
-  // declaration's parameter/return types) are matched as NamedType too --
-  // see this function's own doc comment (TypeWalk.h) for why both
-  // representations must be handled in one pass.
-  if (const auto *NT = dynamic_cast<const NamedType *>(Ty.get())) {
-    // FDN-003: a resolved NamedType names a real struct/enum, never a type
-    // parameter -- a main-file `struct T` must not be substituted away just
-    // because a generic in scope also calls its parameter `T`.
-    if (NT->isResolvedIdentity())
-      return Ty;
-    auto It = Subst.find(NT->getName());
-    return It != Subst.end() ? It->second : Ty;
-  }
+  // A NamedType is a TypeIdentity (F-S3b): a type parameter is only ever a
+  // TurfGenericParamType, so a main-file `struct T` is never substituted
+  // away because a generic in scope also calls its parameter `T`.
   // Checked BEFORE the plain TurfPointerType branch below: TurfReferenceType
   // (&T) IS-A TurfPointerType, so the more general check would match it too
   // -- without this earlier, more specific check, substituting a generic
@@ -99,7 +89,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     TurfTypePtr NewPointee = substitute(RT->getPointee(), Subst);
     return NewPointee == RT->getPointee()
               ? Ty
-              : std::make_shared<TurfReferenceType>(NewPointee);
+              : TypeTable::reference(NewPointee);
   }
   // Same bug class, same fix, for `&?T` -- TurfNullableReferenceType is a
   // SIBLING of TurfReferenceType (both direct TurfPointerType subclasses,
@@ -108,13 +98,13 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     TurfTypePtr NewPointee = substitute(NRT->getPointee(), Subst);
     return NewPointee == NRT->getPointee()
               ? Ty
-              : std::make_shared<TurfNullableReferenceType>(NewPointee);
+              : TypeTable::nullableReference(NewPointee);
   }
   if (const auto *PT = dynamic_cast<const TurfPointerType *>(Ty.get())) {
     TurfTypePtr NewPointee = substitute(PT->getPointee(), Subst);
     return NewPointee == PT->getPointee()
               ? Ty
-              : std::make_shared<TurfPointerType>(NewPointee);
+              : TypeTable::pointer(NewPointee);
   }
   if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get())) {
     TurfTypePtr NewElem = substitute(AT->getElementTypePtr(), Subst);
@@ -126,7 +116,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
           return makeArrayType(NewElem, SV->getValue());
       return NewElem == AT->getElementTypePtr()
                  ? Ty
-                 : std::make_shared<ArrayType>(NewElem, AT->getSizeParam());
+                 : TypeTable::arrayOfSizeParam(NewElem, AT->getSizeParam());
     }
     return NewElem == AT->getElementTypePtr()
               ? Ty
@@ -142,19 +132,14 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     }
     return Changed ? GT->withTypeArgs(std::move(NewArgs)) : Ty;
   }
-  // Not one of the seven original functions' shared cases: this compiler's
-  // `Monomorphize::substituteConcreteTypes()` already had it,
-  // `Resolver::substituteTypeParams()` never did -- a genuine, silent
-  // incompleteness of exactly the kind SMP-002 exists to close (see the
-  // change record's *Removed assumptions*). A generic declaration whose
-  // return or parameter type is `!T` now gets its `T` correctly marked as
-  // an open parameter at declaration time too, not just at each
-  // instantiation site.
+  // Not one of the seven original functions' shared cases (SMP-002's
+  // change record, *Removed assumptions*): `!T` is substituted like any
+  // other wrapper.
   if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ty.get())) {
     TurfTypePtr NewSuccess = substitute(EU->getSuccessTypePtr(), Subst);
     return NewSuccess == EU->getSuccessTypePtr()
               ? Ty
-              : std::make_shared<TurfErrorUnionType>(NewSuccess);
+              : TypeTable::errorUnion(NewSuccess);
   }
   // A callback parameter's own signature (`cmp: fn(T, T): int`) -- each
   // parameter position and the return type recurse the same way every
@@ -169,7 +154,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     }
     TurfTypePtr NewRet = substitute(FT->getReturnType(), Subst);
     Changed |= (NewRet != FT->getReturnType());
-    return Changed ? std::make_shared<FuncType>(std::move(NewRet),
+    return Changed ? TypeTable::function(std::move(NewRet),
                                                 std::move(NewParams))
                    : Ty;
   }
@@ -198,7 +183,7 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
       // nothing: its length is not known until run time.
       if (PArr->hasSymbolicSize() && AArr->getSize() > 0)
         Subst.emplace(PArr->getSizeParam(),
-                      std::make_shared<TurfSizeValueType>(AArr->getSize()));
+                      TypeTable::sizeValue(AArr->getSize()));
       unify(PArr->getElementTypePtr(), AArr->getElementTypePtr(), Subst);
     }
     return;
@@ -210,6 +195,12 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
       for (size_t i = 0; i < PArgs.size() && i < AArgs.size(); ++i)
         unify(PArgs[i], AArgs[i], Subst);
     }
+    return;
+  }
+  // `!T` against `!int` (LG-4: a return type against the expected one).
+  if (const auto *PEU = dynamic_cast<const TurfErrorUnionType *>(Pattern.get())) {
+    if (const auto *AEU = dynamic_cast<const TurfErrorUnionType *>(Concrete.get()))
+      unify(PEU->getSuccessTypePtr(), AEU->getSuccessTypePtr(), Subst);
     return;
   }
   // A callback parameter's own signature (`cmp: fn(T, T): int`) unified
@@ -257,6 +248,10 @@ void collectParamOrder(const TurfTypePtr &Pattern,
     for (const auto &P : PFunc->getParamTypes())
       collectParamOrder(P, Order);
     collectParamOrder(PFunc->getReturnType(), Order);
+    return;
+  }
+  if (const auto *PEU = dynamic_cast<const TurfErrorUnionType *>(Pattern.get())) {
+    collectParamOrder(PEU->getSuccessTypePtr(), Order);
     return;
   }
 }

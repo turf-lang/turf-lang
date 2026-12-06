@@ -1,4 +1,5 @@
 #include "analysis/Analysis.h"
+#include "sema/Decisions.h"
 #include "analysis/Lint.h"
 #include "frontend/TestAnnotation.h"
 #include "analysis/AnalysisFacts.h"
@@ -54,9 +55,9 @@ const VariableExprAST *inPlaceArrayRoot(const ExprAST *E,
     }
   }
   const auto *Root = dynamic_cast<const VariableExprAST *>(Cur);
-  if (!Root || !Root->ResolvedSymbol || Steps.empty())
+  if (!Root || !sem::resolvedSymbol(*Root) || Steps.empty())
     return nullptr;
-  const TurfType *T = Root->ResolvedSymbol->Type.get();
+  const TurfType *T = sem::resolvedSymbol(*Root)->Type.get();
   const auto *RootArr = dynamic_cast<const ::ArrayType *>(T);
   if (!RootArr || RootArr->getSize() <= 0)
     return nullptr;
@@ -105,8 +106,9 @@ public:
       : onRead(onRead), onDef(onDef) {}
 
   void visitVariable(VariableExprAST &Node) override {
-    if (Node.ResolvedSymbol)
-      onRead(Node.getLoc(), Node.ResolvedSymbol.get());
+    if (sem::resolvedSymbol(Node))
+      onRead(Node.getLoc(), sem::resolvedSymbol(Node).get());
+    ASTChildWalker::visitVariable(Node); // a lambda's capture reads
   }
 
   void visitVarDecl(VarDeclExprAST &Node) override {
@@ -114,15 +116,15 @@ public:
     // Only mark as "defined" when there is an explicit initializer.
     // Primitive locals declared without an initializer (e.g. `mut x: int;`)
     // are intentionally left out so the DAP catches reads before assignment.
-    if (Node.getInitializer() && Node.ResolvedSymbol)
-      onDef(Node.getLoc(), Node.ResolvedSymbol.get());
+    if (Node.getInitializer() && sem::resolvedSymbol(Node))
+      onDef(Node.getLoc(), sem::resolvedSymbol(Node).get());
   }
 
   void visitAssignment(AssignmentExprAST &Node) override {
     visitChild(Node.getRHS());
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      if (L->ResolvedSymbol)
-        onDef(Node.getLoc(), L->ResolvedSymbol.get());
+      if (sem::resolvedSymbol(*L))
+        onDef(Node.getLoc(), sem::resolvedSymbol(*L).get());
     } else if (std::vector<const ExprAST *> Indices;
                const VariableExprAST *Root = inPlaceArrayRoot(Node.getLHS(), Indices)) {
       // An element write (`arr[i] = v`, and a nested one, `g[1][2] = v` or
@@ -141,8 +143,8 @@ public:
       // pointer).
       for (const ExprAST *I : Indices)
         visitChild(I);
-      onRead(Node.getLoc(), Root->ResolvedSymbol.get());
-      onDef(Node.getLoc(), Root->ResolvedSymbol.get());
+      onRead(Node.getLoc(), sem::resolvedSymbol(*Root).get());
+      onDef(Node.getLoc(), sem::resolvedSymbol(*Root).get());
     } else {
       visitChild(Node.getLHS());
     }
@@ -151,9 +153,9 @@ public:
   void visitCompoundAssignment(CompoundAssignmentExprAST &Node) override {
     visitChild(Node.getRHS());
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      if (L->ResolvedSymbol) {
-        onRead(Node.getLoc(), L->ResolvedSymbol.get());
-        onDef(Node.getLoc(),  L->ResolvedSymbol.get());
+      if (sem::resolvedSymbol(*L)) {
+        onRead(Node.getLoc(), sem::resolvedSymbol(*L).get());
+        onDef(Node.getLoc(),  sem::resolvedSymbol(*L).get());
       }
     } else {
       visitChild(Node.getLHS());
@@ -162,9 +164,9 @@ public:
 
   void visitPostfixExpr(PostfixExprAST &Node) override {
     if (auto *L = dynamic_cast<const VariableExprAST *>(Node.getOperand())) {
-      if (L->ResolvedSymbol) {
-        onRead(Node.getLoc(), L->ResolvedSymbol.get());
-        onDef(Node.getLoc(),  L->ResolvedSymbol.get());
+      if (sem::resolvedSymbol(*L)) {
+        onRead(Node.getLoc(), sem::resolvedSymbol(*L).get());
+        onDef(Node.getLoc(),  sem::resolvedSymbol(*L).get());
       }
     } else {
       visitChild(Node.getOperand());
@@ -189,8 +191,8 @@ public:
   // defined. A struct pattern's value sub-patterns (`x: 0`) read nothing
   // (literals and enum variants), so only the bindings matter.
   void visitBindingPattern(BindingPatternExprAST &Node) override {
-    if (Node.ResolvedVar)
-      onDef(Node.getLoc(), Node.ResolvedVar.get());
+    if (sem::resolvedVar(Node))
+      onDef(Node.getLoc(), sem::resolvedVar(Node).get());
   }
 
   // Struct and error-variant patterns (LEC-003/LEC-004) take the walker's
@@ -213,7 +215,7 @@ public:
   void visitRecoverExpr(RecoverExprAST &Node) override {
     visitChild(Node.getWrapped());
     visitChild(Node.getProduceExpr());
-    if (!Node.BlockInCFG)
+    if (!recoverBlockInCFG(Node.getNodeID()))
       visitChild(Node.getBlock());
   }
 
@@ -228,8 +230,8 @@ public:
     // An unsized `T[]` is a view: it is assigned by an initializer or an
     // assignment, like any other local.
     if ((!Node.getInitList().empty() || Node.getInitExpr() || Node.getSize() >= 0) &&
-        Node.ResolvedSymbol)
-      onDef(Node.getLoc(), Node.ResolvedSymbol.get());
+        sem::resolvedSymbol(Node))
+      onDef(Node.getLoc(), sem::resolvedSymbol(Node).get());
   }
 };
 
@@ -260,17 +262,17 @@ public:
   std::unordered_map<const VariableSymbol *, std::string> DeclFiles;
 
   void visitVarDecl(VarDeclExprAST &Node) override {
-    if (Node.ResolvedSymbol) {
-      LocalDecls.insert(Node.ResolvedSymbol.get());
-      DeclFiles[Node.ResolvedSymbol.get()] = Node.getLoc().Filename;
+    if (sem::resolvedSymbol(Node)) {
+      LocalDecls.insert(sem::resolvedSymbol(Node).get());
+      DeclFiles[sem::resolvedSymbol(Node).get()] = Node.getLoc().Filename;
     }
     visitChild(Node.getInitializer());
   }
 
   void visitArrayDecl(ArrayDeclExprAST &Node) override {
-    if (Node.ResolvedSymbol) {
-      LocalDecls.insert(Node.ResolvedSymbol.get());
-      DeclFiles[Node.ResolvedSymbol.get()] = Node.getLoc().Filename;
+    if (sem::resolvedSymbol(Node)) {
+      LocalDecls.insert(sem::resolvedSymbol(Node).get());
+      DeclFiles[sem::resolvedSymbol(Node).get()] = Node.getLoc().Filename;
     }
     ASTChildWalker::visitArrayDecl(Node);
   }
@@ -279,10 +281,10 @@ public:
   // this set, or DefiniteAssignmentPass treats it as parameter-like (never
   // flagged) and LivenessAnalysisPass never reports it unused.
   void visitBindingPattern(BindingPatternExprAST &Node) override {
-    if (Node.ResolvedVar) {
-      LocalDecls.insert(Node.ResolvedVar.get());
-      PatternBindings.insert(Node.ResolvedVar.get());
-      DeclFiles[Node.ResolvedVar.get()] = Node.getLoc().Filename;
+    if (sem::resolvedVar(Node)) {
+      LocalDecls.insert(sem::resolvedVar(Node).get());
+      PatternBindings.insert(sem::resolvedVar(Node).get());
+      DeclFiles[sem::resolvedVar(Node).get()] = Node.getLoc().Filename;
     }
   }
   // Everything else -- including a `defer` wrapping a loop that declares its
@@ -646,9 +648,9 @@ void LivenessAnalysisPass::runOnCFG(
           const VariableSymbol *Declared = nullptr;
           bool HasInitializer = true;
           if (const auto *Vd = dynamic_cast<const VarDeclExprAST *>(Stmts[s])) {
-            Declared = Vd->getResolvedSymbol();
+            Declared = sem::getResolvedSymbol(*Vd);
           } else if (const auto *Ad = dynamic_cast<const ArrayDeclExprAST *>(Stmts[s])) {
-            Declared = Ad->getResolvedSymbol();
+            Declared = sem::getResolvedSymbol(*Ad);
             HasInitializer = !Ad->getInitList().empty() || Ad->getInitExpr();
           }
           if (Declared != Ev.Sym) {
@@ -945,7 +947,7 @@ NonNullSet meetNonNull(const NonNullSet &A, const NonNullSet &B) {
   return R;
 }
 
-// AN-4: every node the TypeChecker marked (ExprAST::NeedsNonNull) that the
+// AN-4: every node the TypeChecker marked (AnalysisFacts::NeedsNonNull) that the
 // reporting walk checked. A marked node it never reached (one inside a
 // `defer`, which runs at the scope's exits) is reported afterwards, so no
 // mark goes unchecked.
@@ -968,23 +970,23 @@ public:
     ASTChildWalker::visitMethodCall(N);
   }
   void visitBinary(BinaryExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() || N.ResolvedNotOperatorTarget;
+    Hidden |= sem::operatorTarget(N) || sem::notOperatorTarget(N);
     ASTChildWalker::visitBinary(N);
   }
   void visitUnary(UnaryExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= sem::operatorTarget(N) != nullptr;
     ASTChildWalker::visitUnary(N);
   }
   void visitCompoundAssignment(CompoundAssignmentExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= sem::operatorTarget(N) != nullptr;
     ASTChildWalker::visitCompoundAssignment(N);
   }
   void visitPostfixExpr(PostfixExprAST &N) override {
-    Hidden |= N.getResolvedOperatorTarget() != nullptr;
+    Hidden |= sem::operatorTarget(N) != nullptr;
     ASTChildWalker::visitPostfixExpr(N);
   }
   void visitArrayAccess(ArrayAccessExprAST &N) override {
-    Hidden |= N.ResolvedIndexGetTarget || N.ResolvedIndexSetTarget;
+    Hidden |= sem::indexGetTarget(N) || sem::indexSetTarget(N);
     ASTChildWalker::visitArrayAccess(N);
   }
   void visitForEach(ForEachExprAST &N) override {
@@ -997,12 +999,38 @@ public:
 class UncheckedMarkFinder : public ASTChildWalker {
 public:
   void check(const ExprAST &N) {
-    if (!N.NeedsNonNull || (CheckedMarks && CheckedMarks->count(&N)))
+    if (!needsNonNull(N.getNodeID()) || (CheckedMarks && CheckedMarks->count(&N)))
       return;
     const std::string Name = NullablePlace::spelling(&N);
     UnnarrowedNullableCastError(NullablePlace::location(&N), Name.empty() ? "this value" : Name,
-                                UnnarrowedNullableCastError::Use::Deferred)
+                                UnnarrowedNullableCastError::Use::Deferred, nonNullSpelling(&N))
         .raise();
+  }
+  // `&Node` for a `&?Node` variable or field path; empty when its type is not known here.
+  static std::string nonNullSpelling(const ExprAST *E) {
+    const TurfType *T = placeType(E);
+    if (!T || !T->isNullableReference())
+      return "";
+    const auto *P = dynamic_cast<const TurfPointerType *>(T);
+    const TurfType *Pointee = P ? P->getPointee().get() : nullptr;
+    if (!Pointee)
+      return "";
+    return Pointee->isArray() ? "&(" + Pointee->getName() + ")" : "&" + Pointee->getName();
+  }
+  static const TurfType *placeType(const ExprAST *E) {
+    if (const auto *V = dynamic_cast<const VariableExprAST *>(E)) {
+      const auto &Sym = sem::resolvedSymbol(*V);
+      return Sym ? Sym->Type.get() : nullptr;
+    }
+    if (const auto *FA = dynamic_cast<const FieldAccessExprAST *>(E)) {
+      const TurfType *Base = placeType(FA->getBase());
+      if (const auto *P = dynamic_cast<const TurfPointerType *>(Base))
+        Base = P->getPointee().get();
+      const TurfStructType *ST = escapeStructOf(Base);
+      TurfTypePtr FieldTy = ST ? ST->getFieldType(FA->getFieldName()) : nullptr;
+      return FieldTy.get();
+    }
+    return nullptr;
   }
   void visitVariable(VariableExprAST &N) override { check(N); }
   void visitFieldAccess(FieldAccessExprAST &N) override {
@@ -1062,19 +1090,19 @@ class NullableRefCollector : public ASTChildWalker {
 
 public:
   std::unordered_set<const VariableSymbol *> Tracked;
-  /// AN-4: some node is marked ExprAST::NeedsNonNull.
+  /// AN-4: some node is marked AnalysisFacts::NeedsNonNull.
   bool HasMarks = false;
 
   void visitVariable(VariableExprAST &Node) override {
-    HasMarks |= Node.NeedsNonNull;
-    addIfTracked(Node.getResolvedSymbol());
+    HasMarks |= needsNonNull(Node.getNodeID());
+    addIfTracked(sem::getResolvedSymbol(Node));
   }
   void visitFieldAccess(FieldAccessExprAST &Node) override {
-    HasMarks |= Node.NeedsNonNull;
+    HasMarks |= needsNonNull(Node.getNodeID());
     ASTChildWalker::visitFieldAccess(Node);
   }
   void visitVarDecl(VarDeclExprAST &Node) override {
-    addIfTracked(Node.getResolvedSymbol());
+    addIfTracked(sem::getResolvedSymbol(Node));
     visitChild(Node.getInitializer());
   }
   // Every other node kind -- `defer` (LANG-003: a symbol only ever touched
@@ -1103,7 +1131,7 @@ const VariableSymbol *nullNarrowCandidate(
   const auto *VE = dynamic_cast<const VariableExprAST *>(VarSide);
   if (!VE)
     return nullptr;
-  const VariableSymbol *Sym = VE->getResolvedSymbol();
+  const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
   if (!Sym || !Tracked.count(Sym))
     return nullptr;
   return Sym;
@@ -1139,7 +1167,7 @@ bool classifyRHSNonNull(const ExprAST *RHS, const NonNullSet &In,
   // The garbage-collected allocators panic when memory runs out.
   if (const auto *FC = dynamic_cast<const FuncCallExprAST *>(RHS))
     if (const auto *Callee = dynamic_cast<const VariableExprAST *>(FC->getCallee()))
-      if (!FC->getResolvedCallTarget() &&
+      if (!sem::getResolvedCallTarget(*FC) &&
           (Callee->getName() == "gc_alloc" || Callee->getName() == "gc_alloc_zeroed" ||
            Callee->getName() == "gc_realloc"))
         return true;
@@ -1153,7 +1181,7 @@ bool classifyRHSNonNull(const ExprAST *RHS, const NonNullSet &In,
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(RHS)) {
     if (VE->getName() == "self")
       return true;
-    const VariableSymbol *Sym = VE->getResolvedSymbol();
+    const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
     if (!Sym)
       return false;
     if (Tracked.count(Sym))
@@ -1230,7 +1258,7 @@ class NarrowingVisitor : public ASTVisitor {
   // AN-4: @p Base, a marked field path, is read through (`.member`).
   void requireDeref(const ExprAST *Base, const std::string &Member,
                     PossibleNullDereferenceError::Member Kind, SourceLocation Loc) {
-    if (!Base || !Base->NeedsNonNull)
+    if (!Base || !needsNonNull(Base->getNodeID()))
       return;
     auto Key = NullablePlace::fieldPathKey(Base);
     if (!Key)
@@ -1242,7 +1270,7 @@ class NarrowingVisitor : public ASTVisitor {
 
   // AN-4: @p E, a marked variable or field path, is used as a `&T`.
   void requireConverted(const ExprAST &E) {
-    if (!E.NeedsNonNull || (CheckedMarks && CheckedMarks->count(&E)))
+    if (!needsNonNull(E.getNodeID()) || (CheckedMarks && CheckedMarks->count(&E)))
       return;
     markChecked(&E);
     if (!DoReport)
@@ -1251,8 +1279,8 @@ class NarrowingVisitor : public ASTVisitor {
     if (auto Key = NullablePlace::fieldPathKey(&E))
       Proven = OnTrue.hasPath(*Key);
     else if (const auto *V = dynamic_cast<const VariableExprAST *>(&E))
-      Proven = !V->getResolvedSymbol() || !Tracked.count(V->getResolvedSymbol()) ||
-               OnTrue.count(V->getResolvedSymbol());
+      Proven = !sem::getResolvedSymbol(*V) || !Tracked.count(sem::getResolvedSymbol(*V)) ||
+               OnTrue.count(sem::getResolvedSymbol(*V));
     if (!Proven)
       UnnarrowedNullableCastError(NullablePlace::location(&E), NullablePlace::spelling(&E),
                                   UnnarrowedNullableCastError::Use::Converted)
@@ -1319,31 +1347,34 @@ public:
   void visitVariable(VariableExprAST &Node) override { requireConverted(Node); }
 
   void visitFieldAccess(FieldAccessExprAST &Node) override {
+    // The receiver is what may be null, so the diagnostic points at it.
     requireDeref(Node.getBase(), Node.getFieldName(),
-                 PossibleNullDereferenceError::Member::Field, Node.getLoc());
+                 PossibleNullDereferenceError::Member::Field,
+                 NullablePlace::location(Node.getBase()));
     sub(Node.getBase());
     requireConverted(Node);
     if (const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-      const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
+      const VariableSymbol *Sym = sem::getResolvedSymbol(*BaseVar);
       if (Sym && Tracked.count(Sym) && !OnTrue.count(Sym) && DoReport)
         reportUnprovenDereference(Sym, BaseVar->getName(), Node.getFieldName(),
-                                  Node.getLoc(), PossibleNullDereferenceError::Member::Field);
+                                  BaseVar->getLoc(), PossibleNullDereferenceError::Member::Field);
     }
   }
 
   void visitCast(CastExprAST &Node) override {
-    const TurfType *Dest = Node.getDestType();
+    const TurfTypePtr DestTy = sem::destType(Node);
+    const TurfType *Dest = DestTy.get();
     // `r to &T` makes a non-null reference; `r to T` (any other destination
     // of a tracked `&?T`) copies the value out. Both read through r.
     const bool ToValue = Dest && !dynamic_cast<const TurfPointerType *>(Dest) &&
                          Dest->getName() != "ptr" && Dest->getName() != "string";
     // AN-4: `h.next to &Node` / `h.next to Node`, the field path marked by
     // the TypeChecker, is proven like a variable operand.
-    if (const ExprAST *Op = Node.getOperand(); Op && Op->NeedsNonNull) {
+    if (const ExprAST *Op = Node.getOperand(); Op && needsNonNull(Op->getNodeID())) {
       if (auto Key = NullablePlace::fieldPathKey(Op)) {
         markChecked(Op);
         if (DoReport && !OnTrue.hasPath(*Key))
-          UnnarrowedNullableCastError(Node.getLoc(), NullablePlace::spelling(Op), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(Op), NullablePlace::spelling(Op), ToValue, Dest ? Dest->getName() : "")
               .raise();
       }
     }
@@ -1351,10 +1382,10 @@ public:
     if (Dest && ((Dest->isReference() && !Dest->isNullableReference()) || ToValue)) {
       if (const auto *BaseVar =
               dynamic_cast<const VariableExprAST *>(Node.getOperand())) {
-        const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
+        const VariableSymbol *Sym = sem::getResolvedSymbol(*BaseVar);
         if (Sym && isTrackedNullableRef(Sym) && Tracked.count(Sym) && !OnTrue.count(Sym) &&
             DoReport)
-          UnnarrowedNullableCastError(Node.getLoc(), BaseVar->getName(), ToValue)
+          UnnarrowedNullableCastError(NullablePlace::location(BaseVar), BaseVar->getName(), ToValue, Dest->getName())
               .raise();
       }
     }
@@ -1362,7 +1393,7 @@ public:
 
   void visitVarDecl(VarDeclExprAST &Node) override {
     sub(Node.getInitializer());
-    const VariableSymbol *Sym = Node.getResolvedSymbol();
+    const VariableSymbol *Sym = sem::getResolvedSymbol(Node);
     if (Sym) {
       const std::string Root = std::to_string(reinterpret_cast<std::uintptr_t>(Sym));
       OnTrue.erasePathsFrom(Root);
@@ -1386,7 +1417,7 @@ public:
     // element; a field write may land in any struct with that field.
     const bool StoredNonNull = classifyRHSNonNull(Node.getRHS(), OnTrue, Tracked);
     if (const auto *LV = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      const VariableSymbol *LSym = LV->getResolvedSymbol();
+      const VariableSymbol *LSym = sem::getResolvedSymbol(*LV);
       if (LSym && LSym->Type && LSym->Type->isPointer()) {
         if (auto Root = NullablePlace::rootKey(LV)) {
           OnTrue.erasePathsFrom(*Root);
@@ -1408,7 +1439,7 @@ public:
       forgetPaths();
     }
     if (const auto *LV = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
-      const VariableSymbol *Sym = LV->getResolvedSymbol();
+      const VariableSymbol *Sym = sem::getResolvedSymbol(*LV);
       if (Sym && Tracked.count(Sym)) {
         NonNullSet Updated = OnTrue;
         if (classifyRHSNonNull(Node.getRHS(), OnTrue, Tracked))
@@ -1449,21 +1480,22 @@ public:
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
     requireDeref(Node.getBase(), Node.getMethod(),
-                 PossibleNullDereferenceError::Member::Method, Node.getLoc());
+                 PossibleNullDereferenceError::Member::Method,
+                 NullablePlace::location(Node.getBase()));
     sub(Node.getBase());
     // `q.bump()` dereferences `q` as surely as `q.val` does: the receiver is
     // the callee's `self`. Only the field form was checked at first, so a
     // method call on a null `&?T` compiled and faulted. A UFCS call hands the
     // receiver over as an ordinary first argument (`fn total(p: &?Node)`
     // called as `q.total()`), which reads nothing here, unless the callee
-    // takes the struct by value and Codegen loads it (UFCSLoadsReceiver).
-    if (Node.getResolvedCallTarget() &&
-        (!Node.ResolvedViaUFCS || Node.UFCSLoadsReceiver)) {
+    // takes the struct by value and Codegen loads it (ufcsLoadsReceiver()).
+    if (sem::getResolvedCallTarget(Node) &&
+        (!sem::resolvedViaUFCS(Node) || sem::ufcsLoadsReceiver(Node))) {
       if (const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-        const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
+        const VariableSymbol *Sym = sem::getResolvedSymbol(*BaseVar);
         if (Sym && Tracked.count(Sym) && !OnTrue.count(Sym) && DoReport)
           reportUnprovenDereference(Sym, BaseVar->getName(), Node.getMethod(),
-                                    Node.getLoc(), PossibleNullDereferenceError::Member::Method);
+                                    BaseVar->getLoc(), PossibleNullDereferenceError::Member::Method);
       }
     }
     for (const auto &A : Node.getArgs())
@@ -1475,10 +1507,10 @@ public:
     sub(Node.getIndex());
     // Indexing through a raw pointer reads or writes what it points to.
     if (const auto *BaseVar = dynamic_cast<const VariableExprAST *>(Node.getBase())) {
-      const VariableSymbol *Sym = BaseVar->getResolvedSymbol();
+      const VariableSymbol *Sym = sem::getResolvedSymbol(*BaseVar);
       if (Sym && isTrackedRawPointer(Sym) && Tracked.count(Sym) && !OnTrue.count(Sym) &&
           DoReport)
-        reportUnprovenDereference(Sym, BaseVar->getName(), "", Node.getLoc(),
+        reportUnprovenDereference(Sym, BaseVar->getName(), "", BaseVar->getLoc(),
                                   PossibleNullDereferenceError::Member::Field);
     }
   }
@@ -1513,7 +1545,7 @@ public:
   void visitRecoverExpr(RecoverExprAST &Node) override {
     sub(Node.getWrapped());
     sub(Node.getProduceExpr());
-    if (!DoReport || !Node.getBlock() || Node.BlockInCFG)
+    if (!DoReport || !Node.getBlock() || recoverBlockInCFG(Node.getNodeID()))
       return;
     auto BlockCfg = CFGBuilder().buildRegionCFG("recover", Node.getBlock(),
                                                 Node.getLoc());
@@ -1902,7 +1934,7 @@ struct ValuePlace {
 
 std::optional<ValuePlace> valuePlaceOf(const ExprAST *E) {
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
-    const VariableSymbol *Sym = VE->getResolvedSymbol();
+    const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
     if (!Sym || !Sym->Type || isTrackableHandle(Sym) || !isValueAggregate(Sym->Type.get()))
       return std::nullopt;
     return ValuePlace{Sym, "", true, Sym->Type.get()};
@@ -1914,7 +1946,7 @@ std::optional<ValuePlace> valuePlaceOf(const ExprAST *E) {
     Base = valuePlaceOf(FA->getBase());
     Seg = "." + FA->getFieldName();
   } else if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-    if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+    if (sem::indexGetTarget(*AA) || sem::indexSetTarget(*AA))
       return std::nullopt;
     Base = valuePlaceOf(AA->getBase());
     const auto *Num = dynamic_cast<const NumberExprAST *>(AA->getIndex());
@@ -2070,19 +2102,19 @@ std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
     while (const auto *Inner = dynamic_cast<const FieldAccessExprAST *>(Root))
       Root = Inner->getBase();
     if (const auto *RV = dynamic_cast<const VariableExprAST *>(Root)) {
-      const VariableSymbol *RS = RV->getResolvedSymbol();
+      const VariableSymbol *RS = sem::getResolvedSymbol(*RV);
       if (RS && !isTrackableHandle(RS) && RS->Type && !isValueAggregate(RS->Type.get()))
         return RefProvenance::Stack;
     }
     return classifyProvenance(FA->getBase(), Map);
   }
   if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-    if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+    if (sem::indexGetTarget(*AA) || sem::indexSetTarget(*AA))
       return std::nullopt;
     return classifyProvenance(AA->getBase(), Map);
   }
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
-    const VariableSymbol *Sym = VE->getResolvedSymbol();
+    const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
     if (!Sym)
       return std::nullopt;
     if (isTrackableHandle(Sym))
@@ -2107,16 +2139,16 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
     return classifyAddressOfProvenance(AO->getOperand(), Map);
 
   if (const auto *VE = dynamic_cast<const VariableExprAST *>(E))
-    return lookupProv(VE->getResolvedSymbol(), Map);
+    return lookupProv(sem::getResolvedSymbol(*VE), Map);
 
   if (const auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
-    if (FC->isIntrinsic(BareIntrinsic::Heap))
+    if (sem::isIntrinsic(*FC, BareIntrinsic::Heap))
       return RefProvenance::Heap; // FDN-001: always a fresh GC-heap block
     // A function that returns one of its reference parameters unchanged
     // (ResolverFunctionSymbol::ReturnsParam): the result is that argument.
     // Otherwise it is long-lived when no argument reaches this frame
     // (callOutlivesFrame()), else Unknown.
-    const ResolverFunctionSymbol *T = FC->getResolvedCallTarget();
+    const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*FC);
     if (T && T->ReturnsParam >= 0 &&
         static_cast<size_t>(T->ReturnsParam) < FC->getArgs().size())
       return classifyProvenance(FC->getArgs()[T->ReturnsParam].get(), Map);
@@ -2128,7 +2160,7 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
   if (const auto *MC = dynamic_cast<const MethodCallExprAST *>(E)) {
     // Same summary; the receiver is the target's parameter 0 (`self`, or a
     // UFCS function's first parameter), the call's arguments the rest.
-    const ResolverFunctionSymbol *T = MC->getResolvedCallTarget();
+    const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*MC);
     if (!T)
       return std::nullopt;
     if (T->ReturnsParam == 0)
@@ -2157,9 +2189,9 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
   if (dynamic_cast<const FieldAccessExprAST *>(E) ||
       dynamic_cast<const ArrayAccessExprAST *>(E)) {
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E))
-      if (AA->ResolvedIndexGetTarget || AA->ResolvedIndexSetTarget)
+      if (sem::indexGetTarget(*AA) || sem::indexSetTarget(*AA))
         // `l[0]` of a stdlib collection: an element, as for its methods above.
-        return isCollectionCall(AA->ResolvedIndexGetTarget.get())
+        return isCollectionCall(sem::indexGetTarget(*AA).get())
                    ? std::optional<RefProvenance>(RefProvenance::Heap)
                    : std::nullopt;
     if (auto Place = valuePlaceOf(E))
@@ -2178,7 +2210,7 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
 
   if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
     std::optional<RefProvenance> Inner = classifyProvenance(CE->getOperand(), Map);
-    bool ToRawPtr = isRawPointerDest(CE->getDestType());
+    bool ToRawPtr = isRawPointerDest(sem::destType(*CE).get());
     // D23 (§27, absorbed into FDN-002): casting an unsized T[] parameter to
     // a raw pointer loses the type system's only memory of where it
     // aliases -- treat the CAST's own result as Stack (unsafe to let
@@ -2188,7 +2220,7 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
     // information in the first place.
     if (ToRawPtr && Inner == RefProvenance::Param) {
       if (const auto *InnerVE = dynamic_cast<const VariableExprAST *>(CE->getOperand()))
-        if (isUnsizedArrayParam(InnerVE->getResolvedSymbol()))
+        if (isUnsizedArrayParam(sem::getResolvedSymbol(*InnerVE)))
           return RefProvenance::Stack;
     }
     // Every other cast INTO the raw/unsafe-gated pointer world (`to ptr`,
@@ -2252,7 +2284,7 @@ bool isCollectionMutatorCall(const MethodCallExprAST &Node) {
   static const std::unordered_set<std::string> MutatorNames = {
       "push", "set", "put", "add", "enqueue"};
   return MutatorNames.count(Node.getMethod()) &&
-         isCollectionCall(Node.getResolvedCallTarget());
+         isCollectionCall(sem::getResolvedCallTarget(Node));
 }
 
 // Whether Target is a method or operator of a stdlib collection: its first
@@ -2334,6 +2366,9 @@ class EscapeCheckVisitor : public ASTChildWalker {
                    const std::string &SinkDescription) {
     if (!DoReport)
       return;
+    // The value that escapes is the mistake, not the statement it escapes by.
+    if (ValueExpr && ValueExpr->hasSpan())
+      Loc = ValueExpr->getSpan();
     if (isStackish(classifyProvenance(ValueExpr, Map)))
       DanglingReferenceEscapeError(Loc, SinkDescription).raise();
     if (holdsStack(ValueExpr))
@@ -2404,7 +2439,7 @@ public:
 
   void visitVarDecl(VarDeclExprAST &Node) override {
     recurse(Node.getInitializer());
-    const VariableSymbol *Sym = Node.getResolvedSymbol();
+    const VariableSymbol *Sym = sem::getResolvedSymbol(Node);
     if (!Sym || !Node.getInitializer())
       return;
     if (isTrackableHandle(Sym))
@@ -2417,7 +2452,7 @@ public:
       recurse(I.get());
     if (Node.getInitExpr())
       recurse(Node.getInitExpr().get());
-    const VariableSymbol *Sym = Node.ResolvedSymbol.get();
+    const VariableSymbol *Sym = sem::resolvedSymbol(Node).get();
     if (!Sym || !Sym->Type || !isValueAggregate(Sym->Type.get()))
       return;
     if (Node.getInitExpr()) {
@@ -2460,10 +2495,10 @@ public:
       // regardless of the collection's OWN provenance, for the same reason
       // isCollectionMutatorCall() below is unconditional (its backing
       // storage always outlives this one expression). An ordinary built-in
-      // array/fixed-array write (no ResolvedIndexSetTarget) is NOT a sink:
+      // array/fixed-array write (no indexSetTarget()) is NOT a sink:
       // a stack array that never itself escapes is not made unsafe by
       // storing a same-frame reference into it.
-      if (AA->ResolvedIndexSetTarget) {
+      if (sem::indexSetTarget(*AA)) {
         flagIfStack(Node.getRHS(), Node.getLoc(), "pushed into a collection");
         return;
       }
@@ -2481,7 +2516,7 @@ public:
     if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
       // Ordinary reassignment -- TRANSFER, not a sink. (A value variable's
       // whole reassignment is a place store, handled above.)
-      const VariableSymbol *Sym = VE->getResolvedSymbol();
+      const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
       if (Sym && isTrackableHandle(Sym))
         setHandle(Sym, Node.getRHS());
     }
@@ -2503,7 +2538,7 @@ public:
     // struct or array value holding one at a tracked path (`heap(m)` after
     // `m.next = &n`; flagIfStack() looks inside, 2026-10-12).
     if (DoReport) {
-      if (Node.isIntrinsic(BareIntrinsic::Heap) && !Node.getArgs().empty())
+      if (sem::isIntrinsic(Node, BareIntrinsic::Heap) && !Node.getArgs().empty())
         flagIfStack(Node.getArgs()[0].get(), Node.getLoc(), "boxed with heap()");
       // Sink: an error value's payload (`E1::P(&n)`). Codegen copies the
       // fields into a heap block (CodegenErrorVariantConstruct()), which is
@@ -2512,7 +2547,7 @@ public:
       // 2026-10-12, found by turf-fuzz: the reference was read back after
       // the frame died).
       const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
-      if (SC && SC->ResolvedKind == ScopeAccessKind::ErrorVariantConstruct)
+      if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::ErrorVariantConstruct)
         for (const auto &A : Node.getArgs())
           flagIfStack(A.get(), Node.getLoc(), "stored in an error payload");
     }
@@ -2543,10 +2578,25 @@ public:
   void visitRecoverExpr(RecoverExprAST &Node) override {
     recurse(Node.getWrapped());
     recurse(Node.getProduceExpr());
-    if (Node.getBlock() && !Node.BlockInCFG) {
+    if (Node.getBlock() && !recoverBlockInCFG(Node.getNodeID())) {
       ProvMap Before = Map;
       recurse(Node.getBlock());
       Map = Before;
+    }
+  }
+  // Sink (F-1 phase 2, #368): a lambda's environment is a GC-heap block the
+  // function value can carry past this frame, so a capture is a store into a
+  // longer-lived object -- E199, its own code, rather than E086.
+  void visitVariable(VariableExprAST &Node) override {
+    if (!DoReport)
+      return;
+    for (const auto &Read : Node.CaptureReads) {
+      if (!isStackish(classifyProvenance(Read.get(), Map)) && !holdsStack(Read.get()))
+        continue;
+      SourceLocation Loc = Node.hasSpan() ? Node.getSpan() : Node.getLoc();
+      StackReferenceCaptureError(Loc, Read->getName())
+          .withRelated(toSourceLocation(sem::getResolvedSymbol(*Read)->DeclLoc), "declared here")
+          .raise();
     }
   }
   void visitPostfixExpr(PostfixExprAST &Node) override { recurse(Node.getOperand()); }
@@ -2771,8 +2821,8 @@ public:
   void visitFuncDef(FuncDefExprAST &Node) override {
     if (!Node.getTypeParams().empty())
       return; // a template: only its clones are compiled
-    if (!TestAnnotation::isCompileErrorTest(Node) && !Node.TestBodyFailed &&
-        Node.getBodyMut() && Node.getResolvedDef())
+    if (!TestAnnotation::isCompileErrorTest(Node) && !sem::fact(Node, SemanticModel::Fact::TestBodyFailed) &&
+        Node.getBodyMut() && sem::getResolvedDef(Node))
       Functions.push_back(&Node);
     ASTChildWalker::visitFuncDef(Node);
   }
@@ -2806,11 +2856,11 @@ public:
   void visitFuncDef(FuncDefExprAST &Node) override {
     // What Codegen never generates a body for declares nothing either.
     if (!Node.getTypeParams().empty() || TestAnnotation::isCompileErrorTest(Node) ||
-        Node.TestBodyFailed ||
-        (Node.getResolvedDef() && Node.getResolvedDef()->Lowering != LoweredFunction::None))
+        sem::fact(Node, SemanticModel::Fact::TestBodyFailed) ||
+        (sem::getResolvedDef(Node) && sem::getResolvedDef(Node)->Lowering != LoweredFunction::None))
       return;
     Scope S(*this);
-    for (const auto &P : Node.getParams()) declare(P.Name, Node.getLoc());
+    for (const auto &P : sem::params(Node)) declare(P.Name, Node.getLoc());
     visitChild(Node.getBody());
   }
   void visitBlock(BlockExprAST &Node) override {
@@ -2902,10 +2952,13 @@ void runProgramFlowPasses(const std::vector<const ExprAST *> &Decls) {
     try {
       LintExpression(FD->getBodyMut());
       LintFunctionBody(*FD);
-      GlobalCFGs.push_back(CFGBuilder().buildCFG(FD->getSourceName(), FD->getReturnTypePtr(),
-                                                 FD->getBodyMut(), FD->getLoc(),
-                                                 FD->getResolvedDef()->mangledName()));
-      runFunctionFlowPasses(*GlobalCFGs.back(), FD->getName(), FD->getLoc(), {});
+      // The flow diagnostics about a function (a missing return, recursion
+      // with no base case) point at its name.
+      const SourceLocation FnAt = FD->getNameLoc().Line > 0 ? FD->getNameLoc() : FD->getLoc();
+      GlobalCFGs.push_back(CFGBuilder().buildCFG(sem::sourceName(*FD), sem::returnTypePtr(*FD),
+                                                 FD->getBodyMut(), FnAt,
+                                                 sem::getResolvedDef(*FD)->mangledName()));
+      runFunctionFlowPasses(*GlobalCFGs.back(), sem::functionName(*FD), FnAt, {});
     } catch (const RecoverUnwind &) {
     }
     g_recoverActive = SavedRecover;

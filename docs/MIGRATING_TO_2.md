@@ -118,9 +118,8 @@ fn main(): int {
 compile in 1.x. In 2.0 the second file is rejected:
 
 ```text
-── error at line 5, col 5 [E088 · private symbol access]
-
-  I cannot use the type `Point`, which is private to module `util`.
+● I cannot use the type `Point`, which is private to module `util`.
+  error [E088] private symbol access · main.tr:5:5
 ```
 
 **Fix.** Mark the public interface of `util.tr` with `pub`: `pub struct Point`,
@@ -632,8 +631,8 @@ tidied it. Every item here is a compile error in an unmigrated program.
 | `Map.indexOf`, `Set.indexOf` | `index_of` | **E054** (``I cannot find a method named `indexOf` on the struct `map::Map` ``), with the new name as the hint |
 | `Map.tryGet` | `try_get` | **E054** |
 | `import list::list_sort;` and `list_binary_search`, `list_find` | `l.sort(cmp)`, `l.binary_search(x, cmp)`, `l.find(pred)` | **E030** (``I cannot find `list_sort` in the module `list` ``) |
-| `io::write_string(path, s): bool` | `: !void`, fails with `FileError::WriteFailed(path)` | **E066** / **E124** |
-| `fs::mkdir`, `fs::remove_file`, `fs::remove_dir`: `bool` | `!void`, fail with `FsError::MkdirFailed` / `RemoveFileFailed` / `RemoveDirFailed` (each carries the path) | **E124** / **E066** |
+| `io::write_string(path, s): bool` | `: !void`, fails with `FileError::WriteFailed(path)` | **E066** / **E124** / **E057** (`!`) |
+| `fs::mkdir`, `fs::remove_file`, `fs::remove_dir`: `bool` | `!void`, fail with `FsError::MkdirFailed` / `RemoveFileFailed` / `RemoveDirFailed` (each carries the path) | **E124** / **E066** / **E057** (`!`) |
 | `os::set_env(...): bool` | `!void`, fails with `OsError::SetEnvFailed(name)` | type error where the `bool` was used |
 | `http::Server.listener`, `.routes` | private | **E088** |
 
@@ -674,7 +673,7 @@ wrappers were for `List<int>` only.
 `false` now fails as an error value, and the caller handles it with `recover`. The
 old test:
 
-<!-- doc-example: fails E124 -->
+<!-- doc-example: fails E057 -->
 ```turflang
 import io;
 import fs;
