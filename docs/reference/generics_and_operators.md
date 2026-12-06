@@ -557,7 +557,12 @@ fn main(): int {
 }
 ```
 
-A method can declare further type parameters of its own alongside the struct's,
+A method that names every one of the struct's type parameters binds them by
+name. One that does not binds its leading type parameters to the struct's by
+position: in `fn<U> Wrap.pick(other: U): U` on `struct Wrap<T>`, `U` is
+`Wrap`'s `T`, so on a `Wrap<int>` the method takes and returns an `int`.
+
+A method can declare further type parameters of its own after the struct's,
 and a method on a non-generic struct can be generic too. Each is inferred from
 the method's arguments:
 

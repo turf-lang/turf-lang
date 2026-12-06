@@ -328,7 +328,8 @@ struct Box<T> {
 
 Every method on a generic struct repeats the struct's type parameters
 after `fn`. Omitting them is `E138` (`` `Box` is generic, so its method `get` must declare the type parameters too ``: declare it
-as `fn<T> Box.get(...)`):
+as `fn<T> Box.get(...)`). A method that does not name them all binds its
+leading type parameters to the struct's by position:
 
 ```turflang
 struct Box<T> {

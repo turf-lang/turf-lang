@@ -648,7 +648,7 @@ fn main(): int {
 
 ### What may be deferred
 
-A deferred statement is a single statement: a call, an assignment, a loop. A loop or other statement that ends in a `}` takes a `;` after it. A block (`defer { ... }`) or a declaration (`defer mut q: int = 3;`) is a syntax error.
+A deferred statement is a single statement: a call, an assignment, a loop. A loop or other statement that ends in a `}` takes a `;` after it. A block (`defer { ... }`) or a declaration (`defer mut q: int = 3;`) is a syntax error, and so is a `defer` of a `defer` (`defer defer x = 1;`, E103): the deferred statement runs while its block is already leaving, too late to register another. The compiler's fix removes the second `defer`. A loop inside a deferred statement may use `defer` in its own body, which runs at the end of each of its iterations.
 
 A deferred statement **cannot jump out of itself**. `return`, `break` and `continue` aimed at something outside the `defer` are error E083 (`` I cannot let a deferred statement `return` ``), and `try` is error E095, because a defer runs while the function is already leaving and has nowhere to go:
 
