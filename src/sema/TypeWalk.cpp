@@ -316,4 +316,20 @@ SubstMap structTypeArgSubst(const TurfStructType &STy,
   return Subst;
 }
 
+std::vector<size_t> methodStructParamSlots(const std::vector<std::string> &StructParams,
+                                           const std::vector<std::string> &MethodParams) {
+  std::vector<size_t> Slots(StructParams.size());
+  bool NamesAll = !StructParams.empty();
+  for (size_t J = 0; J < StructParams.size() && NamesAll; ++J) {
+    auto It = std::find(MethodParams.begin(), MethodParams.end(), StructParams[J]);
+    NamesAll = It != MethodParams.end();
+    if (NamesAll)
+      Slots[J] = static_cast<size_t>(It - MethodParams.begin());
+  }
+  if (!NamesAll)
+    for (size_t J = 0; J < Slots.size(); ++J)
+      Slots[J] = J;
+  return Slots;
+}
+
 } // namespace TypeWalk

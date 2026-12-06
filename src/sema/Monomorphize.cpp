@@ -479,10 +479,11 @@ buildDeclRegistry(const std::vector<std::unique_ptr<ExprAST>> &PrePassASTs) {
   return Registry;
 }
 
-/// TYPE-002 (S14a, extended S15/D6): the number of type parameters struct
-/// @p Name declares in its OWN `<...>` list, found anywhere in
+/// TYPE-002 (S14a, extended S15/D6): the type parameters struct @p Name
+/// declares in its OWN `<...>` list (their names since issue #399, so `self`
+/// can be typed by TypeWalk::methodStructParamSlots()), found anywhere in
 /// @p PrePassASTs (top level or inside an imported module's body); 0 if
-/// @p Name isn't declared generic (or isn't found at all) -- used to decide
+/// @p Name isn't declared generic (or isn't found at all), empty -- used to decide
 /// whether a self-bound clone's `self` parameter needs GenericType wrapping
 /// (cloneAndSubstituteSelfBound()'s own doc comment: `> 0` is the old
 /// isKnownGenericStructName() boolean) AND, when it does, exactly how many
@@ -500,10 +501,10 @@ buildDeclRegistry(const std::vector<std::unique_ptr<ExprAST>> &PrePassASTs) {
 /// `Box*`, since wrapping it as `GenericType("Box", [int])*` would be
 /// wrapping a non-generic struct's name with an unrelated type argument
 /// that has nothing to do with Box itself).
-size_t genericStructOwnTypeParamCount(
+std::vector<std::string> genericStructOwnTypeParams(
     const std::string &Name,
     const std::vector<std::unique_ptr<ExprAST>> &PrePassASTs) {
-  size_t Count = 0;
+  std::vector<std::string> Params;
   bool Found = false;
   std::function<void(const std::vector<std::unique_ptr<ExprAST>> &)> Walk =
       [&](const std::vector<std::unique_ptr<ExprAST>> &Nodes) {
@@ -511,7 +512,7 @@ size_t genericStructOwnTypeParamCount(
     for (const auto &N : Nodes) {
       if (auto *SD = dynamic_cast<StructDeclExprAST *>(N.get())) {
         if (SD->getName() == Name) {
-          Count = SD->getTypeParams().size();
+          Params = SD->getTypeParams();
           Found = true;
           return;
         }
@@ -523,7 +524,7 @@ size_t genericStructOwnTypeParamCount(
     }
   };
   Walk(PrePassASTs);
-  return Count;
+  return Params;
 }
 
 /// Shared tail of both drain paths, once the caller has produced a clone
@@ -1096,20 +1097,21 @@ namespace {
 /// assumptions* -- the fix there was to exclude constructors entirely,
 /// since S12a predates S13a's per-instantiation struct layout; S14a's job
 /// is to stop excluding them now that the layout exists).
-/// @param StructOwnParamCount how many of @p Request.TypeArgs's LEADING
-///        entries are the STRUCT's own type arguments (self becomes
-///        `StructName<Request.TypeArgs[0, StructOwnParamCount)>*`) -- 0
+/// @param StructOwnParams the STRUCT's own type parameters. Which entries
+///        of @p Request.TypeArgs are its arguments (self becomes
+///        `StructName<those>*`) is TypeWalk::methodStructParamSlots()'s
+///        answer, the rule the TypeChecker binds them by -- empty
 ///        means the struct isn't itself generic, so self stays a bare
 ///        `StructName*` even if @p Request.TypeArgs is non-empty (the
 ///        METHOD's own type parameters, unified against its call
-///        arguments -- see genericStructOwnTypeParamCount()'s own doc
+///        arguments -- see genericStructOwnTypeParams()'s own doc
 ///        comment for why these need to be told apart, and D6/S15 for why
 ///        a non-zero count can still be SMALLER than Request.TypeArgs.size()
 ///        -- a method redeclaring the struct's own parameter(s) alongside
 ///        ones of its own, e.g. `fn<T, U> Wrap.pick(other: U): U`).
 std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
     FuncDefExprAST *Template, const InstantiationRequest &Request,
-    size_t StructOwnParamCount) {
+    const std::vector<std::string> &StructOwnParams) {
   std::unordered_map<std::string, TurfTypePtr> Subst;
   const auto &TypeParams = Template->getTypeParams();
   for (size_t i = 0; i < TypeParams.size() && i < Request.TypeArgs.size(); ++i)
@@ -1130,22 +1132,32 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
   TurfTypePtr Ret = substituteConcreteTypes(sem::returnTypePtr(*Template), Subst);
   substituteTypesInBody(Clone->getBody(), Subst);
 
-  if (StructOwnParamCount > 0 && !Params.empty() && Params[0].Name == "self") {
+  if (!StructOwnParams.empty() && !Params.empty() && Params[0].Name == "self") {
     const std::string &DK = Request.DeclKey; // "StructName.Method"/"StructName.new"
     size_t Dot = DK.find('.');
     std::string StructName = Dot == std::string::npos ? DK : DK.substr(0, Dot);
     // TYPE-002 (S15/D6): self must wrap ONLY the struct's own type
-    // arguments -- Request.TypeArgs[0, StructOwnParamCount) -- never the
-    // full request, which can carry MORE entries when the method declares
-    // type parameters of its own beyond the struct's (`fn<T, U>
-    // Wrap.pick(other: U): U`, StructOwnParamCount == 1, Request.TypeArgs
-    // == [T's value, U's value]). Wrapping self as `Wrap<T,U>*` would name
+    // arguments, never the full request, which can carry MORE entries when
+    // the method declares type parameters of its own beyond the struct's
+    // (`fn<T, U> Wrap.pick(other: U): U`: one struct parameter,
+    // Request.TypeArgs == [T's value, U's value]). Wrapping self as `Wrap<T,U>*` would name
     // an instantiation drainStructRequests() never registers (it only ever
     // uses the STRUCT's own args) -- self's per-instantiation struct
     // lookup would miss entirely.
-    size_t N = std::min(StructOwnParamCount, Request.TypeArgs.size());
-    std::vector<TurfTypePtr> StructOwnArgs(Request.TypeArgs.begin(),
-                                           Request.TypeArgs.begin() + N);
+    // Issue #399: which of them is the struct's follows the TypeChecker's
+    // rule, not the order the method lists them in. `fn<U, T> Wrap.both` on
+    // a `Wrap<int>` has TypeArgs [U's, int]; taking the leading one made self
+    // a `Wrap<string>*` while the call had type-checked with T = int.
+    const auto Slots = TypeWalk::methodStructParamSlots(StructOwnParams, TypeParams);
+    std::vector<TurfTypePtr> StructOwnArgs;
+    for (size_t J = 0; J < Slots.size(); ++J) {
+      // A method with fewer parameters than its struct was recorded with
+      // the struct's own arguments (TypeCheckerCall.cpp), by position.
+      size_t From = Slots[J] < TypeParams.size() ? Slots[J] : J;
+      if (From >= Request.TypeArgs.size())
+        break;
+      StructOwnArgs.push_back(Request.TypeArgs[From]);
+    }
     // DeclKey's struct part is the receiver's TypeIdentity (the Resolver
     // renamed the method in Pass 1b, FDN-003); a GenericType's base is one.
     auto SelfInner = TypeTable::generic(StructName, std::move(StructOwnArgs));
@@ -1227,16 +1239,16 @@ bool drainMethodRequests(
     // RECEIVER's own GenericType (struct is generic -- self needs
     // GenericType wrapping) OR from the METHOD's own type parameters,
     // unified against its call arguments, on a struct that ISN'T generic
-    // (self stays bare) -- see genericStructOwnTypeParamCount()'s own doc
+    // (self stays bare) -- see genericStructOwnTypeParams()'s own doc
     // comment for the full story. DeclKey is "StructName.MethodName"
     // either way.
     {
       const std::string &DK = Entry.Request.DeclKey;
       size_t Dot = DK.find('.');
       std::string StructName = Dot == std::string::npos ? DK : DK.substr(0, Dot);
-      size_t StructOwnParamCount = genericStructOwnTypeParamCount(StructName, PrePassASTs);
+      const auto StructOwnParams = genericStructOwnTypeParams(StructName, PrePassASTs);
 
-      auto ClonedUP = cloneAndSubstituteSelfBound(Template, Entry.Request, StructOwnParamCount);
+      auto ClonedUP = cloneAndSubstituteSelfBound(Template, Entry.Request, StructOwnParams);
       auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
 
       auto ClonedSymbol = finishInstantiation(Template, Clone, std::move(ClonedUP),
@@ -1353,14 +1365,14 @@ bool drainConstructorRequests(
     // itself is declared generic. Most of the time the two coincide by
     // NAMING CONVENTION (`struct Box<T> { ... } fn<T> Box.new(v: T)`
     // reuses "T" for both), but self must only be GenericType-wrapped when
-    // Box ACTUALLY is one -- see genericStructOwnTypeParamCount()'s own doc
+    // Box ACTUALLY is one -- see genericStructOwnTypeParams()'s own doc
     // comment.
     const std::string &DK = Entry.Request.DeclKey;
     size_t Dot = DK.find('.');
     std::string StructName = Dot == std::string::npos ? DK : DK.substr(0, Dot);
-    size_t StructOwnParamCount = genericStructOwnTypeParamCount(StructName, PrePassASTs);
+    const auto StructOwnParams = genericStructOwnTypeParams(StructName, PrePassASTs);
 
-    auto ClonedUP = cloneAndSubstituteSelfBound(Template, Entry.Request, StructOwnParamCount);
+    auto ClonedUP = cloneAndSubstituteSelfBound(Template, Entry.Request, StructOwnParams);
     auto *Clone = static_cast<FuncDefExprAST *>(ClonedUP.get());
 
     auto ClonedSymbol = finishInstantiation(Template, Clone, std::move(ClonedUP),
