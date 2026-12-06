@@ -2546,23 +2546,26 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         if (ReceiverGT)
           Subst = TypeWalk::structTypeArgSubst(*STy, ReceiverGT->getTypeArgs(),
                                                isRegisteredTypeName);
-        // A method that names every type parameter of its struct binds them by
-        // name; one that does not (`fn<U> Wrap.pick(other: U)` on a
-        // `Wrap<int>`) binds its leading ones by position, U to int, the
-        // pairing Monomorphize's cloneAndSubstituteSelfBound() makes.
+        // Which of the method's type parameters stand for the struct's:
+        // TypeWalk::methodStructParamSlots(), the rule Monomorphize's
+        // cloneAndSubstituteSelfBound() also types `self` by (issue #399). A
+        // method that names every one binds them by name; one that does not
+        // (`fn<U> Wrap.pick(other: U)` on a `Wrap<int>`) binds its leading
+        // ones by position, U to int. A method with fewer parameters than its
+        // struct keeps the struct's own names for the rest.
         auto SubstFor = [&](const ResolverFunctionSymbol *C) {
-          if (!ReceiverGT || C->TypeParams.size() < ReceiverGT->getTypeArgs().size())
+          const auto &StructParams = STy->getTypeParams();
+          if (!ReceiverGT || StructParams.empty())
             return Subst;
-          bool NamesAll = !Subst.empty();
-          for (const auto &KV : Subst)
-            NamesAll &= std::find(C->TypeParams.begin(), C->TypeParams.end(), KV.first) !=
-                        C->TypeParams.end();
-          if (NamesAll)
-            return Subst;
-          std::unordered_map<std::string, TurfTypePtr> Positional;
-          for (size_t I = 0; I < ReceiverGT->getTypeArgs().size(); ++I)
-            Positional[C->TypeParams[I]] = ReceiverGT->getTypeArgs()[I];
-          return Positional;
+          const auto &Args = ReceiverGT->getTypeArgs();
+          std::unordered_map<std::string, TurfTypePtr> Bound;
+          if (C->TypeParams.size() < StructParams.size())
+            Bound = Subst;
+          const auto Slots = TypeWalk::methodStructParamSlots(StructParams, C->TypeParams);
+          for (size_t J = 0; J < Slots.size() && J < Args.size(); ++J)
+            if (Slots[J] < C->TypeParams.size())
+              Bound[C->TypeParams[Slots[J]]] = Args[J];
+          return Bound;
         };
 
         // Arity: struct methods have `self` as first param, user args = arity - 1 (unless static)
@@ -2887,7 +2890,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
                   // sources CombinedSubst is assembled from, so every name
                   // in Best->TypeParams is expected to be present).
                   std::vector<TurfTypePtr> MethodTypeArgs = TypeArgsCopy;
-                  if (Best->TypeParams.size() > TypeArgsCopy.size()) {
+                  // `>=`, not `>`: a method with exactly as many
+                  // parameters as its struct may list them in another order
+                  // (`fn<V, K> M.f` on `M<K, V>`), and the clone pairs these
+                  // with ITS order, not the struct's (issue #399).
+                  if (Best->TypeParams.size() >= TypeArgsCopy.size()) {
                     std::vector<TurfTypePtr> Extended;
                     Extended.reserve(Best->TypeParams.size());
                     bool AllFound = true;

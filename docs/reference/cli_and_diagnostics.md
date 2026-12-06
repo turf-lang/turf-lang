@@ -594,7 +594,7 @@ Top to bottom:
    A note that lists a function's signature (`Note: candidate: f(s: string): int · other.tr:2:4`) already shows its code and has no source line. Past the first five, a note is its line of words only.
 6. An optional **hint**: one line saying how to fix it.
 7. An optional **`Fix:`**, the corrected line (see [Fixes](#fixes)).
-8. With `--smart`, the model's suggestion, below everything the compiler said (see [`--smart`](#smart)).
+8. With `--smart`, the model's suggestion, below everything the compiler said (see [`--smart`](#--smart)).
 9. A last line, when the diagnostic has a code: `More: turf explain E0NN`. For the codes that most need reading in full, it is `Read this one in full before you patch it: turf explain E0NN`.
 
 In a terminal the parts have their own colours: the severity (red for an error, amber for a warning), names from your code in a warm colour of their own, green for a hint and a fix, blue for a note, violet for the model's suggestion, and grey for the gutter and the code line. A terminal that reports 256 colours (`COLORTERM`, a `TERM` ending in `-256color`) gets the full palette, any other the 16-colour one. Output that is not a terminal has no colour at all (see `--color`).
