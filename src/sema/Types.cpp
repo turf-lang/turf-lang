@@ -26,6 +26,11 @@
 #include "sema/Types.h"
 #include "sema/TypeWalk.h" // SMP-002: shared containsOpenParam() walker
 
+#include <algorithm>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+
 // ─── Primitive singleton accessors ────────────────────────────────────────────
 //
 // Each function returns a stable shared_ptr whose lifetime is the process.
@@ -114,7 +119,151 @@ const TurfType *getArrayElementType(const TurfType *T) {
  * @return TurfTypePtr A shared pointer to the newly created ArrayType.
  */
 TurfTypePtr makeArrayType(TurfTypePtr ElemType, int Size) {
-  return std::make_shared<ArrayType>(std::move(ElemType), Size);
+  return TypeTable::array(std::move(ElemType), Size);
+}
+
+// ─── TypeTable (F-S3b) ───────────────────────────────────────────────────────
+
+namespace {
+// The structure of a type as a string: a kind tag, then each part -- a name
+// length-prefixed, a number, or a part type's address (the one object for
+// that part's structure, when it was built here).
+class StructureKey {
+  std::string S;
+
+public:
+  explicit StructureKey(char Kind) { S.push_back(Kind); }
+  StructureKey &name(const std::string &N) {
+    S += std::to_string(N.size());
+    S.push_back(':');
+    S += N;
+    return *this;
+  }
+  StructureKey &number(long long V) {
+    S += std::to_string(V);
+    S.push_back(';');
+    return *this;
+  }
+  StructureKey &part(const TurfTypePtr &T) {
+    S += std::to_string(reinterpret_cast<std::uintptr_t>(T.get()));
+    S.push_back(',');
+    return *this;
+  }
+  std::string take() { return std::move(S); }
+};
+
+std::mutex &tableMutex() {
+  static std::mutex M;
+  return M;
+}
+std::unordered_map<std::string, std::weak_ptr<TurfType>> &table() {
+  static auto *T = new std::unordered_map<std::string, std::weak_ptr<TurfType>>();
+  return *T;
+}
+
+// The one type of this structure: the live one, else @p Build's. A part's
+// address in the key stays that part's for as long as the entry is live,
+// because the type holds its parts.
+template <class T, class BuildFn>
+std::shared_ptr<T> intern(StructureKey Key, BuildFn Build) {
+  std::lock_guard<std::mutex> Lock(tableMutex());
+  auto &Slot = table()[Key.take()];
+  if (auto Live = Slot.lock())
+    return std::static_pointer_cast<T>(Live);
+  std::shared_ptr<T> Made = Build();
+  Slot = Made;
+  // Drop the entries of types nobody holds any more, now and then, so a
+  // long-lived process (turf-lsp) does not keep a key for each one.
+  static size_t NextSweep = 4096;
+  if (table().size() >= NextSweep) {
+    for (auto It = table().begin(); It != table().end();)
+      It = It->second.expired() ? table().erase(It) : std::next(It);
+    NextSweep = std::max<size_t>(4096, table().size() * 2);
+  }
+  return Made;
+}
+} // namespace
+
+std::shared_ptr<NamedType> TypeTable::named(std::string Identity) {
+  return intern<NamedType>(StructureKey('N').name(Identity), [&] {
+    return std::make_shared<NamedType>(TypeTableKey(), std::move(Identity));
+  });
+}
+
+std::shared_ptr<GenericType> TypeTable::generic(std::string Base, std::vector<TurfTypePtr> Args) {
+  StructureKey Key('G');
+  Key.name(Base).number(static_cast<long long>(Args.size()));
+  for (const auto &A : Args)
+    Key.part(A);
+  return intern<GenericType>(std::move(Key), [&] {
+    return std::make_shared<GenericType>(TypeTableKey(), std::move(Base), std::move(Args));
+  });
+}
+
+TurfTypePtr TypeTable::array(TurfTypePtr Element, int Size) {
+  return intern<ArrayType>(StructureKey('A').part(Element).number(Size), [&] {
+    return std::make_shared<ArrayType>(TypeTableKey(), std::move(Element), Size);
+  });
+}
+
+TurfTypePtr TypeTable::arrayOfSizeParam(TurfTypePtr Element, std::string SizeParam) {
+  return intern<ArrayType>(StructureKey('S').part(Element).name(SizeParam), [&] {
+    return std::make_shared<ArrayType>(TypeTableKey(), std::move(Element), std::move(SizeParam));
+  });
+}
+
+TurfTypePtr TypeTable::pointer(TurfTypePtr Pointee) {
+  return intern<TurfPointerType>(StructureKey('P').part(Pointee), [&] {
+    return std::make_shared<TurfPointerType>(TypeTableKey(), std::move(Pointee));
+  });
+}
+
+TurfTypePtr TypeTable::reference(TurfTypePtr Pointee) {
+  return intern<TurfReferenceType>(StructureKey('R').part(Pointee), [&] {
+    return std::make_shared<TurfReferenceType>(TypeTableKey(), std::move(Pointee));
+  });
+}
+
+TurfTypePtr TypeTable::nullableReference(TurfTypePtr Pointee) {
+  return intern<TurfNullableReferenceType>(StructureKey('Q').part(Pointee), [&] {
+    return std::make_shared<TurfNullableReferenceType>(TypeTableKey(), std::move(Pointee));
+  });
+}
+
+std::shared_ptr<FuncType> TypeTable::function(TurfTypePtr Return, std::vector<TurfTypePtr> Params) {
+  StructureKey Key('F');
+  Key.part(Return).number(static_cast<long long>(Params.size()));
+  for (const auto &P : Params)
+    Key.part(P);
+  return intern<FuncType>(std::move(Key), [&] {
+    return std::make_shared<FuncType>(TypeTableKey(), std::move(Return), std::move(Params));
+  });
+}
+
+TurfTypePtr TypeTable::errorUnion(TurfTypePtr Success) {
+  return intern<TurfErrorUnionType>(StructureKey('E').part(Success), [&] {
+    return std::make_shared<TurfErrorUnionType>(TypeTableKey(), std::move(Success));
+  });
+}
+
+TurfTypePtr TypeTable::param(std::string Name) {
+  return intern<TurfGenericParamType>(StructureKey('T').name(Name), [&] {
+    return std::make_shared<TurfGenericParamType>(TypeTableKey(), std::move(Name));
+  });
+}
+
+TurfTypePtr TypeTable::sizeValue(int Value) {
+  return intern<TurfSizeValueType>(StructureKey('V').number(Value), [&] {
+    return std::make_shared<TurfSizeValueType>(TypeTableKey(), Value);
+  });
+}
+
+std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity) {
+  return TypeTable::named(std::move(Identity));
+}
+
+std::shared_ptr<GenericType> GenericType::withTypeArgs(std::vector<TurfTypePtr> NewArgs) const {
+  return TypeTable::generic(BaseName, std::move(NewArgs));
 }
 
 // ─── Type coercion helper ───────────────────────────────────────────────────

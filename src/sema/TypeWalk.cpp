@@ -89,7 +89,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     TurfTypePtr NewPointee = substitute(RT->getPointee(), Subst);
     return NewPointee == RT->getPointee()
               ? Ty
-              : std::make_shared<TurfReferenceType>(NewPointee);
+              : TypeTable::reference(NewPointee);
   }
   // Same bug class, same fix, for `&?T` -- TurfNullableReferenceType is a
   // SIBLING of TurfReferenceType (both direct TurfPointerType subclasses,
@@ -98,13 +98,13 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     TurfTypePtr NewPointee = substitute(NRT->getPointee(), Subst);
     return NewPointee == NRT->getPointee()
               ? Ty
-              : std::make_shared<TurfNullableReferenceType>(NewPointee);
+              : TypeTable::nullableReference(NewPointee);
   }
   if (const auto *PT = dynamic_cast<const TurfPointerType *>(Ty.get())) {
     TurfTypePtr NewPointee = substitute(PT->getPointee(), Subst);
     return NewPointee == PT->getPointee()
               ? Ty
-              : std::make_shared<TurfPointerType>(NewPointee);
+              : TypeTable::pointer(NewPointee);
   }
   if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get())) {
     TurfTypePtr NewElem = substitute(AT->getElementTypePtr(), Subst);
@@ -116,7 +116,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
           return makeArrayType(NewElem, SV->getValue());
       return NewElem == AT->getElementTypePtr()
                  ? Ty
-                 : std::make_shared<ArrayType>(NewElem, AT->getSizeParam());
+                 : TypeTable::arrayOfSizeParam(NewElem, AT->getSizeParam());
     }
     return NewElem == AT->getElementTypePtr()
               ? Ty
@@ -139,7 +139,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     TurfTypePtr NewSuccess = substitute(EU->getSuccessTypePtr(), Subst);
     return NewSuccess == EU->getSuccessTypePtr()
               ? Ty
-              : std::make_shared<TurfErrorUnionType>(NewSuccess);
+              : TypeTable::errorUnion(NewSuccess);
   }
   // A callback parameter's own signature (`cmp: fn(T, T): int`) -- each
   // parameter position and the return type recurse the same way every
@@ -154,7 +154,7 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     }
     TurfTypePtr NewRet = substitute(FT->getReturnType(), Subst);
     Changed |= (NewRet != FT->getReturnType());
-    return Changed ? std::make_shared<FuncType>(std::move(NewRet),
+    return Changed ? TypeTable::function(std::move(NewRet),
                                                 std::move(NewParams))
                    : Ty;
   }
@@ -183,7 +183,7 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
       // nothing: its length is not known until run time.
       if (PArr->hasSymbolicSize() && AArr->getSize() > 0)
         Subst.emplace(PArr->getSizeParam(),
-                      std::make_shared<TurfSizeValueType>(AArr->getSize()));
+                      TypeTable::sizeValue(AArr->getSize()));
       unify(PArr->getElementTypePtr(), AArr->getElementTypePtr(), Subst);
     }
     return;

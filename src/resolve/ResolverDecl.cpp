@@ -690,19 +690,19 @@ bool namesTypeParam(const std::vector<std::string> &TypeParams, const std::strin
 TurfTypePtr pointerLike(const PointerTypeRepr &P, TurfTypePtr Pointee) {
   switch (P.which()) {
   case PointerTypeRepr::Which::Reference:
-    return std::make_shared<TurfReferenceType>(std::move(Pointee));
+    return TypeTable::reference(std::move(Pointee));
   case PointerTypeRepr::Which::NullableReference:
-    return std::make_shared<TurfNullableReferenceType>(std::move(Pointee));
+    return TypeTable::nullableReference(std::move(Pointee));
   case PointerTypeRepr::Which::Raw:
     break;
   }
-  return std::make_shared<TurfPointerType>(std::move(Pointee));
+  return TypeTable::pointer(std::move(Pointee));
 }
 
 // The same array as @p A (its size, or its size parameter) of @p Element.
 TurfTypePtr arrayLike(const ArrayTypeRepr &A, TurfTypePtr Element) {
   if (!A.sizeParam().empty())
-    return std::make_shared<ArrayType>(std::move(Element), A.sizeParam());
+    return TypeTable::arrayOfSizeParam(std::move(Element), A.sizeParam());
   return makeArrayType(std::move(Element), A.size());
 }
 } // namespace
@@ -721,7 +721,7 @@ TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Cont
   case TypeRepr::Kind::Builtin:
     return lowerSyntax(R);
   case TypeRepr::Kind::Param:
-    return std::make_shared<TurfGenericParamType>(reprAs<ParamTypeRepr>(R)->name());
+    return TypeTable::param(reprAs<ParamTypeRepr>(R)->name());
   case TypeRepr::Kind::Named: {
     const auto *N = reprAs<NamedTypeRepr>(R);
     std::vector<TurfTypePtr> Args;
@@ -729,15 +729,15 @@ TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Cont
       Args.push_back(Again(A));
     auto Build = [&](const std::string &Name) -> TurfTypePtr {
       if (N->isGeneric())
-        return std::make_shared<GenericType>(Name, std::move(Args));
-      return std::make_shared<NamedType>(Name);
+        return TypeTable::generic(Name, std::move(Args));
+      return TypeTable::named(Name);
     };
     if (Already)
       if (auto It = Already->find(R); It != Already->end())
         return Build(It->second);
     if (N->module().empty() && namesTypeParam(Skip, N->name())) {
       if (!N->isGeneric() && namesTypeParam(Open, N->name()))
-        return std::make_shared<TurfGenericParamType>(N->name());
+        return TypeTable::param(N->name());
       return Build(N->name());
     }
     // Spellings that are never a user type, whatever module they appear in.
@@ -766,10 +766,10 @@ TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Cont
     std::vector<TurfTypePtr> Params;
     for (const auto &P : F->params())
       Params.push_back(Again(P));
-    return std::make_shared<FuncType>(Again(F->returnType()), std::move(Params));
+    return TypeTable::function(Again(F->returnType()), std::move(Params));
   }
   case TypeRepr::Kind::ErrorUnion:
-    return std::make_shared<TurfErrorUnionType>(Again(reprAs<ErrorUnionTypeRepr>(R)->success()));
+    return TypeTable::errorUnion(Again(reprAs<ErrorUnionTypeRepr>(R)->success()));
   }
   return nullptr;
 }
@@ -952,7 +952,7 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
     for (const auto &P : F->params())
       Params.push_back(resolveWritten(P.get(), Loc, TypeParams, false, Already));
     TurfTypePtr Ret = resolveWritten(F->returnType().get(), Loc, TypeParams, false, Already);
-    return Rewrap(std::make_shared<FuncType>(std::move(Ret), std::move(Params)));
+    return Rewrap(TypeTable::function(std::move(Ret), std::move(Params)));
   }
 
   const auto *N = reprAs<NamedTypeRepr>(Base);
@@ -980,11 +980,11 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
     if (!OwnTypeParam && Id && !checkTypeArgumentCount(*Id, N->args().size(), Loc)) {
       for (const auto &A : N->args())
         Args.push_back(Silent(A.get()));
-      return Rewrap(std::make_shared<GenericType>(BaseName, std::move(Args)));
+      return Rewrap(TypeTable::generic(BaseName, std::move(Args)));
     }
     for (const auto &A : N->args())
       Args.push_back(resolveWritten(A.get(), Loc, TypeParams, false, Already));
-    return Rewrap(std::make_shared<GenericType>(BaseName, std::move(Args)));
+    return Rewrap(TypeTable::generic(BaseName, std::move(Args)));
   }
 
   // A plain name. Visibility (FDN-003 wording of the pre-existing rule): a
@@ -994,12 +994,12 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
   // grants qualified access (`Module::Type`) but not bare access, exactly
   // mirroring bare function-call visibility.
   if (OwnTypeParam)
-    return Rewrap(std::make_shared<TurfGenericParamType>(N->name()));
+    return Rewrap(TypeTable::param(N->name()));
   if (knownPrimitiveTypeNames().count(N->name()))
-    return Rewrap(std::make_shared<NamedType>(N->name()));
+    return Rewrap(TypeTable::named(N->name()));
   if (auto Id = ResolvedBefore(N)) {
     rejectBareGeneric(*Id, Loc, AllowBareGeneric);
-    return Rewrap(std::make_shared<NamedType>(*Id));
+    return Rewrap(TypeTable::named(*Id));
   }
   // Candidates cover every name accepted here, not just struct names -- a
   // primitive typo ("itn") gets a suggestion too -- and the enclosing
@@ -1016,9 +1016,9 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
   Candidates.insert(Candidates.end(), TypeParams.begin(), TypeParams.end());
   if (auto Id = resolveSpellingOrReport(N->module(), N->name(), Candidates, Loc)) {
     rejectBareGeneric(*Id, Loc, AllowBareGeneric);
-    return Rewrap(std::make_shared<NamedType>(*Id));
+    return Rewrap(TypeTable::named(*Id));
   }
-  return Rewrap(std::make_shared<NamedType>(N->name()));
+  return Rewrap(TypeTable::named(N->name()));
 }
 
 // A resolved type (a monomorphized clone's, or a duplicate declaration's

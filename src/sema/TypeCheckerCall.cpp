@@ -309,7 +309,7 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
       Params.push_back(substituteReturnType(P.Type, Written));
-    FromWritten = std::make_shared<FuncType>(
+    FromWritten = TypeTable::function(
         Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Written) : nullptr,
         std::move(Params));
     if (Want && !FromWritten->isEquivalent(Want)) {
@@ -355,7 +355,7 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
       Params.push_back(substituteReturnType(P.Type, Subst));
-    Got = std::make_shared<FuncType>(
+    Got = TypeTable::function(
         Ref.ReturnType ? substituteReturnType(Ref.ReturnType, Subst) : nullptr,
         std::move(Params));
     Fits = Got->isEquivalent(Want);
@@ -951,7 +951,7 @@ void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
       return;
     Args.push_back(It->second);
   }
-  auto Built = std::make_shared<GenericType>(SC->getLeftName(), std::move(Args));
+  auto Built = TypeTable::generic(SC->getLeftName(), std::move(Args));
   noteConstructed(&Node, Built);
   sem::setConstructedType(Node, sem::constructedType(Node), /*Inferred=*/true);
   setType(&Node, Built);
@@ -1219,7 +1219,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           setType(&Node, nullptr);
           return;
         }
-        setType(&Node, std::make_shared<TurfPointerType>(TurfVoid()));
+        setType(&Node, TypeTable::pointer(TurfVoid()));
         return;
       }
 
@@ -1280,7 +1280,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
           setType(&Node, nullptr);
           return;
         }
-        setType(&Node, std::make_shared<TurfReferenceType>(ArgTy));
+        setType(&Node, TypeTable::reference(ArgTy));
         return;
       }
 
@@ -3617,9 +3617,9 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   if (Node.getRightName() == "COUNT") {
     setType(&Node, TurfInt());
   } else if (Node.getRightName() == "VALUES") {
-    setType(&Node, std::make_shared<TurfPointerType>(ET));
+    setType(&Node, TypeTable::pointer(ET));
   } else if (Node.getRightName() == "NAMES") {
-    setType(&Node, std::make_shared<TurfPointerType>(TurfString()));
+    setType(&Node, TypeTable::pointer(TurfString()));
   } else {
     setType(&Node, ET);
   }

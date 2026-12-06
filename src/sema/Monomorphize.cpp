@@ -1148,8 +1148,8 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
                                            Request.TypeArgs.begin() + N);
     // DeclKey's struct part is the receiver's TypeIdentity (the Resolver
     // renamed the method in Pass 1b, FDN-003); a GenericType's base is one.
-    auto SelfInner = std::make_shared<GenericType>(StructName, std::move(StructOwnArgs));
-    Params[0].Type = std::make_shared<TurfPointerType>(std::move(SelfInner));
+    auto SelfInner = TypeTable::generic(StructName, std::move(StructOwnArgs));
+    Params[0].Type = TypeTable::pointer(std::move(SelfInner));
   }
   sem::setResolvedSignature(*Clone, std::move(Params), std::move(Ret));
   return ClonedUP;

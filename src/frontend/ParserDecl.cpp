@@ -111,7 +111,7 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
     SymbolScopeGuard Guard(!TypeParams.empty());
     if (Symbols() && !TypeParams.empty()) {
       for (const auto &TP : TypeParams) {
-        Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+        Symbols()->RegisterType(TP, TypeTable::param(TP));
       }
     }
 
@@ -1042,7 +1042,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     for (const auto &TP : TypeParams) {
       if (std::find(SizeParams.begin(), SizeParams.end(), TP) != SizeParams.end())
         continue;
-      Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+      Symbols()->RegisterType(TP, TypeTable::param(TP));
     }
   }
   struct SizeParamScope {
@@ -1279,7 +1279,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     // rather than eagerly resolving StructName via Symbols() here.
     //
     // This intentionally mirrors how every OTHER struct-type reference in
-    // this parser works (see ParseType()'s `Base = std::make_shared<NamedType>(BaseName);`
+    // this parser works (see ParseType()'s `Base = TypeTable::named(BaseName);`
     // fallback for any non-primitive name) instead of special-casing this
     // one spot to require the struct to already be registered.
     //
@@ -1464,7 +1464,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
   SymbolScopeGuard Guard(!TypeParams.empty());
   if (Symbols() && !TypeParams.empty()) {
     for (const auto &TP : TypeParams)
-      Symbols()->RegisterType(TP, std::make_shared<TurfGenericParamType>(TP));
+      Symbols()->RegisterType(TP, TypeTable::param(TP));
   }
 
   // `operator[]` / `operator[]=` -- no single Lexer token to switch on (`[`

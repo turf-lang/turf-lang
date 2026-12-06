@@ -114,22 +114,22 @@ static TurfTypePtr lowerOnce(const TypeRepr *R) {
       Args.reserve(N->args().size());
       for (const auto &A : N->args())
         Args.push_back(lowerSyntax(A));
-      return std::make_shared<GenericType>(N->name(), std::move(Args));
+      return TypeTable::generic(N->name(), std::move(Args));
     }
-    return std::make_shared<NamedType>(N->name());
+    return TypeTable::named(N->name());
   }
   case TypeRepr::Kind::Param:
-    return std::make_shared<TurfGenericParamType>(static_cast<const ParamTypeRepr *>(R)->name());
+    return TypeTable::param(static_cast<const ParamTypeRepr *>(R)->name());
   case TypeRepr::Kind::Pointer: {
     const auto *P = static_cast<const PointerTypeRepr *>(R);
     TurfTypePtr Pointee = lowerSyntax(P->pointee());
     switch (P->which()) {
     case PointerTypeRepr::Which::Raw:
-      return std::make_shared<TurfPointerType>(std::move(Pointee));
+      return TypeTable::pointer(std::move(Pointee));
     case PointerTypeRepr::Which::Reference:
-      return std::make_shared<TurfReferenceType>(std::move(Pointee));
+      return TypeTable::reference(std::move(Pointee));
     case PointerTypeRepr::Which::NullableReference:
-      return std::make_shared<TurfNullableReferenceType>(std::move(Pointee));
+      return TypeTable::nullableReference(std::move(Pointee));
     }
     return nullptr;
   }
@@ -137,7 +137,7 @@ static TurfTypePtr lowerOnce(const TypeRepr *R) {
     const auto *A = static_cast<const ArrayTypeRepr *>(R);
     TurfTypePtr Elem = lowerSyntax(A->element());
     if (!A->sizeParam().empty())
-      return std::make_shared<ArrayType>(std::move(Elem), A->sizeParam());
+      return TypeTable::arrayOfSizeParam(std::move(Elem), A->sizeParam());
     return makeArrayType(std::move(Elem), A->size());
   }
   case TypeRepr::Kind::Function: {
@@ -146,10 +146,10 @@ static TurfTypePtr lowerOnce(const TypeRepr *R) {
     Params.reserve(F->params().size());
     for (const auto &P : F->params())
       Params.push_back(lowerSyntax(P));
-    return std::make_shared<FuncType>(lowerSyntax(F->returnType()), std::move(Params));
+    return TypeTable::function(lowerSyntax(F->returnType()), std::move(Params));
   }
   case TypeRepr::Kind::ErrorUnion:
-    return std::make_shared<TurfErrorUnionType>(
+    return TypeTable::errorUnion(
         lowerSyntax(static_cast<const ErrorUnionTypeRepr *>(R)->success()));
   }
   return nullptr;

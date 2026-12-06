@@ -1097,7 +1097,7 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
       AnyNullable |= T->isNullableReference();
     }
     if (AllRefs && Pointee && AnyNullable) {
-      ElemType = std::make_shared<TurfNullableReferenceType>(Pointee);
+      ElemType = TypeTable::nullableReference(Pointee);
       auto ArrTy = makeArrayType(ElemType, Node.getElements().size());
       sem::setTypeFor(Node, SemanticModel::TypeRole::Literal, ArrTy);
       setType(&Node, ArrTy);

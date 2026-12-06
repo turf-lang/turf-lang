@@ -114,6 +114,17 @@ inline std::string llvmName(const std::string &Id) {
 }
 } // namespace TypeIdentity
 
+// ─── Interning ────────────────────────────────────────────────────────────────
+
+/// F-S3b: the key every structural type's constructor takes, which only the
+/// TypeTable can make -- so a structural type is built by TypeTable, once per
+/// distinct structure, and never by `std::make_shared` anywhere else. See
+/// TypeTable at the end of this file.
+class TypeTableKey {
+  TypeTableKey() = default;
+  friend class TypeTable;
+};
+
 // ─── Base class ───────────────────────────────────────────────────────────────
 
 /**
@@ -243,8 +254,11 @@ public:
   // ── Structural equivalence ───────────────────────────────────────────────
 
   /// Two types are equivalent when they represent the same source-level type.
+  /// Two structural types of the same structure are one object (TypeTable,
+  /// F-S3b), so the same pointer is the quick yes; the comparison below
+  /// stays for a type that is not interned (a struct's registry entry).
   virtual bool isEquivalent(const TurfType *Other) const {
-    return Other && getName() == Other->getName();
+    return Other == this || (Other && getName() == Other->getName());
   }
 };
 
@@ -460,16 +474,14 @@ class NamedType : public TurfType {
   std::string Name;
 
 public:
-  explicit NamedType(std::string N) : Name(std::move(N)) {}
+  NamedType(TypeTableKey, std::string N) : Name(std::move(N)) {}
   std::string getName() const override { return Name; }
   bool isNamed(const std::string &N) const override { return Name == N; }
   bool isVoid() const override { return Name == "void"; }
 };
 
-/// The NamedType of @p Identity.
-inline std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity) {
-  return std::make_shared<NamedType>(std::move(Identity));
-}
+/// The NamedType of @p Identity (TypeTable::named()).
+std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity);
 
 // ─── ArrayType ────────────────────────────────────────────────────────────────
 
@@ -490,9 +502,9 @@ class ArrayType : public TurfType {
 public:
   static constexpr int kSymbolicSize = -2;
 
-  ArrayType(TurfTypePtr Elem, int Sz = -1)
+  ArrayType(TypeTableKey, TurfTypePtr Elem, int Sz)
       : ElementType(std::move(Elem)), Size(Sz) {}
-  ArrayType(TurfTypePtr Elem, std::string SizeParamName)
+  ArrayType(TypeTableKey, TurfTypePtr Elem, std::string SizeParamName)
       : ElementType(std::move(Elem)), Size(kSymbolicSize),
         SizeParam(std::move(SizeParamName)) {}
 
@@ -544,6 +556,7 @@ public:
   bool isArray() const override { return true; }
 
   bool isEquivalent(const TurfType *Other) const override {
+    if (Other == this) return true;
     auto *OtherArr = dynamic_cast<const ArrayType *>(Other);
     if (!OtherArr) return false;
     return Size == OtherArr->Size && SizeParam == OtherArr->SizeParam &&
@@ -567,7 +580,7 @@ class TurfPointerType : public TurfType {
   TurfTypePtr Pointee;
 
 public:
-  explicit TurfPointerType(TurfTypePtr Pointee) : Pointee(std::move(Pointee)) {}
+  TurfPointerType(TypeTableKey, TurfTypePtr Pointee) : Pointee(std::move(Pointee)) {}
 
   std::string getName() const override {
     return Pointee->getName() + "*";
@@ -599,8 +612,8 @@ public:
  */
 class TurfReferenceType : public TurfPointerType {
 public:
-  explicit TurfReferenceType(TurfTypePtr Pointee)
-      : TurfPointerType(std::move(Pointee)) {}
+  TurfReferenceType(TypeTableKey K, TurfTypePtr Pointee)
+      : TurfPointerType(K, std::move(Pointee)) {}
 
   // A reference to an array prints as `&(N[2])`, so it never reads like the
   // array of references `(&N)[2]` (turf-fuzz: both used to print `&N[2]`).
@@ -667,8 +680,8 @@ public:
  */
 class TurfNullableReferenceType : public TurfPointerType {
 public:
-  explicit TurfNullableReferenceType(TurfTypePtr Pointee)
-      : TurfPointerType(std::move(Pointee)) {}
+  TurfNullableReferenceType(TypeTableKey K, TurfTypePtr Pointee)
+      : TurfPointerType(K, std::move(Pointee)) {}
 
   std::string getName() const override {
     if (getPointee()->isArray())
@@ -694,7 +707,7 @@ class TurfGenericParamType : public TurfType {
   std::string Name;
 
 public:
-  explicit TurfGenericParamType(std::string N) : Name(std::move(N)) {}
+  TurfGenericParamType(TypeTableKey, std::string N) : Name(std::move(N)) {}
   std::string getName()        const override { return Name; }
   bool isGenericParam()        const override { return true; }
 };
@@ -712,7 +725,7 @@ class TurfSizeValueType : public TurfType {
   int Value;
 
 public:
-  explicit TurfSizeValueType(int V) : Value(V) {}
+  TurfSizeValueType(TypeTableKey, int V) : Value(V) {}
   int getValue() const { return Value; }
   std::string getName() const override { return std::to_string(Value); }
   std::string getMangledName() const override { return "n" + std::to_string(Value); }
@@ -737,13 +750,11 @@ protected:
   std::vector<TurfTypePtr> TypeArgs; ///< [int], [string, int], etc.
 
 public:
-  GenericType(std::string Base, std::vector<TurfTypePtr> Args)
+  GenericType(TypeTableKey, std::string Base, std::vector<TurfTypePtr> Args)
       : BaseName(std::move(Base)), TypeArgs(std::move(Args)) {}
 
   /// The same instantiation with different type arguments.
-  std::shared_ptr<GenericType> withTypeArgs(std::vector<TurfTypePtr> NewArgs) const {
-    return std::make_shared<GenericType>(BaseName, std::move(NewArgs));
-  }
+  std::shared_ptr<GenericType> withTypeArgs(std::vector<TurfTypePtr> NewArgs) const;
 
   std::string getName() const override {
     std::string S = BaseName + "<";
@@ -1015,7 +1026,7 @@ class TurfErrorUnionType : public TurfType {
     TurfTypePtr SuccessType_;
 
 public:
-    explicit TurfErrorUnionType(TurfTypePtr SuccessType) : SuccessType_(std::move(SuccessType)) {}
+    TurfErrorUnionType(TypeTableKey, TurfTypePtr SuccessType) : SuccessType_(std::move(SuccessType)) {}
 
     std::string getName() const override { return "!" + SuccessType_->getName(); }
     bool isErrorUnion() const override { return true; }
@@ -1049,7 +1060,7 @@ class FuncType : public TurfType {
   std::vector<TurfTypePtr> ParamTypes_;
 
 public:
-  FuncType(TurfTypePtr ReturnType, std::vector<TurfTypePtr> ParamTypes)
+  FuncType(TypeTableKey, TurfTypePtr ReturnType, std::vector<TurfTypePtr> ParamTypes)
       : ReturnType_(std::move(ReturnType)), ParamTypes_(std::move(ParamTypes)) {}
 
   std::string getName() const override {
@@ -1077,6 +1088,8 @@ public:
   const std::vector<TurfTypePtr> &getParamTypes() const { return ParamTypes_; }
 
   bool isEquivalent(const TurfType *Other) const override {
+    if (Other == this)
+      return true;
     const auto *OtherFT = dynamic_cast<const FuncType *>(Other);
     if (!OtherFT || ParamTypes_.size() != OtherFT->ParamTypes_.size())
       return false;
@@ -1152,5 +1165,42 @@ bool typesCompatible(const TurfType *From, const TurfType *To);
 inline std::string turfTypeName(const TurfType *T) {
   return T ? T->getName() : "unknown";
 }
+
+// ─── TypeTable ────────────────────────────────────────────────────────────────
+
+/**
+ * @brief The interned structural types (F-S3b stage 2, issue #375).
+ *
+ * Every structural semantic type -- a TypeIdentity's name, a generic
+ * instantiation, a pointer, reference or nullable reference, an array, a
+ * function type, `!T`, a type parameter, a size value -- is built here, and
+ * only here (TypeTableKey): asking twice for the same structure gives the
+ * same object, so two equal types are one pointer. The primitives are
+ * singletons already (TurfInt(), ...). A struct, enum, machine or error type
+ * is a declaration's registry entry, one object per declaration, and is not
+ * built here.
+ *
+ * The structure is the kind, the names and sizes, and the identity of the
+ * types it is made of; a part that is itself built here is the one object
+ * for its structure, so equal structures built from equal parts meet. An
+ * entry lives as long as some holder keeps the type (the table keeps it
+ * weakly). Safe to use from several threads.
+ */
+class TypeTable {
+public:
+  static std::shared_ptr<NamedType> named(std::string Identity);
+  static std::shared_ptr<GenericType> generic(std::string Base, std::vector<TurfTypePtr> Args);
+  /// `T[Size]`; -1 for `T[]`.
+  static TurfTypePtr array(TurfTypePtr Element, int Size = -1);
+  /// `T[N]` with N a size parameter.
+  static TurfTypePtr arrayOfSizeParam(TurfTypePtr Element, std::string SizeParam);
+  static TurfTypePtr pointer(TurfTypePtr Pointee);           ///< `T*`
+  static TurfTypePtr reference(TurfTypePtr Pointee);         ///< `&T`
+  static TurfTypePtr nullableReference(TurfTypePtr Pointee); ///< `&?T`
+  static std::shared_ptr<FuncType> function(TurfTypePtr Return, std::vector<TurfTypePtr> Params);
+  static TurfTypePtr errorUnion(TurfTypePtr Success);        ///< `!T`
+  static TurfTypePtr param(std::string Name);                ///< an open type parameter
+  static TurfTypePtr sizeValue(int Value);                   ///< a size parameter's value
+};
 
 #endif // TYPES_H

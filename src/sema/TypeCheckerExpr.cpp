@@ -292,7 +292,7 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
       typeGenericFunctionValue(Node);
       return;
     }
-    setType(&Node, std::make_shared<FuncType>(sem::resolvedFunctionRef(Node)->ReturnType,
+    setType(&Node, TypeTable::function(sem::resolvedFunctionRef(Node)->ReturnType,
                                               sem::resolvedFunctionRef(Node)->paramTypes()));
     return;
   }
@@ -751,7 +751,7 @@ void TypeChecker::visitAddressOf(AddressOfExprAST &Node) {
   // Always sound: the operand went through codegenLValue() (an existing
   // named variable/field/array element's real storage), so the resulting
   // address is never null.
-  setType(&Node, std::make_shared<TurfReferenceType>(OperandTy));
+  setType(&Node, TypeTable::reference(OperandTy));
 }
 
 
