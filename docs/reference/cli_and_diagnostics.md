@@ -498,8 +498,8 @@ Usage: turfc <filename.tr> [-o output] [--emit-llvm | --emit-obj] [--smart[=thor
 
 ```text
 $ turfc --version
-turfc 2.3.0
-interface 1.12
+turfc 2.4.0
+interface 1.17
 llvm 22.1.8
 runtime turf_rt_abi_2_0
 root /opt/turf
