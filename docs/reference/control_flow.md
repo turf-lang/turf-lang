@@ -3,7 +3,7 @@
 Reference for TurfLang's control-flow constructs:
 
 - choosing: [`if` / `elseif` / `else`](#if--elseif--else), the [`give` / `otherwise` ternary](#the-give--otherwise-ternary), and [`compare` / `matches`](#compare--matches) with its [pattern language](#patterns);
-- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form) or an [array](#for-each-form);
+- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form) or an [array](#for-for-each-form);
 - leaving early: [`break` / `continue`](#break-and-continue) and [`defer`](#defer);
 - and how all of these meet [error values](#control-flow-and-error-values).
 
@@ -287,7 +287,7 @@ fn main(): int {
 }
 ```
 
-The `(index, value)` pair form belongs to [for-each](#for-each-form); on a range it is error E120 (`` I cannot use the `(index, value)` form in a range-based `for` loop ``).
+The `(index, value)` pair form belongs to [for-each](#for-for-each-form); on a range it is error E120 (`` I cannot use the `(index, value)` form in a range-based `for` loop ``).
 
 <!-- doc-example: fails E120 -->
 ```turflang
@@ -514,7 +514,7 @@ fn main(): int {
 
 ## `defer`
 
-`defer <statement>;` schedules a statement to run when the **enclosing block** exits, not when the function does. It runs on every way out of that block: reaching the closing brace, `return`, `break`, `continue`, and an error returned by [`try`](error_handling.md#try-passing-an-error-on) or a [`recover`](error_handling.md#recover--resolving-a-fallible-value) block.
+`defer <statement>;` schedules a statement to run when the **enclosing block** exits, not when the function does. It runs on every way out of that block: reaching the closing brace, `return`, `break`, `continue`, and an error returned by [`try`](error_handling.md#try-passing-an-error-on) or a [`recover`](error_handling.md#recover-resolving-a-fallible-value) block.
 
 It is the language's mechanism for deterministic cleanup (closing a file, releasing a lock, freeing a manual allocation) because there are no finalizers.
 
@@ -1133,7 +1133,7 @@ Error values take part in control flow in three ways. The full treatment is in [
 
 **Propagating.** `try e` returns `e`'s error unchanged from the enclosing `!V` function, exactly as a `return` would: the pending [`defer`s](#defers-and-failures) of the blocks it leaves run first. See [`try`](error_handling.md#try-passing-an-error-on).
 
-**Resolving.** [`recover`](error_handling.md#recover--resolving-a-fallible-value) turns a `!T` into a `T`. Inside a `recover run` or `recover as err run` block, `return`, `break` and `continue` act on the **enclosing function or loop**, not on the `recover` expression. A `break` in a recover block therefore ends the surrounding loop.
+**Resolving.** [`recover`](error_handling.md#recover-resolving-a-fallible-value) turns a `!T` into a `T`. Inside a `recover run` or `recover as err run` block, `return`, `break` and `continue` act on the **enclosing function or loop**, not on the `recover` expression. A `break` in a recover block therefore ends the surrounding loop.
 
 **Matching.** `err` in `recover as err run` can be any error a callee returns, so a `compare` on it needs an `otherwise` (or an unguarded `_`). Variant patterns (`Type::Variant`, with `(...)` when the variant has fields) pick out one error, positionally destructure its payload with the same sub-patterns as a struct pattern, and accept guards. A variant pattern never counts as a catch-all.
 
