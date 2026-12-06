@@ -615,7 +615,7 @@ with `::new(...)`.
 
 A raw `T*` field is also legal, but a struct that has one must be declared
 inside `unsafe { }`, and so must every use of the field (see [FFI, `unsafe
-{}`, and Pointers](ffi_and_unsafe.md#4-raw-pointers-ptr-and-t)). Without
+{}`, and Pointers](ffi_and_unsafe.md#3-raw-pointers)). Without
 the `unsafe`, the declaration is `E130` (``I cannot use the raw pointer type `Node*` outside an `unsafe` block ``). Even inside `unsafe`, no ordinary function
 may take or return a raw pointer in its signature (`E130`, ``The parameter `p` of `f` cannot have the raw pointer type `Node*` ``):
 

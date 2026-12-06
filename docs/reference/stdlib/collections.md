@@ -216,7 +216,7 @@ for every element type. The rules for writing your own are in
 | `l[-1]` | a negative index counts from the end: `-length() <= i < length()` is valid, and `l[-length() - 1]` panics |
 | `m[k]` | `m.get(k)`: panics if `k` is missing |
 | `m[k] = v` | `m.put(k, v)`: inserts or overwrites |
-| `s[i]` | the `i`-th element of a set in its stored order (see [Set](#set)) |
+| `s[i]` | the `i`-th element of a set in its stored order (see [Set](#sett)) |
 
 `l.get(i)` and `l.set(i, v)` are the same operations as methods, with one
 difference: they accept only `0 <= i < length()`, so a negative index to `get`
@@ -341,7 +341,7 @@ fn main(): int {
 `Map.keys()` and `Map.values()` return **copies**, so changing the map while you
 walk a result cannot invalidate it. The `i`-th key and the `i`-th value belong to
 one entry as long as the map is not changed between the two calls. The order is
-insertion order until the first `remove`; see [Map](#map).
+insertion order until the first `remove`; see [Map](#mapk-v).
 
 ## Sorting and searching
 

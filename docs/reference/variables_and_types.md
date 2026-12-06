@@ -171,7 +171,7 @@ mut copy: int = last;
 
 `char`, `int32`, `bool`, `string`, enums, structs and arrays follow the same
 rule: declare-then-read is E008. To get a zero-valued struct immediately, use
-[`T::default()`](structs_and_enums.md#construction-new-and-default). Writing a
+[`T::default()`](structs_and_enums.md#constructing-a-struct). Writing a
 field of an unassigned struct (`mut p: Point; p.x = 4;`) is also E008, because
 struct fields are not tracked individually: a struct is either fully assigned
 or not.
@@ -218,7 +218,7 @@ that was never written reads as:
 
 A struct that holds a `&T` field can only be defaulted when that gives a finite
 structure: a cycle through `&T` fields is a compile error. See
-[Structs and enums](structs_and_enums.md#construction-new-and-default).
+[Structs and enums](structs_and_enums.md#constructing-a-struct).
 
 The storage behind a bare declaration is zero-filled anyway. Definite
 assignment is a check on your program's logic, not protection against garbage.
@@ -764,6 +764,8 @@ normalised before it goes in. A NaN never equals anything, itself included, so
 a NaN key is never found.
 
 ```turflang
+import test;
+
 struct P {
     c: char,
     n: int
