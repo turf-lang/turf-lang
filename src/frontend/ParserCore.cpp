@@ -728,7 +728,7 @@ TypeReprPtr ParseType() {
   // BaseName parsed above was actually the module qualifier; re-bind it to
   // the real type name that follows '::', and carry the qualifier forward
   // into the NamedType/GenericType built below. The Resolver validates it
-  // (Resolver::validateModuleQualifier(), reached from validateNamedType())
+  // (Resolver::validateModuleQualifier(), reached from resolveWritten())
   // after its first pass has registered every module, which cannot be known
   // here while the program is still being parsed.
   std::string ModuleQualifier;

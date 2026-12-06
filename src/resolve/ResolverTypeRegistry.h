@@ -100,6 +100,8 @@ public:
   /// registered (never for a duplicate). False otherwise.
   bool replaceErrorType(const std::string &Name, ResolverSourceLocation Loc,
                         std::shared_ptr<TurfUserErrorType> ET);
+  /// Whether the declaration at @p Loc is the one registered as @p Name.
+  bool isErrorTypeDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const;
   bool isErrorTypeName(const std::string& Name) const;
   std::vector<std::string> getAllErrorTypeNames() const;
 

@@ -61,7 +61,7 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   }
 
   // Validate the declared type name -- struct fields, function params, and
-  // return types already go through validateNamedType() (see its doc
+  // return types already go through resolveWritten() (see its doc
   // comment), but a plain variable declaration never did. Without this,
   // `mut x: NoSuchStruct = 5;` compiled with no "unknown type" diagnostic at
   // all -- it silently reached the TypeChecker's ordinary type-MISMATCH path
@@ -72,30 +72,14 @@ void Resolver::visitVarDecl(VarDeclExprAST &Node) {
   // A diagnostic about the type points at the type, not at `mut`.
   const SourceLocation &NameAt = Node.getNameLoc().Line > 0 ? Node.getNameLoc() : Node.getLoc();
   const SourceLocation &TypeAt = Node.getTypeLoc().Line > 0 ? Node.getTypeLoc() : NameAt;
-  // F-S3b: recorded (below), never written back into the declaration.
-  TurfTypePtr Resolved = validateNamedType(sem::declaredTypePtr(Node), TypeAt,
-                                           CurrentFuncTypeParams_);
-
-  // Rewrite a bare `T` (or `T*`, `T[]`, `List<T>`, ...) in this local
-  // variable's declared type into a real TurfGenericParamType, exactly like
-  // buildFunctionSymbol() already does for a generic function/method's own
-  // parameters/return type (ResolverDecl.cpp) and visitStructDecl() already
-  // does for a generic struct's fields -- see substituteTypeParams()'s own
-  // doc comment (ResolverCore.cpp) for the full rationale. A plain
-  // VarDeclExprAST inside a generic function/method BODY was the one
-  // remaining place ParseType()'s NamedType("T") placeholder never got
-  // converted: validateNamedType() above only checks the name is a known
-  // type-param (harmless leniency), it never rewrites the AST, so
-  // typesCompatible()'s type-erasure fast path (Types.cpp, matches on a
-  // real TurfGenericParamType specifically) never fired for a local like
-  // `immutable key: T = self.data[i];` inside `fn<T> List.sort(...)`.
-  // Confirmed live: that exact line rejected with "Cannot initialise 'int'
-  // variable 'keyInt' with value of type 'T'" even though Codegen has
-  // always handled this correctly (T erases to a plain 64-bit slot).
-  // Non-generic contexts (CurrentFuncTypeParams_ empty) are a no-op, same
-  // guard substituteTypeParams() already has internally.
-  sem::setResolvedWritten(Node, sem::TypeSlot::Own,
-                          substituteTypeParams(Resolved, CurrentFuncTypeParams_));
+  // F-S3b: resolved from the declaration's syntax and recorded, a bare `T`
+  // (or `T*`, `T[]`, `List<T>`, ...) of the enclosing generic function an
+  // open TurfGenericParamType -- typesCompatible()'s type-erasure fast path
+  // (Types.cpp) matches on a real TurfGenericParamType specifically, so
+  // `immutable key: T = self.data[i];` inside `fn<T> List.sort(...)` type
+  // checks (it was rejected with "Cannot initialise 'int' variable 'keyInt'
+  // with value of type 'T'" while T was still a NamedType).
+  resolveTypeAt(Node, sem::TypeSlot::Own, Node.getWrittenTypePtr(), TypeAt);
 
   // 1. Resolve the initializer expression before registering the new name.
   //    This prevents `int x = x;` from passing the resolver.

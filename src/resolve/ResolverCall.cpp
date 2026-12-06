@@ -46,13 +46,28 @@ SourceLocation qualifierLoc(SourceLocation LeftLoc, const std::string &Qualifier
 } // namespace
 
 
+TurfTypePtr Resolver::resolveTypeAt(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
+                                    SourceLocation Loc, bool AllowBareGeneric) {
+  if (!Written)
+    return nullptr;
+  if (SuppressUnqualifiedVisibilityCheck_)
+    if (TurfTypePtr Recorded = sem::recordedWritten(Node, Slot)) {
+      checkResolvedType(Recorded, Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+      sem::setResolvedWritten(Node, Slot, Recorded);
+      return Recorded;
+    }
+  TurfTypePtr T = resolveWritten(Written.get(), Loc, CurrentFuncTypeParams_, AllowBareGeneric);
+  sem::setResolvedWritten(Node, Slot, T);
+  return T;
+}
+
+const std::vector<ParamDecl> *Resolver::cloneSignature(const FuncDefExprAST &Node) const {
+  return SuppressUnqualifiedVisibilityCheck_ ? ReadModel().params(Node.getNodeID()) : nullptr;
+}
+
 void Resolver::resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot,
                                       const TypeReprPtr &Written, SourceLocation Loc) {
-  if (!Written)
-    return;
-  TurfTypePtr T = validateNamedType(sem::resolvedWritten(Node, Slot, Written), Loc,
-                                    CurrentFuncTypeParams_);
-  sem::setResolvedWritten(Node, Slot, substituteTypeParams(T, CurrentFuncTypeParams_));
+  resolveTypeAt(Node, Slot, Written, Loc);
 }
 
 void Resolver::resolveWrittenTypeArgs(const ExprAST &Node,
@@ -345,7 +360,7 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
       // treated the same as naming its TYPE: bare (unqualified)
       // construction respects the same isTypeVisibleUnqualified() gate a
       // `mut r: Rect = ...` type annotation already goes through
-      // (validateNamedType(), visitVarDecl) -- this mirrors exactly what
+      // (resolveWritten(), visitVarDecl) -- this mirrors exactly what
       // the now-removed visitStructInit() enforced for the old brace-
       // literal form, so `Rect::new(...)`/`Rect::default()` still requires
       // `Rect` to be visible from this file/module, not merely to exist

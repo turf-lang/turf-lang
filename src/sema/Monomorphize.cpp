@@ -155,9 +155,7 @@ bool exceedsInstantiationLimit(const InstantiationCollector &Collector,
 
 // SMP-002: thin wrapper over the shared TypeWalk::substitute() walker
 // (TypeWalk.h) -- this function's own recursive body is now the single one
-// that exists, shared verbatim with Resolver::substituteTypeParams's
-// declaration-direction call (ResolverCore.cpp), which builds its own Subst
-// as `{name -> TurfGenericParamType(name)}` instead of a concrete map.
+// that exists.
 TurfTypePtr substituteConcreteTypes(
     const TurfTypePtr &Ty,
     const std::unordered_map<std::string, TurfTypePtr> &Subst) {
@@ -590,10 +588,10 @@ std::shared_ptr<ResolverFunctionSymbol> finishInstantiation(
                                       Entry.Request.SourceModule));
   // No longer generic: every TurfGenericParamType in Params/ReturnType/
   // body has already been replaced with a concrete type by the caller.
-  // Clearing TypeParams makes that true structurally too (visitFuncDef's
-  // own substituteTypeParams() call becomes a documented no-op, and
-  // sub-pass 2c/3a/3b's template-skip check, main.cpp, stops treating this
-  // clone as an uncompiled template).
+  // Clearing TypeParams makes that true structurally too (the clone has no
+  // type parameter for the Resolver to open, and sub-pass 2c/3a/3b's
+  // template-skip check, main.cpp, stops treating this clone as an
+  // uncompiled template).
   Clone->clearTypeParams();
 
   // Re-resolve the clone against the REAL, already-hoisted program symbol
@@ -1149,9 +1147,8 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
     std::vector<TurfTypePtr> StructOwnArgs(Request.TypeArgs.begin(),
                                            Request.TypeArgs.begin() + N);
     // DeclKey's struct part is the receiver's TypeIdentity (the Resolver
-    // renamed the method in Pass 1b, FDN-003) -- built resolved, since this
-    // clone is about to be re-resolved in the template's module.
-    auto SelfInner = GenericType(StructName, std::move(StructOwnArgs)).withResolvedBase(StructName);
+    // renamed the method in Pass 1b, FDN-003); a GenericType's base is one.
+    auto SelfInner = std::make_shared<GenericType>(StructName, std::move(StructOwnArgs));
     Params[0].Type = std::make_shared<TurfPointerType>(std::move(SelfInner));
   }
   sem::setResolvedSignature(*Clone, std::move(Params), std::move(Ret));

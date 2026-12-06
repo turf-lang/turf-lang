@@ -104,7 +104,7 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
 // TypeCheckerCall.cpp's visitFuncCall/visitMethodCall need this too, as of
 // S14a -- see isFullyConcreteType()'s own doc comment just below for why.
 // SMP-002: thin wrapper over the shared walker (TypeWalk.h). The
-// NamedType-fallback logic (Resolver::validateNamedType() already
+// NamedType-fallback logic (Resolver::resolveWritten() already
 // guarantees, for every field of an already-declared struct, that a bare
 // field NamedType's name is exactly one of: a known primitive, a registered
 // struct/enum/error type, or one of the enclosing struct's OWN generic type

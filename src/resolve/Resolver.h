@@ -103,13 +103,13 @@ public:
    *        were declared inside module @p Module (ModuleStack_ carries
    *        that name for the duration, exactly as a real declaration
    *        hoisted from inside that module's own ModuleImportExprAST body
-   *        would see), AND with validateNamedType()'s module-qualified-
+   *        would see), AND with resolveWritten()'s module-qualified-
    *        visibility check (isTypeVisibleUnqualified()) suppressed.
    *
    * Two independent fixes for two real bugs found live, both needed
    * together:
    *
-   * 1. currentModuleName() -- used by validateNamedType() to decide
+   * 1. currentModuleName() -- used by resolveWritten() to decide
    *    whether a bare struct name like "List" is "local" and needs no
    *    `module::` qualification -- reads ModuleStack_, which is empty for
    *    an ordinary resolve() call issued from OUTSIDE any import's own
@@ -152,7 +152,7 @@ public:
   }
 
   /// See resolveMonomorphizedClone()'s doc comment, fix (2). Read by
-  /// validateNamedType() (ResolverDecl.cpp) at both isTypeVisibleUnqualified()
+  /// resolveWritten() (ResolverDecl.cpp) at both isTypeVisibleUnqualified()
   /// call sites. False for every ordinary resolve()/resolveAll() call --
   /// only resolveMonomorphizedClone() ever sets this, scoped to its own call.
   bool suppressUnqualifiedVisibilityCheck() const {
@@ -255,7 +255,7 @@ public:
    * existed. Left stale, a failing `import`'s ModuleStack_ entry makes
    * currentModuleName() return the wrong module for every UNRELATED
    * top-level declaration that follows in the same buffer; a failing
-   * generic function's CurrentFuncTypeParams_ makes validateNamedType()
+   * generic function's CurrentFuncTypeParams_ makes resolveWritten()
    * wrongly accept that function's own type parameter name (e.g. `T`) as
    * in-scope everywhere else too -- both silent mis-resolutions, not just
    * missing diagnostics. Both are simple "current value, no nesting across
@@ -471,12 +471,12 @@ private:
   // duration of visitFuncDef()'s body traversal and cleared on exit (a plain
   // member, not a stack, is safe since FunctionNestingDepth_ already forbids
   // nested function definitions -- see NestedFunctionError). Consulted by
-  // visitVarDecl()'s validateNamedType() call so a bare generic type
+  // visitVarDecl()'s resolveWritten() call so a bare generic type
   // parameter used as a local variable's declared type (`fn<T> f() { mut x:
   // T = ...; }`) isn't wrongly flagged as an unknown type.
   std::vector<std::string> CurrentFuncTypeParams_;
   /// The size parameters (`fn<T, N: size>`) of the function being resolved:
-  /// one written as a type is E150 (validateNamedType()).
+  /// one written as a type is E150 (resolveWritten()).
   std::vector<std::string> CurrentSizeParams_;
 
   // Every struct hoisted so far by hoistTopLevel()/hoistModuleBody() (main
@@ -496,7 +496,7 @@ private:
 
   // FDN-003: every generic struct TEMPLATE hoisted so far (`struct Box<T>`),
   // identity -> its own type-parameter names. Two rules read it:
-  // validateNamedType() rejects one written without type arguments (`mut b:
+  // resolveWritten() rejects one written without type arguments (`mut b:
   // Box = ...`) -- which otherwise reached Codegen as the unsized template
   // and failed as "generated LLVM IR is invalid" (the Parser used to catch
   // this for exactly one spelling, a hardcoded bare `List`, which also made
@@ -553,50 +553,91 @@ private:
   void validateOperatorDecl(const FuncDefExprAST &Node,
                             const ResolverFunctionSymbol &Sym) const;
 
+  /// F-S3b: what a type name in a declaration's written types resolved to
+  /// in Pass 1b, silently, by its syntax node (the NamedTypeRepr of the
+  /// name). Pass 2 checks a declaration's types from their syntax again
+  /// (resolveWritten()), and a name found here was resolved already: it is
+  /// held only to what a resolved name is, as it was before F-S3b, when Pass
+  /// 1b marked the type object itself resolved.
+  using SilentResolutions = std::unordered_map<const TypeRepr *, std::string>;
+  SilentResolutions Pass1bResolved_;
+
   /**
-   * @brief Validate that a type reference (field, parameter, or return type)
-   *        names either a known primitive, a struct/enum registered in
-   *        Pass 1, or one of the enclosing declaration's own generic type
-   *        parameters, raising UnknownTypeError otherwise.
+   * @brief The type the syntax @p R names, with every type name resolved to
+   *        its TypeIdentity where one is visible from @p Context, with no
+   *        diagnostic -- a name that does not resolve keeps its spelling.
    *
-   * Shared by visitStructDecl (field types), visitFuncDef (parameter and
-   * return types), and visitExternFuncDecl (parameter and return types) so
-   * all four positions get identical, complete validation instead of only
-   * struct fields being checked — see the doc comment on the .cpp definition
-   * for the concrete gap this closes (an unknown struct name in a function
-   * signature previously compiled with zero diagnostics).
-   *
-   * @param Ty         The parsed type to validate. No-op if null.
-   * @param Loc        Source location to attach to any raised diagnostic.
-   * @param TypeParams Names declared in the enclosing `fn<...>`/`struct<...>`
-   *                   parameter list (e.g. {"T"} for `fn<T> identity(x: T)`).
-   *                   ParseType() has no way to know at parse time that a
-   *                   bare identifier like `T` names a generic parameter
-   *                   rather than a struct, so it always produces a plain
-   *                   NamedType("T") -- never a TurfGenericParamType -- for
-   *                   type ANNOTATIONS (as opposed to the Symbols()
-   *                   registration ParseFuncDef/ParseStructDecl perform for
-   *                   Codegen's benefit, which is a separate, LLVM-aware
-   *                   table this LLVM-free pass does not consult). Without
-   *                   this exemption list, every generic function or struct
-   *                   using its own type parameter as a field/parameter/
-   *                   return type (e.g. `fn<T> identity(x: T): T`) is
-   *                   incorrectly rejected as "Unknown type 'T'". Defaults to
-   *                   empty for call sites with no type parameters of their
-   *                   own (currently visitExternFuncDecl).
-   * @return What @p Ty resolves to: a new type with every spelling it could
-   *         resolve replaced by its identity, or @p Ty itself when it had
-   *         none (F-S3b). @p Ty is never modified; the caller records the
-   *         result (the SemanticModel for a type written at a node, the
-   *         registries for a declaration's).
+   * An unqualified name in @p Skip is left alone: an open
+   * TurfGenericParamType when it is also in @p Open (a type parameter),
+   * else the bare name (a size parameter, reported by Pass 2 where it is
+   * used as a type). What each name resolved to is added to @p Record; a
+   * name in @p Already is taken as resolved to what it says.
    */
-  [[nodiscard]] TurfTypePtr validateNamedType(const TurfTypePtr &Ty, SourceLocation Loc,
-                                              const std::vector<std::string> &TypeParams = {},
-                                              bool AllowBareGeneric = false) const;
+  [[nodiscard]] TurfTypePtr resolveSilently(const TypeRepr *R, const std::string &Context,
+                                            const std::vector<std::string> &Skip,
+                                            const std::vector<std::string> &Open,
+                                            SilentResolutions *Record = nullptr,
+                                            const SilentResolutions *Already = nullptr) const;
+
+  /**
+   * @brief The type the syntax @p R names, each type name checked -- an
+   *        unknown, ambiguous, private or not-imported one reported at @p
+   *        Loc -- and resolved to its TypeIdentity.
+   *
+   * Shared by every position a type is written in (a declaration's fields,
+   * parameters, return type and payloads; a variable's, an array's, a
+   * `sizeof`'s, a struct pattern's and a call's type arguments), so all get
+   * identical validation -- see the .cpp for which positions are checked
+   * and the gap this closes.
+   *
+   * @param TypeParams Names declared in the enclosing `fn<...>`/`struct<...>`
+   *                   parameter list (e.g. {"T"} for `fn<T> identity(x: T)`):
+   *                   unqualified, they are that declaration's own open
+   *                   parameters, TurfGenericParamType. The syntax cannot tell
+   *                   a parameter `T` from a struct named `T`; this list does.
+   * @param Already    Names resolved silently before (Pass1bResolved_ for a
+   *                   declaration's own types).
+   * @return A new semantic type; @p R is syntax and never changes (F-S3b).
+   *         The caller records the result (the SemanticModel for a type
+   *         written at a node, the registries for a declaration's).
+   */
+  [[nodiscard]] TurfTypePtr resolveWritten(const TypeRepr *R, SourceLocation Loc,
+                                           const std::vector<std::string> &TypeParams = {},
+                                           bool AllowBareGeneric = false,
+                                           const SilentResolutions *Already = nullptr) const;
+  /// What a resolved type @p Ty (a monomorphized clone's, a duplicate
+  /// declaration's registered one) is still held to: a generic struct
+  /// named with its arguments, the right number of them.
+  void checkResolvedType(const TurfTypePtr &Ty, SourceLocation Loc,
+                         const std::vector<std::string> &TypeParams = {},
+                         bool AllowBareGeneric = false) const;
+  /// A spelling's identity, or a diagnostic at @p Loc for why it has none
+  /// (unknown, ambiguous, private, not imported, a size parameter).
+  /// @p Candidates feed an unknown name's "did you mean".
+  std::optional<std::string> resolveSpellingOrReport(const std::string &Qualifier,
+                                                     const std::string &Spelling,
+                                                     const std::vector<std::string> &Candidates,
+                                                     SourceLocation Loc) const;
+  /// E-MissingTypeArguments for a generic struct named without arguments.
+  void rejectBareGeneric(const std::string &Id, SourceLocation Loc, bool AllowBareGeneric) const;
+  /// False, after reporting, when @p Given type arguments do not match the
+  /// declaration of @p BaseId.
+  bool checkTypeArgumentCount(const std::string &BaseId, size_t Given, SourceLocation Loc) const;
+
+  /// The type written in @p Slot of @p Node (@p Written, its syntax),
+  /// resolved (resolveWritten(), with the enclosing function's type
+  /// parameters) and recorded in the SemanticModel. In a monomorphized clone
+  /// the Monomorphizer recorded it already, resolved: it is checked
+  /// (checkResolvedType()) and kept.
+  TurfTypePtr resolveTypeAt(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
+                            SourceLocation Loc, bool AllowBareGeneric = false);
+  /// The signature the Monomorphizer recorded for @p Node when it is a
+  /// monomorphized clone being resolved; null otherwise.
+  const std::vector<ParamDecl> *cloneSignature(const FuncDefExprAST &Node) const;
 
   /// LG-1/LG-2: the types written as type arguments in an expression
   /// (`List<int>::default()`, `identity::<T>(x)`), checked and resolved as a
-  /// declared type is (validateNamedType(), then this function's own type
+  /// declared type is (resolveWritten(), then this function's own type
   /// parameters made real), and recorded in the node's TypeSlot (F-S3b).
   /// Idempotent: a call's callee is seen twice.
   void resolveWrittenTypeArgs(const ExprAST &Node, size_t Slot, const TypeReprPtr &Written,
@@ -739,7 +780,7 @@ private:
   // declaration-level type SPELLING (struct fields, function and extern
   // signatures, a method's receiver) into an identity before anything --
   // function-signature registration, the struct-layout cycle check --
-  // captures or compares one. Pass 2 (validateNamedType() and the `Left::`
+  // captures or compares one. Pass 2 (resolveWritten() and the `Left::`
   // handling in visitFuncCall/visitScopeAccess) does the same for every
   // spelling inside a body, with diagnostics.
 
@@ -769,7 +810,7 @@ private:
   /// The TypeIdentity a spelling (`Qualifier::Name`, or bare `Name` when
   /// @p Qualifier is empty) means from @p Context, or nullopt if it is
   /// unknown, not visible bare, ambiguous, or wrongly qualified. Silent;
-  /// the diagnosing counterparts are validateNamedType() and
+  /// the diagnosing counterparts are resolveWritten() and
   /// resolveScopeLeftType().
   std::optional<std::string> tryResolveTypeSpelling(const std::string &Qualifier,
                                                     const std::string &Name,
@@ -822,15 +863,6 @@ private:
   /// that hold the TurfUserErrorType (this Resolver's and Symbols()).
   void registerResolvedPayloads(const ErrorDeclExprAST &Decl,
                                 std::vector<ErrorVariantInfo> Variants);
-
-  /// @p Ty with each still-unresolved NamedType/GenericType base, in every
-  /// shape it can take (pointer, reference, array, generic arguments, error
-  /// union, function type), resolved via tryResolveTypeSpelling(): a new
-  /// type, or @p Ty itself when nothing resolved (F-S3b; @p Ty is never
-  /// modified). Names in @p TypeParams are never touched.
-  [[nodiscard]] TurfTypePtr resolveTypeSpellingsSilently(
-      const TurfTypePtr &Ty, const std::string &Context,
-      const std::vector<std::string> &TypeParams) const;
 
   /// `Left` of a `[Q::]Left::Right` expression, as a TypeIdentity, if it
   /// names a type -- rewriting the node's LeftName to that identity in

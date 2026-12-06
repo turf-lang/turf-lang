@@ -114,9 +114,9 @@ static TurfTypePtr lowerOnce(const TypeRepr *R) {
       Args.reserve(N->args().size());
       for (const auto &A : N->args())
         Args.push_back(lowerSyntax(A));
-      return std::make_shared<GenericType>(N->name(), std::move(Args), N->module());
+      return std::make_shared<GenericType>(N->name(), std::move(Args));
     }
-    return std::make_shared<NamedType>(N->name(), N->module());
+    return std::make_shared<NamedType>(N->name());
   }
   case TypeRepr::Kind::Param:
     return std::make_shared<TurfGenericParamType>(static_cast<const ParamTypeRepr *>(R)->name());

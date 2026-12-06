@@ -331,10 +331,9 @@ public:
   /// TYPE-002 (S12a): once drainFreeFunctionRequests() has substituted
   /// every TurfGenericParamType in this clone's Params/ReturnType/body
   /// with a concrete type, this is no longer generic -- clearing
-  /// TypeParams makes that true structurally, not just in effect: it stops
-  /// Resolver::visitFuncDef()'s own substituteTypeParams() call from
-  /// re-applying the (now-inapplicable) name->TurfGenericParamType
-  /// transform when the clone is re-resolved, and is what sub-pass
+  /// TypeParams makes that true structurally, not just in effect: the clone
+  /// has no type parameter for the Resolver to open when it is
+  /// re-resolved, and it is what sub-pass
   /// 2c/3a/3b's template-skip check (main.cpp) uses to tell a genuine,
   /// still-uninstantiated template apart from a finished clone. Never used
   /// on an ordinary (non-cloned) declaration.

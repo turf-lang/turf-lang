@@ -87,16 +87,22 @@ void Resolver::visitSizeOf(SizeOfExprAST &Node) {
         return;
       }
   }
-  // FDN-003: `sizeof(Node)` names a type -- same silent resolution as a
-  // cast's destination (visitCast).
-  TurfTypePtr Resolved = resolveTypeSpellingsSilently(sem::typeArg(Node), currentModuleName(),
-                                                      CurrentFuncTypeParams_);
-  // An unknown name is E042 here, as for a variable's type: unchecked, it
-  // reached Codegen as an unsized type, an internal error (turf-fuzz).
+  // FDN-003: `sizeof(Node)` names a type -- resolved silently first, as a
+  // cast's destination is (visitCast), and then checked: an unknown name is
+  // E042 here, as for a variable's type (unchecked, it reached Codegen as an
+  // unsized type, an internal error, turf-fuzz).
+  const SourceLocation At = Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc();
+  if (SuppressUnqualifiedVisibilityCheck_)
+    if (TurfTypePtr Recorded = sem::recordedWritten(Node, sem::TypeSlot::Own)) {
+      checkResolvedType(Recorded, At, CurrentFuncTypeParams_);
+      return;
+    }
+  SilentResolutions First;
+  (void)resolveSilently(Node.getTypeArg().get(), currentModuleName(), CurrentFuncTypeParams_,
+                        CurrentFuncTypeParams_, &First);
   sem::setResolvedWritten(
       Node, sem::TypeSlot::Own,
-      validateNamedType(Resolved, Node.TypeLoc.Line > 0 ? Node.TypeLoc : Node.getLoc(),
-                        CurrentFuncTypeParams_));
+      resolveWritten(Node.getTypeArg().get(), At, CurrentFuncTypeParams_, false, &First));
 }
 
 void Resolver::visitVariable(VariableExprAST &Node) {
@@ -405,9 +411,11 @@ void Resolver::visitCast(CastExprAST &Node) {
   // FDN-003: `x to Node` -- the destination is a type spelling like any
   // annotation. Silent (never validated here before FDN-003; an unknown
   // destination is still the TypeChecker's cast-legality error).
+  if (SuppressUnqualifiedVisibilityCheck_ && sem::recordedWritten(Node, sem::TypeSlot::Own))
+    return; // a monomorphized clone's, resolved already
   sem::setResolvedWritten(Node, sem::TypeSlot::Own,
-                          resolveTypeSpellingsSilently(sem::destType(Node), currentModuleName(),
-                                                       CurrentFuncTypeParams_));
+                          resolveSilently(Node.getDestTypePtr().get(), currentModuleName(),
+                                          CurrentFuncTypeParams_, CurrentFuncTypeParams_));
 }
 
 
@@ -494,10 +502,8 @@ void Resolver::resolveArmPattern(
     // reports an unknown, ambiguous or private type the way a type
     // annotation would. A generic struct is named bare (`Pair { a, b }`): its
     // arguments come from the subject, not the pattern.
-    sem::setResolvedWritten(*S, sem::TypeSlot::Own,
-                            validateNamedType(sem::patternType(*S), S->getLoc(),
-                                              CurrentFuncTypeParams_,
-                                              /*AllowBareGeneric=*/true));
+    resolveTypeAt(*S, sem::TypeSlot::Own, S->getTypeSpelling(), S->getLoc(),
+                  /*AllowBareGeneric=*/true);
 
     std::vector<std::string> SeenFields;
     for (auto &F : S->getFieldsMut()) {

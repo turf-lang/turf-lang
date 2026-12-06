@@ -92,8 +92,8 @@ inline std::string bareName(const std::string &Id) {
   return P == std::string::npos ? Id : Id.substr(P + 2);
 }
 /// True for a string that can only be an identity, never a source spelling
-/// (a spelling's qualifier lives in NamedType/GenericType::getModule(), never
-/// inside the name itself).
+/// (a spelling's qualifier is NamedTypeRepr::module(), never inside the name
+/// itself).
 inline bool isModuleQualified(const std::string &Id) {
   return Id.find("::") != std::string::npos;
 }
@@ -439,15 +439,18 @@ public:
   bool isNamed(const std::string &N) const override { return N == "ptr"; }
 };
 
-// ─── NamedType (legacy + user-defined struct names) ──────────────────────────
+// ─── NamedType (user-defined type names) ─────────────────────────────────────
 
 /**
- * @brief A type identified only by its string name.
+ * @brief A type named by its TypeIdentity: a struct, enum or error type
+ *        (`Node`, `json::Node`).
  *
- * Used for:
- *  - User-defined struct types (until they are registered as TurfStructType).
- *  - The legacy `void*` pointer spelling used in some Codegen paths.
- *  - Any type the parser encounters before it is resolved.
+ * Semantic only (F-S3b): the name is the identity the Resolver resolved a
+ * spelling to, never the spelling -- that is the TypeRepr on the AST
+ * (frontend/TypeRepr.h). The one exception is a name nothing could resolve,
+ * which a diagnostic has already reported: it keeps the name as written, so
+ * the messages that follow still say it. A type parameter is a
+ * TurfGenericParamType, never a NamedType.
  *
  * New code should prefer the explicit subclasses (IntType, etc.) over
  * constructing a NamedType.  The factory functions (TurfInt(), etc.) already
@@ -455,45 +458,17 @@ public:
  */
 class NamedType : public TurfType {
   std::string Name;
-  // The `Module` in `Module::Name` as SPELLED (empty if unqualified). Not
-  // part of identity by itself: a resolved NamedType's Name is the full
-  // TypeIdentity, and this field is kept only as a record of what the source
-  // wrote.
-  std::string Module;
-  // FDN-003: this NamedType names a TypeIdentity, not a spelling. Needed
-  // because a main-file type's identity is its bare name, indistinguishable
-  // by text from an unresolved spelling. Fixed at construction (F-S3b): the
-  // Resolver never rewrites the parser's NamedType, it builds a resolved one
-  // (resolvedAs()) and records it, so the written type keeps its spelling.
-  bool Resolved = false;
 
 public:
-  explicit NamedType(std::string N, std::string M = "")
-      : Name(std::move(N)), Module(std::move(M)) {}
+  explicit NamedType(std::string N) : Name(std::move(N)) {}
   std::string getName() const override { return Name; }
-  const std::string &getModule() const { return Module; }
   bool isNamed(const std::string &N) const override { return Name == N; }
   bool isVoid() const override { return Name == "void"; }
-
-  bool isResolvedIdentity() const {
-    return Resolved || TypeIdentity::isModuleQualified(Name);
-  }
-  /// A new NamedType naming @p Identity, which keeps this one's spelled
-  /// module as its record of what the source wrote. This one is unchanged:
-  /// a parsed type is read by the AST node, ASTDiff and turf-lsp as WRITTEN
-  /// (F-S3b, issue #375).
-  std::shared_ptr<NamedType> resolvedAs(std::string Identity) const {
-    auto NT = std::make_shared<NamedType>(std::move(Identity), Module);
-    NT->Resolved = true;
-    return NT;
-  }
 };
 
-/// A NamedType that already holds a TypeIdentity -- for types synthesized
-/// after resolution (a `Type::new(...)` call's result type, a monomorphized
-/// `self`), which must never be re-resolved against a different module.
+/// The NamedType of @p Identity.
 inline std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity) {
-  return NamedType(Identity).resolvedAs(Identity);
+  return std::make_shared<NamedType>(std::move(Identity));
 }
 
 // ─── ArrayType ────────────────────────────────────────────────────────────────
@@ -758,40 +733,16 @@ public:
  */
 class GenericType : public TurfType {
 protected:
-  std::string            BaseName;   ///< "list", "map", etc.
+  std::string            BaseName;   ///< the base's TypeIdentity: "List", "json::Map", ...
   std::vector<TurfTypePtr> TypeArgs; ///< [int], [string, int], etc.
-  // The `Module` in `Module::BaseName<...>` as spelled (empty if
-  // unqualified) -- same role as NamedType::Module, see its doc comment.
-  std::string Module;
-  // FDN-003: BaseName holds a TypeIdentity -- same role as
-  // NamedType::Resolved, see its doc comment.
-  bool BaseResolved = false;
 
 public:
-  GenericType(std::string Base, std::vector<TurfTypePtr> Args, std::string Mod = "")
-      : BaseName(std::move(Base)), TypeArgs(std::move(Args)), Module(std::move(Mod)) {}
+  GenericType(std::string Base, std::vector<TurfTypePtr> Args)
+      : BaseName(std::move(Base)), TypeArgs(std::move(Args)) {}
 
-  const std::string &getModule() const { return Module; }
-
-  bool isBaseResolved() const {
-    return BaseResolved || TypeIdentity::isModuleQualified(BaseName);
-  }
-  /// The same instantiation with its base naming @p Identity -- a new type,
-  /// for the reason NamedType::resolvedAs() gives.
-  std::shared_ptr<GenericType> withResolvedBase(std::string Identity) const {
-    auto GT = std::make_shared<GenericType>(std::move(Identity), TypeArgs, Module);
-    GT->BaseResolved = true;
-    return GT;
-  }
-  /// The same instantiation with different type arguments. Every rebuild of
-  /// a GenericType from an existing one goes through here so the resolved
-  /// base identity is never dropped on the floor (a rebuilt base that lost
-  /// it would be re-resolved -- possibly to another module's same-named
-  /// type -- the next time a clone is resolved).
+  /// The same instantiation with different type arguments.
   std::shared_ptr<GenericType> withTypeArgs(std::vector<TurfTypePtr> NewArgs) const {
-    auto GT = std::make_shared<GenericType>(BaseName, std::move(NewArgs), Module);
-    GT->BaseResolved = BaseResolved;
-    return GT;
+    return std::make_shared<GenericType>(BaseName, std::move(NewArgs));
   }
 
   std::string getName() const override {

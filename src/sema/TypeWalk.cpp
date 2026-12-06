@@ -76,19 +76,9 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     auto It = Subst.find(GP->getName());
     return It != Subst.end() ? It->second : Ty;
   }
-  // A generic struct's own field types (and a not-yet-substituted
-  // declaration's parameter/return types) are matched as NamedType too --
-  // see this function's own doc comment (TypeWalk.h) for why both
-  // representations must be handled in one pass.
-  if (const auto *NT = dynamic_cast<const NamedType *>(Ty.get())) {
-    // FDN-003: a resolved NamedType names a real struct/enum, never a type
-    // parameter -- a main-file `struct T` must not be substituted away just
-    // because a generic in scope also calls its parameter `T`.
-    if (NT->isResolvedIdentity())
-      return Ty;
-    auto It = Subst.find(NT->getName());
-    return It != Subst.end() ? It->second : Ty;
-  }
+  // A NamedType is a TypeIdentity (F-S3b): a type parameter is only ever a
+  // TurfGenericParamType, so a main-file `struct T` is never substituted
+  // away because a generic in scope also calls its parameter `T`.
   // Checked BEFORE the plain TurfPointerType branch below: TurfReferenceType
   // (&T) IS-A TurfPointerType, so the more general check would match it too
   // -- without this earlier, more specific check, substituting a generic
@@ -142,14 +132,9 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     }
     return Changed ? GT->withTypeArgs(std::move(NewArgs)) : Ty;
   }
-  // Not one of the seven original functions' shared cases: this compiler's
-  // `Monomorphize::substituteConcreteTypes()` already had it,
-  // `Resolver::substituteTypeParams()` never did -- a genuine, silent
-  // incompleteness of exactly the kind SMP-002 exists to close (see the
-  // change record's *Removed assumptions*). A generic declaration whose
-  // return or parameter type is `!T` now gets its `T` correctly marked as
-  // an open parameter at declaration time too, not just at each
-  // instantiation site.
+  // Not one of the seven original functions' shared cases (SMP-002's
+  // change record, *Removed assumptions*): `!T` is substituted like any
+  // other wrapper.
   if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ty.get())) {
     TurfTypePtr NewSuccess = substitute(EU->getSuccessTypePtr(), Subst);
     return NewSuccess == EU->getSuccessTypePtr()
@@ -171,70 +156,6 @@ TurfTypePtr substitute(const TurfTypePtr &Ty, const SubstMap &Subst) {
     Changed |= (NewRet != FT->getReturnType());
     return Changed ? std::make_shared<FuncType>(std::move(NewRet),
                                                 std::move(NewParams))
-                   : Ty;
-  }
-  return Ty;
-}
-
-TurfTypePtr withPointee(const TurfTypePtr &PT, TurfTypePtr NewPointee) {
-  const auto *P = dynamic_cast<const TurfPointerType *>(PT.get());
-  if (!P || NewPointee == P->getPointee())
-    return PT;
-  // The two reference kinds first: each IS-A TurfPointerType (see
-  // substitute()), and rebuilding one as a plain pointer turns `&T` into `T*`.
-  if (dynamic_cast<const TurfReferenceType *>(P))
-    return std::make_shared<TurfReferenceType>(std::move(NewPointee));
-  if (dynamic_cast<const TurfNullableReferenceType *>(P))
-    return std::make_shared<TurfNullableReferenceType>(std::move(NewPointee));
-  return std::make_shared<TurfPointerType>(std::move(NewPointee));
-}
-
-TurfTypePtr withElement(const TurfTypePtr &AT, TurfTypePtr NewElement) {
-  const auto *A = dynamic_cast<const ArrayType *>(AT.get());
-  if (!A || NewElement == A->getElementTypePtr())
-    return AT;
-  if (A->hasSymbolicSize())
-    return std::make_shared<ArrayType>(std::move(NewElement), A->getSizeParam());
-  return makeArrayType(std::move(NewElement), A->getSize());
-}
-
-TurfTypePtr mapNamed(const TurfTypePtr &Ty,
-                     const std::function<TurfTypePtr(const TurfTypePtr &)> &Leaf) {
-  if (!Ty)
-    return Ty;
-  if (dynamic_cast<const NamedType *>(Ty.get()))
-    return Leaf(Ty);
-  if (const auto *GT = dynamic_cast<const GenericType *>(Ty.get())) {
-    std::vector<TurfTypePtr> NewArgs;
-    bool Changed = false;
-    for (const auto &Arg : GT->getTypeArgs()) {
-      TurfTypePtr NewArg = mapNamed(Arg, Leaf);
-      Changed |= (NewArg != Arg);
-      NewArgs.push_back(std::move(NewArg));
-    }
-    return Leaf(Changed ? GT->withTypeArgs(std::move(NewArgs)) : Ty);
-  }
-  if (const auto *PT = dynamic_cast<const TurfPointerType *>(Ty.get()))
-    return withPointee(Ty, mapNamed(PT->getPointee(), Leaf));
-  if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get()))
-    return withElement(Ty, mapNamed(AT->getElementTypePtr(), Leaf));
-  if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(Ty.get())) {
-    TurfTypePtr NewSuccess = mapNamed(EU->getSuccessTypePtr(), Leaf);
-    return NewSuccess == EU->getSuccessTypePtr()
-               ? Ty
-               : std::make_shared<TurfErrorUnionType>(std::move(NewSuccess));
-  }
-  if (const auto *FT = dynamic_cast<const FuncType *>(Ty.get())) {
-    std::vector<TurfTypePtr> NewParams;
-    bool Changed = false;
-    for (const auto &P : FT->getParamTypes()) {
-      TurfTypePtr NewP = mapNamed(P, Leaf);
-      Changed |= (NewP != P);
-      NewParams.push_back(std::move(NewP));
-    }
-    TurfTypePtr NewRet = mapNamed(FT->getReturnType(), Leaf);
-    Changed |= (NewRet != FT->getReturnType());
-    return Changed ? std::make_shared<FuncType>(std::move(NewRet), std::move(NewParams))
                    : Ty;
   }
   return Ty;

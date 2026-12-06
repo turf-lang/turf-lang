@@ -951,8 +951,7 @@ void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
       return;
     Args.push_back(It->second);
   }
-  auto Built =
-      GenericType(SC->getLeftName(), std::move(Args)).withResolvedBase(SC->getLeftName());
+  auto Built = std::make_shared<GenericType>(SC->getLeftName(), std::move(Args));
   noteConstructed(&Node, Built);
   sem::setConstructedType(Node, sem::constructedType(Node), /*Inferred=*/true);
   setType(&Node, Built);
@@ -2727,9 +2726,9 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
           // Subst above -- Subst only ever recovers the STRUCT's own
           // generic parameter(s) from the receiver's GenericType (empty
           // for a non-generic struct like Box). This unifies the METHOD's
-          // OWN parameter types (already TurfGenericParamType-typed by the
-          // SAME substituteTypeParams() pass every fn<T> declaration goes
-          // through, struct-bound or not -- ResolverCore.cpp) against the
+          // OWN parameter types (already TurfGenericParamType-typed, as the
+          // Resolver records every fn<T> declaration's signature, struct-
+          // bound or not -- Resolver::resolveWritten()) against the
           // ACTUAL call arguments, exactly mirroring how visitFuncCall()
           // does this for an ordinary free function. Disclosed live in
           // S12b as a gap this session closes: `b.echo(42)` where
