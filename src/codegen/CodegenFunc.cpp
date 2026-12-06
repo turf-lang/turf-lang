@@ -928,6 +928,9 @@ static std::string PlatformExternForward(const ExternFuncDeclExprAST &Decl) {
 // emitted instead (see that function's doc comment).
 // Mirrors what `declare i64 @strlen(ptr)` looks like in LLVM IR.
 Value *ExternFuncDeclExprAST::codegen() {
+  // The signature as resolved (F-S3b): the declaration's own is as written.
+  const auto Params = sem::externParams(*this);
+  const TurfTypePtr ReturnType = sem::externReturnType(*this);
   // Build the LLVM parameter type list.
   std::vector<Type *> ParamLLVMTypes;
   std::vector<TurfTypePtr> ParamTurfTypes;
@@ -938,7 +941,7 @@ Value *ExternFuncDeclExprAST::codegen() {
       return PointerType::get(*TheContext, 0);
     return getLLVMType(T);
   };
-  for (const auto &[PName, PType] : Params_) {
+  for (const auto &[PName, PType] : Params) {
     ParamLLVMTypes.push_back(cType(PType.get()));
     ParamTurfTypes.push_back(PType);
   }
@@ -948,7 +951,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   // so a re-declaration's signature can be compared against any earlier
   // one -- LLVM interns structurally-identical FunctionTypes to the same
   // pointer within a context, so this comparison is a cheap, exact one.
-  Type *RetLLVMType = cType(ReturnType_.get());
+  Type *RetLLVMType = cType(ReturnType.get());
   FunctionType *FT =
       FunctionType::get(RetLLVMType, ParamLLVMTypes, /*isVarArg=*/IsVarArg_);
 
@@ -1016,7 +1019,7 @@ Value *ExternFuncDeclExprAST::codegen() {
   // Name the parameters for IR readability.
   unsigned Idx = 0;
   for (auto &Arg : F->args())
-    Arg.setName(Params_[Idx++].first);
+    Arg.setName(Params[Idx++].first);
 
   // Register in the type cache so call sites can look up param types.
   FuncParamTypes[Name_] = ParamTurfTypes;
@@ -1027,10 +1030,10 @@ Value *ExternFuncDeclExprAST::codegen() {
     FunctionSymbol FSym;
     FSym.BaseName    = Name_;
     FSym.MangledName = Name_; // extern fns use their C name directly
-    FSym.Arity       = static_cast<int>(Params_.size());
-    FSym.ReturnType  = ReturnType_;
+    FSym.Arity       = static_cast<int>(Params.size());
+    FSym.ReturnType  = ReturnType;
     FSym.IsVarArg    = IsVarArg_;  // propagate variadic flag to the symbol
-    for (const auto &[PName, PType] : Params_)
+    for (const auto &[PName, PType] : Params)
       FSym.ParamTypes.push_back(PType);
     Symbols()->RegisterModuleFunction("main", FSym);
   }

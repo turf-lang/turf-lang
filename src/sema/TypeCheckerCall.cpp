@@ -303,8 +303,9 @@ void TypeChecker::typeGenericFunctionValue(VariableExprAST &Node) {
       setType(&Node, nullptr);
       return;
     }
+    const auto Args = sem::resolvedWrittenList(Node, Node.TypeArgs);
     for (size_t I = 0; I < Ref.TypeParams.size(); ++I)
-      Written.emplace(Ref.TypeParams[I], Node.TypeArgs[I]);
+      Written.emplace(Ref.TypeParams[I], Args[I]);
     std::vector<TurfTypePtr> Params;
     for (const auto &P : Ref.Params)
       Params.push_back(substituteReturnType(P.Type, Written));
@@ -751,13 +752,14 @@ std::string copyOutArgHint(const std::vector<CandPtr> &Cands,
 } // namespace
 
 // LG-2: the type arguments written on a call's callee (`identity::<int>`,
-// `module::f::<int>`), or null when none are.
-static const std::vector<TurfTypePtr> *writtenTypeArgs(const ExprAST *Callee) {
+// `module::f::<int>`), as the Resolver resolved them (F-S3b); empty when none
+// are written.
+static std::vector<TurfTypePtr> writtenTypeArgs(const ExprAST *Callee) {
   if (const auto *V = dynamic_cast<const VariableExprAST *>(Callee))
-    return V->TypeArgs.empty() ? nullptr : &V->TypeArgs;
+    return sem::resolvedWrittenList(*V, V->TypeArgs);
   if (const auto *S = dynamic_cast<const ScopeAccessExprAST *>(Callee))
-    return S->TypeArgs.empty() ? nullptr : &S->TypeArgs;
-  return nullptr;
+    return sem::resolvedWrittenList(*S, S->TypeArgs);
+  return {};
 }
 
 // LG-2: the parameters `::<...>` writes -- `Fn`'s type parameters without
@@ -907,12 +909,13 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
   const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
   if (!SC || !SC->LeftType || !getType(&Node))
     return;
+  const TurfTypePtr Left = sem::leftType(*SC);
   if (sem::resolvedKind(*SC) != ScopeAccessKind::DefaultConstruct &&
       sem::resolvedKind(*SC) != ScopeAccessKind::ConstructorCall) {
     reportError(SC->getLeftLoc(), ErrCode::WrongTypeArgumentCount,
                 "Type arguments before `::" + SC->getRightName() +
                     "` only build a generic struct, and `" +
-                    SC->LeftType->getName() + "::" + SC->getRightName() +
+                    Left->getName() + "::" + SC->getRightName() +
                     "` is not a `::default()` or a `::new(...)`.",
                 {},
                 "Remove the type arguments: `" +
@@ -923,8 +926,8 @@ void TypeChecker::applyWrittenConstructedType(FuncCallExprAST &Node) {
     setType(&Node, nullptr);
     return;
   }
-  noteConstructed(&Node, SC->LeftType);
-  setType(&Node, SC->LeftType);
+  noteConstructed(&Node, Left);
+  setType(&Node, Left);
 }
 
 // LG-3 (TDP-2-010): `Box::new(42)` with no written type arguments and no
@@ -948,8 +951,8 @@ void TypeChecker::inferConstructedType(FuncCallExprAST &Node) {
       return;
     Args.push_back(It->second);
   }
-  auto Built = std::make_shared<GenericType>(SC->getLeftName(), std::move(Args));
-  Built->resolveBaseTo(SC->getLeftName());
+  auto Built =
+      GenericType(SC->getLeftName(), std::move(Args)).withResolvedBase(SC->getLeftName());
   noteConstructed(&Node, Built);
   sem::setConstructedType(Node, sem::constructedType(Node), /*Inferred=*/true);
   setType(&Node, Built);
@@ -983,7 +986,8 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // or a call through a function value -- a function-typed parameter is the
   // expected type of its argument, so a generic function can be passed.
   std::vector<TurfTypePtr> ExpectedParams;
-  const std::vector<TurfTypePtr> *Written = writtenTypeArgs(Node.getCallee());
+  const std::vector<TurfTypePtr> WrittenArgs = writtenTypeArgs(Node.getCallee());
+  const std::vector<TurfTypePtr> *Written = WrittenArgs.empty() ? nullptr : &WrittenArgs;
   if (sem::callCandidates(Node).size() == 1 &&
       sem::callCandidates(Node)[0]->TypeParams.empty() &&
       sem::callCandidates(Node)[0]->Params.size() == Node.getArgs().size()) {
@@ -1744,7 +1748,7 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
   // LG-2: written type arguments (`x.f::<int>()`) keep only the generic
   // candidates that take that many, as they do for `f::<int>(x)`
   // (visitFuncCall()).
-  const std::vector<TurfTypePtr> &Written = Node.TypeArgs;
+  const std::vector<TurfTypePtr> Written = sem::resolvedWrittenList(Node, Node.TypeArgs);
   if (!Written.empty()) {
     std::vector<const ResolverFunctionSymbol *> ArityMatches, Generic;
     for (const auto *C : Candidates)

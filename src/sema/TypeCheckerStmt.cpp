@@ -73,7 +73,8 @@ public:
     ASTChildWalker::visitMethodCall(N);
   }
   void visitCast(CastExprAST &N) override {
-    const TurfType *D = N.getDestType();
+    const TurfTypePtr DestTy = sem::destType(N);
+    const TurfType *D = DestTy.get();
     if (D && D->isReference() && !D->isNullableReference())
       if (const VariableSymbol *S = nullableVar(N.getOperand()))
         Uses.push_back({S, S->Name, "", N.getLoc(), DeferredNullableUse::Cast});

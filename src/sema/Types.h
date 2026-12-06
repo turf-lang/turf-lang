@@ -456,16 +456,15 @@ public:
 class NamedType : public TurfType {
   std::string Name;
   // The `Module` in `Module::Name` as SPELLED (empty if unqualified). Not
-  // part of identity by itself: once the Resolver has resolved this
-  // reference (resolveTo()), Name holds the full TypeIdentity and this field
-  // is kept only as a record of what the source wrote.
+  // part of identity by itself: a resolved NamedType's Name is the full
+  // TypeIdentity, and this field is kept only as a record of what the source
+  // wrote.
   std::string Module;
-  // FDN-003: set once the Resolver has turned the spelling into a
-  // TypeIdentity. Needed because a main-file type's identity is its bare
-  // name, indistinguishable by text from an unresolved spelling -- and a
-  // monomorphized clone is re-resolved in its TEMPLATE's module, where a
-  // substituted main-file `Node` must not be re-read as that module's own
-  // `Node` (resolveMonomorphizedClone(), Resolver.h).
+  // FDN-003: this NamedType names a TypeIdentity, not a spelling. Needed
+  // because a main-file type's identity is its bare name, indistinguishable
+  // by text from an unresolved spelling. Fixed at construction (F-S3b): the
+  // Resolver never rewrites the parser's NamedType, it builds a resolved one
+  // (resolvedAs()) and records it, so the written type keeps its spelling.
   bool Resolved = false;
 
 public:
@@ -479,14 +478,14 @@ public:
   bool isResolvedIdentity() const {
     return Resolved || TypeIdentity::isModuleQualified(Name);
   }
-  /// Mutates in place: a parsed NamedType is owned by exactly one source
-  /// occurrence (ParseType() never shares one), and every holder of this
-  /// pointer -- the AST node, the parse-time TurfStructType copy of a field
-  /// list, a ResolverFunctionSymbol's captured signature -- must see the
-  /// identity, not just the one the Resolver happened to reach it through.
-  void resolveTo(std::string Identity) {
-    Name = std::move(Identity);
-    Resolved = true;
+  /// A new NamedType naming @p Identity, which keeps this one's spelled
+  /// module as its record of what the source wrote. This one is unchanged:
+  /// a parsed type is read by the AST node, ASTDiff and turf-lsp as WRITTEN
+  /// (F-S3b, issue #375).
+  std::shared_ptr<NamedType> resolvedAs(std::string Identity) const {
+    auto NT = std::make_shared<NamedType>(std::move(Identity), Module);
+    NT->Resolved = true;
+    return NT;
   }
 };
 
@@ -494,9 +493,7 @@ public:
 /// after resolution (a `Type::new(...)` call's result type, a monomorphized
 /// `self`), which must never be re-resolved against a different module.
 inline std::shared_ptr<NamedType> makeResolvedNamedType(std::string Identity) {
-  auto NT = std::make_shared<NamedType>(Identity);
-  NT->resolveTo(std::move(Identity));
-  return NT;
+  return NamedType(Identity).resolvedAs(Identity);
 }
 
 // ─── ArrayType ────────────────────────────────────────────────────────────────
@@ -779,10 +776,12 @@ public:
   bool isBaseResolved() const {
     return BaseResolved || TypeIdentity::isModuleQualified(BaseName);
   }
-  /// In place, for the same reason as NamedType::resolveTo().
-  void resolveBaseTo(std::string Identity) {
-    BaseName = std::move(Identity);
-    BaseResolved = true;
+  /// The same instantiation with its base naming @p Identity -- a new type,
+  /// for the reason NamedType::resolvedAs() gives.
+  std::shared_ptr<GenericType> withResolvedBase(std::string Identity) const {
+    auto GT = std::make_shared<GenericType>(std::move(Identity), TypeArgs, Module);
+    GT->BaseResolved = true;
+    return GT;
   }
   /// The same instantiation with different type arguments. Every rebuild of
   /// a GenericType from an existing one goes through here so the resolved
@@ -971,10 +970,10 @@ public:
 // ─── TurfUserErrorType ────────────────────────────────────────────────────────
 
 /// One declared field of an error variant's payload: `path: string` in
-/// `NotFound(path: string)` (LEC-004, FREEZE.md §6.18). The type is shared
-/// (not copied) between the declaration node and every registered
-/// TurfUserErrorType, so the Resolver's in-place spelling -> identity rewrite
-/// (NamedType::resolveTo()) is seen by all of them -- the same arrangement a
+/// `NotFound(path: string)` (LEC-004, FREEZE.md §6.18). On the declaration
+/// node the type is as written; the registered TurfUserErrorType holds the
+/// resolved one, which the Resolver builds and registers in its place
+/// (Resolver::registerResolvedPayloads(), F-S3b) -- the same arrangement a
 /// struct's field types have.
 struct ErrorPayloadField {
     std::string    Name;

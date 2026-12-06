@@ -541,13 +541,13 @@ Resolver::buildExternSymbol(const ExternFuncDeclExprAST &Node,
   ResolverFunctionSymbol Sym;
   Sym.BaseName = Node.getName();
   Sym.SourceModule = ModuleName;
-  Sym.ReturnType = Node.getReturnType();
+  Sym.ReturnType = sem::externReturnType(Node); // as resolved (F-S3b)
   Sym.IsExtern = true; // see IsExtern's doc comment in ResolverSymbolTable.h
   Sym.IsVarArg = Node.isVarArg(); // propagate '...' to the arity check
   Sym.IsPublic = Node.isPublic();
   Sym.Annotations = Node.getAnnotations();
   Sym.DeclLoc = {Node.getNameLoc().Line, Node.getNameLoc().Col};
-  for (const auto &[PName, PType] : Node.getParams())
+  for (const auto &[PName, PType] : sem::externParams(Node))
     Sym.Params.push_back({PName, PType});
   return Sym;
 }
@@ -1341,7 +1341,7 @@ std::string byValueEdgeTarget(
 /// rather than a crash in a diagnostic path.
 const StructField *findField(const StructDeclExprAST *Decl,
                              const std::string &FieldName) {
-  for (const auto &F : Decl->getFields())
+  for (const auto &F : resolvedFieldsOf(*Decl))
     if (F.Name == FieldName)
       return &F;
   return nullptr;
@@ -1382,8 +1382,10 @@ void detectStructLayoutCycles(
     Color[Name] = DFSColor::Grey;
     PathNames.push_back(Name);
 
+    // The resolved fields (F-S3b): an edge names a struct by its identity,
+    // which a written field type in a module's struct does not spell.
     const StructDeclExprAST *Decl = ByName.at(Name);
-    for (const auto &Field : Decl->getFields()) {
+    for (const auto &Field : resolvedFieldsOf(*Decl)) {
       std::string Target = byValueEdgeTarget(Field.Type.get(), ByName);
       if (Target.empty())
         continue;

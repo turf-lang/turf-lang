@@ -1362,7 +1362,8 @@ public:
   }
 
   void visitCast(CastExprAST &Node) override {
-    const TurfType *Dest = Node.getDestType();
+    const TurfTypePtr DestTy = sem::destType(Node);
+    const TurfType *Dest = DestTy.get();
     // `r to &T` makes a non-null reference; `r to T` (any other destination
     // of a tracked `&?T`) copies the value out. Both read through r.
     const bool ToValue = Dest && !dynamic_cast<const TurfPointerType *>(Dest) &&
@@ -2209,7 +2210,7 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
 
   if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
     std::optional<RefProvenance> Inner = classifyProvenance(CE->getOperand(), Map);
-    bool ToRawPtr = isRawPointerDest(CE->getDestType());
+    bool ToRawPtr = isRawPointerDest(sem::destType(*CE).get());
     // D23 (§27, absorbed into FDN-002): casting an unsized T[] parameter to
     // a raw pointer loses the type system's only memory of where it
     // aliases -- treat the CAST's own result as Stack (unsafe to let
