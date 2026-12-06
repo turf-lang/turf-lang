@@ -456,28 +456,47 @@ namespace {
 // a struct that reaches itself through `&` fields has none. Returns the
 // struct whose default was asked for and the one reached again, or nulls.
 
+// InProgress holds the structs reached through `&` (and the outer one);
+// ValueChain the structs entered by value since the last `&`, so a struct
+// that holds itself by value (an error of its own) is not walked forever.
 std::pair<const TurfStructType *, const TurfStructType *>
-defaultReferenceCycle(const TurfType *T, std::vector<const TurfStructType *> &InProgress) {
+defaultReferenceCycle(const TurfType *T, std::vector<const TurfStructType *> &InProgress,
+                      std::vector<const TurfStructType *> &ValueChain) {
+  using Cycle = std::pair<const TurfStructType *, const TurfStructType *>;
+  auto Walk = [&](const TurfStructType *ST) -> Cycle {
+    for (const auto &Field : ST->getFields())
+      if (auto Found = defaultReferenceCycle(Field.Type.get(), InProgress, ValueChain); Found.first)
+        return Found;
+    return {};
+  };
   if (auto *RT = dynamic_cast<const TurfReferenceType *>(T)) {
     const TurfType *Pointee = RT->getPointee().get();
     const TurfStructType *PST = defaultStructOf(Pointee);
-    if (PST && std::find(InProgress.begin(), InProgress.end(), PST) != InProgress.end())
+    if (!PST)
+      return defaultReferenceCycle(Pointee, InProgress, ValueChain);
+    if (std::find(InProgress.begin(), InProgress.end(), PST) != InProgress.end())
       return {InProgress.front(), PST};
-    if (PST) InProgress.push_back(PST);
-    auto Found = defaultReferenceCycle(PST ? PST : Pointee, InProgress);
-    if (PST) InProgress.pop_back();
+    InProgress.push_back(PST);
+    std::vector<const TurfStructType *> Saved = std::move(ValueChain);
+    ValueChain = {PST};
+    Cycle Found = Walk(PST);
+    ValueChain = std::move(Saved);
+    InProgress.pop_back();
     return Found;
   }
   if (auto *AT = dynamic_cast<const ::ArrayType *>(T))
-    return AT->getSize() > 0 ? defaultReferenceCycle(AT->getElementType(), InProgress)
-                             : std::pair<const TurfStructType *, const TurfStructType *>{};
+    return AT->getSize() > 0 ? defaultReferenceCycle(AT->getElementType(), InProgress, ValueChain)
+                             : Cycle{};
   if (const TurfStructType *ST = defaultStructOf(T)) {
+    if (std::find(ValueChain.begin(), ValueChain.end(), ST) != ValueChain.end())
+      return {};
     const bool Outer = InProgress.empty();
     if (Outer) InProgress.push_back(ST);
-    for (const auto &Field : ST->getFields())
-      if (auto Found = defaultReferenceCycle(Field.Type.get(), InProgress); Found.first)
-        return Found;
+    ValueChain.push_back(ST);
+    Cycle Found = Walk(ST);
+    ValueChain.pop_back();
     if (Outer) InProgress.pop_back();
+    return Found;
   }
   return {};
 }
@@ -1045,9 +1064,9 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
     // into a generic call as an inferred `T`, it is never re-read as a
     // spelling in the template's own module.
     setType(&Node, makeResolvedNamedType(sem::leftName(*ScopeCallee)));
-    std::vector<const TurfStructType *> InProgress;
+    std::vector<const TurfStructType *> InProgress, ValueChain;
     if (TurfTypePtr T = getType(&Node))
-      if (auto [Outer, Cycle] = defaultReferenceCycle(T.get(), InProgress); Outer)
+      if (auto [Outer, Cycle] = defaultReferenceCycle(T.get(), InProgress, ValueChain); Outer)
         reportError(ScopeCallee->getLeftLoc(), ErrCode::DefaultThroughReferenceCycle,
                     "`" + TypeIdentity::bareName(Outer->getName()) +
                         "` has no default: defaulting it gives every `&` field a "
@@ -2523,9 +2542,28 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         // doc comment below Subst's use for the full story on why this
         // scan-the-fields recovery technique is needed at all.
         std::unordered_map<std::string, TurfTypePtr> Subst;
-        if (auto *GT = dynamic_cast<const GenericType *>(UnwrappedGenericBaseTy.get()))
-          Subst = TypeWalk::structTypeArgSubst(*STy, GT->getTypeArgs(),
+        const auto *ReceiverGT = dynamic_cast<const GenericType *>(UnwrappedGenericBaseTy.get());
+        if (ReceiverGT)
+          Subst = TypeWalk::structTypeArgSubst(*STy, ReceiverGT->getTypeArgs(),
                                                isRegisteredTypeName);
+        // A method that names every type parameter of its struct binds them by
+        // name; one that does not (`fn<U> Wrap.pick(other: U)` on a
+        // `Wrap<int>`) binds its leading ones by position, U to int, the
+        // pairing Monomorphize's cloneAndSubstituteSelfBound() makes.
+        auto SubstFor = [&](const ResolverFunctionSymbol *C) {
+          if (!ReceiverGT || C->TypeParams.size() < ReceiverGT->getTypeArgs().size())
+            return Subst;
+          bool NamesAll = !Subst.empty();
+          for (const auto &KV : Subst)
+            NamesAll &= std::find(C->TypeParams.begin(), C->TypeParams.end(), KV.first) !=
+                        C->TypeParams.end();
+          if (NamesAll)
+            return Subst;
+          std::unordered_map<std::string, TurfTypePtr> Positional;
+          for (size_t I = 0; I < ReceiverGT->getTypeArgs().size(); ++I)
+            Positional[C->TypeParams[I]] = ReceiverGT->getTypeArgs()[I];
+          return Positional;
+        };
 
         // Arity: struct methods have `self` as first param, user args = arity - 1 (unless static)
         int ExpectedArity = IsStaticMethod ? ArgCount : (ArgCount + 1);
@@ -2561,10 +2599,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         for (const auto *C : ArityMatches) {
           bool AllOk = true;
           int ParamOffset = IsStaticMethod ? 0 : 1; // skip 'self'
+          const auto CSubst = SubstFor(C);
           for (int i = 0; i < ArgCount; ++i) {
             TurfTypePtr ParamTy = C->Params[i + ParamOffset].Type;
-            if (!Subst.empty())
-              ParamTy = substituteReturnType(ParamTy, Subst);
+            if (!CSubst.empty())
+              ParamTy = substituteReturnType(ParamTy, CSubst);
             // OVH-005: see the identical exception in visitFuncCall() above.
             if (ParamTy && ArgTypes[i] && !typesCompatible(ArgTypes[i].get(), ParamTy.get()) &&
                 !literalAcquiresType(Node.getArgs()[i].get(), ParamTy.get())) {
@@ -2609,6 +2648,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
 
         if (!TypeMatches.empty()) {
           const ResolverFunctionSymbol *Best = TypeMatches[0];
+          Subst = SubstFor(Best);
           sem::setResolvedCallTarget(Node, std::make_shared<ResolverFunctionSymbol>(*Best));
           // SEM-002 -- see visitVarDecl()'s identical comment
           // (TypeCheckerDecl.cpp). Same ParamOffset (skip 'self' for an

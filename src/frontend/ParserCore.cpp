@@ -1673,6 +1673,16 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
   auto Base = ParsePrimaryBase();
   if (!Base)
     return nullptr;
+  // A declaration is no value: `fn f(): void { }(...)` is not a call of `f`,
+  // and what follows its `}` starts something new. (A lambda reaches here as
+  // the name of its hoisted function, so `fn(x: int): int { ... }(2)` calls.)
+  if (dynamic_cast<FuncDefExprAST *>(Base.get()) ||
+      dynamic_cast<StructDeclExprAST *>(Base.get()) ||
+      dynamic_cast<EnumDeclExprAST *>(Base.get()) ||
+      dynamic_cast<ErrorDeclExprAST *>(Base.get()) ||
+      dynamic_cast<MachineDeclExprAST *>(Base.get()) ||
+      dynamic_cast<ExternFuncDeclExprAST *>(Base.get()))
+    return Base;
   return ParsePostfixExpression(std::move(Base));
 }
 

@@ -1221,6 +1221,10 @@ void Resolver::visitStructDecl(StructDeclExprAST &Node) {
         resolveWritten(Field.Type.get(), Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
                        TypeParams, false, &Pass1bResolved_)));
   registerResolvedFields(Node, std::move(Fields));
+  // Pass 1's layout check sees only top-level structs: a local one that holds
+  // itself by value is E069 here, before anything walks its fields.
+  if (FunctionNestingDepth_ > 0)
+    checkStructLayoutAcyclicityForClone(&Node);
 }
 
 

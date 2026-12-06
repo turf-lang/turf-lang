@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E103
+// EXPECT-FIX: remove 'defer'
+// A deferred statement runs while its block is leaving, so it cannot register
+// another `defer` (turf-fuzz #49: the compiler crashed generating the break).
+fn main(): int {
+    mut n: int = 0;
+    while (true) {
+        defer defer n = 1;
+        break;
+    }
+    return n;
+}

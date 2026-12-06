@@ -1,0 +1,17 @@
+// A deferred loop whose body has a `defer` of its own, run on a `break`: the
+// inner block's defer runs at the end of each of its iterations (turf-fuzz
+// #49's shape, accepted).
+import test;
+
+fn main(): int {
+    mut n: int = 0;
+    while true {
+        defer while n < 2 {
+            defer n += 10;
+            n += 1;
+        };
+        break;
+    }
+    test::assert(n == 11, "the deferred loop ran once, its own defer with it");
+    return 0;
+}

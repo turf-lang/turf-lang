@@ -1653,6 +1653,23 @@ std::unique_ptr<ExprAST> ParseDeferStmt() {
   SourceLocation KeywordLoc = Lex().CurLoc;
   getNextToken(); // eat 'defer'
 
+  // `defer defer s;` would register `s` while the block is already leaving,
+  // at an exit that has passed: a deferred statement is never a `defer`.
+  if (Parser().CurTok == TOK_DEFER) {
+    SourceLocation InnerLoc = Lex().CurLoc;
+    getNextToken();
+    SyntaxError E(InnerLoc, ErrCode::UnexpectedToken,
+                  "I cannot defer a `defer`: a deferred statement runs while its "
+                  "block is leaving, too late to register another.",
+                  "Remove one `defer`, so the statement after it runs once when "
+                  "the block exits.");
+    E.withLabel("a second `defer`");
+    E.withTokenFixIt(InnerLoc, "defer", "", TurfError::EatBlanks::After)
+        .withFixReason("One `defer` already runs the statement at the block's exit.");
+    E.raise();
+    return nullptr;
+  }
+
   auto Stmt = ParseExpression();
   if (!Stmt)
     return nullptr;

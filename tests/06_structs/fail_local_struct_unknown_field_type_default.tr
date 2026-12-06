@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E042
+// A local struct whose field names an unknown type, then defaulted: the
+// unknown type is reported (turf-fuzz #48: the compiler overflowed its stack
+// looking for a reference cycle).
+fn main(): int {
+    struct L1 {
+        l2: L2
+    }
+    mut matrix: L1 = L1::default();
+    return 0;
+}

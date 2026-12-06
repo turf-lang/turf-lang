@@ -98,7 +98,9 @@ static std::vector<size_t> LoopDeferDepth;
 // branches into that position, so LLVM never executes the duplicate.
 static void FlushPendingDefers(size_t FromDepth) {
   for (size_t i = PendingDeferFrames.size(); i-- > FromDepth;) {
-    std::vector<ExprAST *> &Frame = PendingDeferFrames[i];
+    // A copy: a deferred statement's own blocks push frames while it is
+    // generated, which may move PendingDeferFrames' storage.
+    const std::vector<ExprAST *> Frame = PendingDeferFrames[i];
     for (auto It = Frame.rbegin(); It != Frame.rend(); ++It)
       (*It)->codegen();
   }
