@@ -28,7 +28,8 @@ Every 2.x minor is additive: a program that compiled and ran on 2.0.0 compiles
 and runs the same on every 2.x (Part 5). Small, non-breaking changes come first
 (2.1), larger features follow (2.2 … 2.7), and the last minor (2.8) prepares
 the break. Everything that cannot be done without breaking a program goes into
-Part 7's register and waits for 3.0.0.
+Part 7's register and waits for 3.0.0. One set of additive features waits for
+it too: Turf as a first language (TDP-3-004, D-31).
 
 ### 1.2 3.0.0, aim A: a pure compiler
 
@@ -136,7 +137,7 @@ to 2.10.0 and 2.11.0 in the order file.
 | **(2.9.0)** | C, C++, Rust and Python call Turf (order-file number) | large | 2-030 |
 | **2.7.x** | Tooling and the pure compiler (aim A, additive half) | large | 2-019 |
 | **2.8.x** | Ready for 3.0 (last 2.x minor) | small | 2-020 |
-| **3.0.0** | The breaking register (Part 7) | breaking | 2-020, 2-027 |
+| **3.0.0** | The breaking register (Part 7); Turf as a first language | breaking, plus SY-6 … SY-9 | 2-020, 2-027, 3-004 |
 | **3.x** | Concurrency, then what follows | large | 3-001, 3-002 |
 
 ### 2.1.x — Contract and quick wins
@@ -257,6 +258,9 @@ safe-library rule (B-12), the promoted warnings (B-1), debug checks on at
 `-O0` (B-2), deprecated items removed (B-3), old lint-set pins retired (B-10), compact struct layout by default (B-22).
 The others (B-4 … B-9, B-11) are expected to be empty.
 
+Turf as a first language (TDP-3-004): SY-6 … SY-9, which are additive, and
+B-23. They are the one exception to "3.0.0 is the register" (D-31).
+
 ### 3.x
 
 3.0.x patches; then additive minors again under Part 5, with `3.N` in place of
@@ -344,6 +348,7 @@ written in this order; this table is updated if they are not.
 | TDP-3-001 | Threads and shared state | CC-0 … CC-3, B-8 | 3.1, 3.2 |
 | TDP-3-002 | Async and non-blocking I/O | CC-4, CC-5, CC-6 | 3.2 |
 | TDP-3-003 | Calling Turf in parallel from other runtimes | EX-9 | 3.3 |
+| TDP-3-004 | Turf as a first language | SY-6 … SY-9, B-23, D-31 | 3.0 |
 
 ---
 
@@ -373,8 +378,9 @@ checks.
 Every TDP has the template's Constitution check, principle by principle, plus
 the three Non-Goals. The Constitution is amended only when a feature that is
 clearly needed cannot be designed within it, and then through a TDP of its own;
-the default answer to a conflict is to reshape or drop the feature. Nothing in
-this roadmap needs an amendment. One item changes because of it: SL-8 (`@slm { }`
+the default answer to a conflict is to reshape or drop the feature. TDP-3-004
+proposes the first amendment, a ninth principle ("Easy to learn, all the way
+down"); it takes effect when that TDP is accepted. One item changes because of it: SL-8 (`@slm { }`
 blocks, model-generated code entering a program at compile time) is dropped,
 since it puts a model in the compilation path, which the Non-Goals rule out; a
 model may suggest source through the assistant, and a person commits it.
@@ -1063,9 +1069,10 @@ none of them runs before the type is fully known.
 | **PK-3** | **Publish checks.** `turf publish` refuses unless: the package builds and its tests pass; its `pub` API, compared with the previous published version, matches the version bump (removing or changing a `pub` item needs a major; the stdlib's API-lock tooling, generalized); its LB-2 report and `[native]` table are recorded in the index entry. | A | M | Semver enforced by the tool, not by trust. |
 | **PK-4** | **Package documentation.** F-11c generates reference pages from `pub` items and doc comments; the registry shows them. | A | M | Same generator as the stdlib reference (IF-3). |
 
-### 6.14 Syntax (SY) — TDP-2-021 … TDP-2-025
+### 6.14 Syntax (SY) — TDP-2-021 … TDP-2-025, TDP-3-004
 
-Owner requests, 2026-10-25. Each new spelling is additive in a minor; each old
+Owner requests, 2026-10-25 (SY-1 … SY-5) and 2026-12-26 (SY-6 … SY-9, which
+ship in 3.0.0 by D-31). Each new spelling is additive in a minor; each old
 spelling it retires warns first (5.4) with a `Fix:`, and is removed in 3.0 with
 `turf migrate 3.0` doing the edit.
 
@@ -1076,6 +1083,10 @@ spelling it retires warns first (5.4) with a `Fix:`, and is removed in 3.0 with
 | **SY-3** | **`function` as a spelling of `fn`** (TDP-2-023): a contextual keyword where a function declaration starts; an identifier elsewhere, as it is today. **Shipped in 2.3.0 (issue #327).** | A | S | Reserved in 3.0: B-19. |
 | **SY-4** | **`[pub] static fn T.m(...): R`** (TDP-2-024), modifiers in front; `fn T.m(...) static: R` warns with a moving `Fix:`. **Shipped in 2.3.0 (issue #328).** | A | S | Old place removed in 3.0: B-20. |
 | **SY-5** | **`[pub] immut` module constants** (TDP-2-025): a top-level `immut`, private unless `pub`/`public`; `export immut` warns with a `Fix:` writing `pub immut`. Top-level `mut` stays E087. **Shipped in 2.3.0 (issue #329).** | A | S–M | `export` removed in 3.0: B-21. The stdlib moves in the same minor. |
+| **SY-6** | **Programs without `main`** (TDP-3-004): top-level statements in the program's own file run in order as the body of `main`. Together with a `main`, or in an imported module, they are an error. Today E118. | A | M–L | No mutable globals: a function that names a variable of the body is an error. |
+| **SY-7** | **A function that returns nothing leaves out `: void`** (TDP-3-004), `main` and methods included; `extern fn` still writes it. Today E106. | A | S | Never inferred. A lambda keeps F-FN-7. |
+| **SY-8** | **`f"{score} points"`** (TDP-3-004): an expression in braces means `to string` and `+`. | A | M | `"..."` never changes meaning. The formatter, `turf-lsp` and the grammars take it in the same release. |
+| **SY-9** | **`[1, 2, 3]` where a type with a static `from(items: T[])` is expected** (TDP-3-004). Today E066. | A | M | Reads the declaration, never the name `List`. A literal only. |
 
 ### 6.15 Struct layout (ML) — TDP-2-027
 
@@ -1145,6 +1156,7 @@ source-level entry as an error, so a project can be ready before it upgrades.
 | **B-20** | **`static` only before `fn`** (SY-4): `fn T.m(...) static: R` is an error. | Rejects programs that compile in 2.x. | The 2.3 warning's `Fix:`; `turf migrate 3.0` moves the word. | yes |
 | **B-21** | **`export` removed** (SY-5): `export immut` is an error; `pub immut` is the spelling. `export` stays reserved. | Rejects programs that compile in 2.x. | The 2.3 warning's `Fix:`; `turf migrate 3.0` writes `pub immut`. | yes |
 | **B-22** | **Compact struct layout by default** (TDP-2-027, D-29): a struct without `@layout(c)` is laid out by decreasing alignment; ML-4 becomes an error. | `sizeof` changes for most structs, and a struct whose bytes C reads without `@layout(c)` would see a different layout. | ML-4's warning and `Fix:` from 2.7; `turf migrate 3.0` adds `@layout(c)` where it fires; `--struct-layout=declared` stays for bisecting. | yes |
+| **B-23** | **A range that counts the wrong way runs zero times** (TDP-3-004): `for i in 5..1`, or a `step` that moves away from the end. | A loop that runs past its end and leaves with `break` stops running. | E162 warns for constant bounds since 2.2.0; bounds known only at run time need a check in a 2.x minor before the last one. Such a loop is rewritten as `while true`. | yes |
 | **B-4** | **GC write-barrier contract** (only if RT-2′ is chosen over RT-2). | `unsafe` and C code storing a GC pointer into a GC object must call a barrier. | `mem::` helper plus an RT-5 check that finds missing barriers. | no (RT-2 is 3.x) |
 | **B-5** | **New reserved words**, only if a contextual keyword cannot express a feature (CC-4(b)). | An identifier with that name stops parsing. | `turf migrate` renames it. | no |
 | **B-6** | **Meaning of `fn(T): R[N]`** (G-1, "fix the grammar"). | Changes the parse of an existing type. | Not needed if G-1's additive spelling suffices. | no |
@@ -1159,7 +1171,7 @@ site it changes: it is the type 2.x reads the arguments from.
 ### 7.2 What adds nothing to the register
 
 DX-1, DX-2, SL-0 … SL-7, NM-1 … NM-6, LG-1 … LG-7, LB-1 … LB-3, PK-1 … PK-4, SY-1,
-PC-1 and PC-4 are additive or unobservable. The designs TDP-2-002 rejects (a
+SY-6 … SY-9, PC-1 and PC-4 are additive or unobservable. The designs TDP-2-002 rejects (a
 global wrapping flag, wrapping by default in optimized builds, undefined
 overflow) would be breaking and stay rejected. If NM-3 and RT-5 together show
 that default-checked arithmetic is still too costly, the answer is more NM-2
@@ -1172,7 +1184,7 @@ proof, not a changed default.
 2. **3.0.0-rc.N** tags are cut from `master`, as for 2.0; the package registry's
    most-used packages are built against each release candidate and their
    authors told of failures.
-3. **3.0.0** ships with the register applied, `turf` updated, and the website's
+3. **3.0.0** ships with the register applied, SY-6 … SY-9 in it, `turf` updated, and the website's
    current documentation switched to 3.0. The 2.x documentation moves to an
    archived section.
 4. **Maintenance:** the last 2.8.x receives bug-fix and soundness patches for
@@ -1188,6 +1200,10 @@ proof, not a changed default.
 breaks. It is cut when PC-1 … PC-4 and the aim-B items have shipped in 2.x and
 the register's "yes" rows are ready to switch on. An entry marked "no" that
 turns out to be needed waits for 4.0 unless it closes a soundness hole.
+
+It is also the release in which Turf becomes a first language (D-31). SY-6 …
+SY-9 are finished and tested before the first release candidate, and no other
+additive feature joins 3.0.0.
 
 ---
 
@@ -1252,6 +1268,12 @@ calls that any TDP touching them may reopen.
 |---|---|---|---|
 | **D-30** | F-S3: do the Resolver and TypeChecker keep writing their results onto the AST, or into side tables? | Side tables. The AST holds what the parser built; a `SemanticModel` owned by the compilation holds types, symbols, call targets and instantiations, keyed by node id. A monomorphized clone is a new tree with new ids. Codegen and the query facade read the model, and Codegen has no type inference of its own. | `docs/development/changes/F-S3.md` |
 
+### 8.6 Decided by the owner, 2026-12-26
+
+| ID | Question | Decision | Specified in |
+|---|---|---|---|
+| **D-31** | TDP-3-004's features are additive. Do they wait for a 3.x minor, or ship in 3.0.0? | In 3.0.0, as the only exception to "3.0.0 is the register": Turf 3 is the release in which Turf becomes easy to learn first. The cost is a larger 3.0.0 to test. | TDP-3-004, TDP-2-020 |
+
 No decision is open. A new one is added here with a recommendation and asked
 of the owner before the item it blocks starts.
 
@@ -1278,4 +1300,4 @@ of the owner before the item it blocks starts.
   CC-0 … CC-6, DX-1 … DX-4, SL-0 … SL-8, NM-1 … NM-6, B-1 … B-11, D-1 … D-21.
   New in this document: PC-1 … PC-4, LB-1 … LB-5, PK-1 … PK-4, IF-1 … IF-5,
   B-12 … B-15, D-22 … D-26, DX-5 … DX-10, ML-1 … ML-4, B-22, D-28, D-29,
-  CX-1 … CX-6, EX-1 … EX-9, RT-7.
+  SY-6 … SY-9, B-23, D-31, CX-1 … CX-6, EX-1 … EX-9, RT-7.
