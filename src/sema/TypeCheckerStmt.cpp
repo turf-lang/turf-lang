@@ -568,6 +568,16 @@ static bool isDeclaredErrorTypeValue(const TurfType *T) {
 
 
 void TypeChecker::visitReturn(ReturnExprAST &Node) {
+  // LG-5: this lambda's return type is what its `return`s give.
+  if (LambdaReturns_ && !ReturnTypeStack_.empty() && ReturnTypeStack_.back() &&
+      ReturnTypeStack_.back()->isGuess()) {
+    if (Node.getVal())
+      visitWithExpectedType(Node.getVal(), nullptr);
+    const TurfTypePtr T = getType(Node.getVal());
+    LambdaReturns_->push_back({T, Node.getVal(), Node.getLoc()});
+    setType(&Node, T ? T : TurfVoid());
+    return;
+  }
   if (Node.getVal()) {
     TurfTypePtr Want = ReturnTypeStack_.empty() ? nullptr : ReturnTypeStack_.back();
     if (Want && Want->isErrorUnion())

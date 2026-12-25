@@ -16,6 +16,7 @@
 #include "sema/Types.h"                 // TurfType
 
 class ExprAST;
+class FuncDefExprAST;
 namespace Monomorphize {
 class InstantiationCollector;
 }
@@ -29,6 +30,13 @@ class InstantiationCollector;
 // used by TypeCheckerExpr.cpp's visitBinary (operator-overload candidate
 // matching) as well as TypeCheckerCall.cpp's own UFCS receiver matching.
 bool sameTypeExact(const TurfType *A, const TurfType *B);
+
+// LG-5, defined in TypeCheckerLambda.cpp: whether a lambda still has a
+// parameter or return type its writer left out; @p E as such a lambda, or
+// null; and whether a call has one among its arguments.
+bool hasOmittedTypes(const FuncDefExprAST &Lambda);
+const FuncDefExprAST *lambdaWithOmittedTypes(const ExprAST *E);
+bool hasOmittedLambda(const std::vector<std::unique_ptr<ExprAST>> &Args);
 /// The struct @p T names (a TurfStructType, or the registered struct of a
 /// NamedType or GenericType), or null.
 const TurfStructType *defaultStructOf(const TurfType *T);

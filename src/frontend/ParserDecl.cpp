@@ -1185,6 +1185,17 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
     SourceLocation ParamNameLoc = Lex().CurLoc;
     getNextToken(); // consume parameter name
 
+    // LG-5: a lambda's parameter may leave its type out. It is `guess` until
+    // the TypeChecker reads it from the function type the lambda goes into
+    // (TypeChecker::inferLambdaSignature()).
+    if (AsLambda && (Parser().CurTok == ',' || Parser().CurTok == ')')) {
+      Params.push_back({std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, ParamNameLoc),
+                        ParamName, ParamNameLoc, SourceLocation{0, 0, ""}});
+      if (Parser().CurTok == ',')
+        getNextToken();
+      continue;
+    }
+
     if (Parser().CurTok != TOK_COLON) {
       LogErrorAt(Lex().CurLoc, ErrCode::MissingColon,
                  "I expected a `:` after the parameter name `" + ParamName + "` in " +
@@ -1324,23 +1335,34 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // Expect TOK_COLON
   if (ReportArrowReturnType())
     return nullptr;
-  if (Parser().CurTok != TOK_COLON) {
+  // LG-5: `fn(x) { ... }`, a lambda whose return type is left out.
+  // `fn(x) => x + 1` leaves it out too; its arrow is reported below.
+  const bool OmitsReturnType =
+      AsLambda && (Parser().CurTok == '{' ||
+                   (Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>'));
+  if (!OmitsReturnType && Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `" + FnHead + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
     return nullptr;
   }
-  getNextToken(); // eat ':'
+  if (!OmitsReturnType)
+    getNextToken(); // eat ':'
 
   // Call ParseType() → save as ReturnType
   const SourceLocation RetTypeStart = Lex().CurLoc;
-  TypeReprPtr RetType = ParseType();
+  TypeReprPtr RetType =
+      OmitsReturnType
+          ? std::make_shared<BuiltinTypeRepr>(BuiltinTypeRepr::Which::Guess, FnLoc)
+          : ParseType();
   if (!RetType) {
     LogErrorAt(Lex().CurLoc, ErrCode::ExpectedType, "I expected a return type.", SLM::ErrorCategory::DECLARATION);
     return nullptr;
   }
   // DX-5: the declared return type, for the span a wrong `return` points back at.
-  const SourceLocation RetTypeLoc{RetTypeStart.Line, RetTypeStart.Col, RetTypeStart.Filename,
-                                  Lex().PrevTokEndLine, Lex().PrevTokEndCol};
+  const SourceLocation RetTypeLoc =
+      OmitsReturnType ? SourceLocation{0, 0, ""}
+                      : SourceLocation{RetTypeStart.Line, RetTypeStart.Col, RetTypeStart.Filename,
+                                       Lex().PrevTokEndLine, Lex().PrevTokEndCol};
 
   // `fn f(): int;` used to build a FuncDefExprAST with a null Body as a
   // "forward declaration". Turf has none (the program is one pass over all

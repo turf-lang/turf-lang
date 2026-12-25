@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E129
+// EXPECT-DIAG: `null` does not say which reference type it is
+// LG-5 (#401, FREEZE F-FN-7): `null` has no type of its own.
+
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    immut d = l.map(fn(x) { return null; });
+    return 0;
+}

@@ -109,6 +109,7 @@ fn main(): int {
     test::assert(l.length() == 3 && l.get(0) == 3, "List.push / length / get / set");
     l.sort(cmp_int);
     test::assert(l.get(0) == 1 && l.binary_search(2, cmp_int) == 1 && l.find(is_three) == 2, "List.sort / binary_search / find");
+    test::assert(l.map(fn(x) { return x * 2; }).get(2) == 6 && l.filter(fn(x) { return x > 1; }).length() == 2, "List.map / filter");
     test::assert(l.pop() == 3, "List.pop");
     mut lc: List<int> = l.copy();
     lc.push(9);

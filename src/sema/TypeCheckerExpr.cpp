@@ -288,6 +288,10 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   //     function's own signature.
   if (sem::resolvedFunctionRef(Node)) {
     typeCaptureReads(Node);
+    if (!inferLambdaSignature(Node)) {
+      setType(&Node, nullptr);
+      return;
+    }
     if (!sem::resolvedFunctionRef(Node)->TypeParams.empty()) {
       typeGenericFunctionValue(Node);
       return;

@@ -230,6 +230,16 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
   TurfTypePtr SavedType = ExpectedFnType_;
   const ExprAST *SavedCallSite = ExpectedCallSite_;
   TurfTypePtr SavedCallType = ExpectedCallType_;
+  const ExprAST *SavedElemSite = ExpectedElemSite_;
+  TurfTypePtr SavedElemType = ExpectedElemType_;
+  ExpectedElemSite_ = nullptr;
+  ExpectedElemType_ = nullptr;
+  if (Expected && dynamic_cast<const ArrayLiteralExprAST *>(E))
+    if (const auto *Arr = dynamic_cast<const ::ArrayType *>(Expected.get());
+        Arr && Arr->getElementTypePtr() && Arr->getElementTypePtr()->isFunc()) {
+      ExpectedElemSite_ = E;
+      ExpectedElemType_ = Arr->getElementTypePtr();
+    }
   if (Expected && Expected->isFunc() && dynamic_cast<const VariableExprAST *>(E)) {
     ExpectedFnSite_ = E;
     ExpectedFnType_ = Expected;
@@ -253,6 +263,8 @@ void TypeChecker::visitWithExpectedType(const ExprAST *E,
     ExpectedCallType_ = nullptr;
   }
   const_cast<ExprAST *>(E)->accept(*this);
+  ExpectedElemSite_ = SavedElemSite;
+  ExpectedElemType_ = SavedElemType;
   ExpectedFnSite_ = SavedSite;
   ExpectedFnType_ = SavedType;
   ExpectedCallSite_ = SavedCallSite;
@@ -899,6 +911,7 @@ void TypeChecker::visitFuncCall(FuncCallExprAST &Node) {
   const bool HasExpected = ExpectedCallSite_ == &Node && ExpectedCallType_ &&
                            !ExpectedCallType_->isGuess();
   visitFuncCallImpl(Node);
+  rejectUnsettledLambdas(Node.getArgs());
   applyWrittenConstructedType(Node);
   if (!HasExpected)
     inferConstructedType(Node);
@@ -1027,6 +1040,12 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   std::vector<TurfTypePtr> ArgTypes;
   for (size_t I = 0; I < Node.getArgs().size(); ++I) {
     const ExprAST *Arg = Node.getArgs()[I].get();
+    // LG-5: a lambda with types left out waits for the callee the other
+    // arguments choose (settleLambdaArguments()).
+    if (lambdaWithOmittedTypes(Arg) && !sem::callCandidates(Node).empty()) {
+      ArgTypes.push_back(nullptr);
+      continue;
+    }
     visitWithExpectedType(Arg, I < ExpectedParams.size() ? ExpectedParams[I] : nullptr);
     ArgTypes.push_back(getType(Arg));
   }
@@ -1521,6 +1540,24 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       }
     }
 
+    if (hasOmittedLambda(Node.getArgs())) {
+      const int Chosen = chooseForLambdaArguments(
+          TypeMatches.size(), ArgTypes,
+          [&](size_t K, size_t I) {
+            return I < TypeMatches[K]->Params.size() ? TypeMatches[K]->Params[I].Type : nullptr;
+          },
+          [&](size_t K) { return TypeMatches[K].get(); }, CalleeName, Node.getLoc());
+      if (Chosen >= 0)
+        Best = TypeMatches[Chosen];
+      if (Chosen < 0 ||
+          !settleLambdaArguments(Node.getArgs(), Best->Params, 0,
+                                 Written ? writtenSubst(*Best, *Written) : TypeWalk::SubstMap{},
+                                 ArgTypes, CalleeName)) {
+        setType(&Node, nullptr);
+        return;
+      }
+    }
+
     sem::setResolvedCallTarget(Node, Best);
 
     // SEM-002 -- see visitVarDecl()'s identical comment (TypeCheckerDecl.cpp).
@@ -1724,7 +1761,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
 
 bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
                                   const TurfTypePtr &BaseTy,
-                                  const std::vector<TurfTypePtr> &ArgTypes,
+                                  std::vector<TurfTypePtr> ArgTypes,
                                   std::vector<const ResolverFunctionSymbol *> *OutNamedCandidates) {
   if (!BaseTy)
     return false;
@@ -1815,8 +1852,14 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
       if (ArgTypes[i])
         TypeWalk::unify(substituteReturnType(C->Params[i + 1].Type, FromWritten),
                         ArgTypes[i], Subst);
+    // What a lambda with types left out may still bind (LG-5).
+    std::vector<std::string> FromLambda;
+    for (int i = 0; i < ArgCount; ++i)
+      if (lambdaWithOmittedTypes(Node.getArgs()[i].get()))
+        TypeWalk::collectParamOrder(C->Params[i + 1].Type, FromLambda);
     for (const auto &TP : C->TypeParams)
-      if (!Subst.count(TP))
+      if (!Subst.count(TP) &&
+          std::find(FromLambda.begin(), FromLambda.end(), TP) == FromLambda.end())
         return false;
     Bound.emplace(C, std::move(Subst));
     return true;
@@ -1968,6 +2011,25 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
   }
   if (ExactMatches.size() == 1)
     Best = ExactMatches[0];
+  if (hasOmittedLambda(Node.getArgs())) {
+    const auto &Pool = ExactMatches.empty() ? TypeMatches : ExactMatches;
+    const int Chosen = chooseForLambdaArguments(
+        Pool.size(), ArgTypes, [&](size_t K, size_t I) { return paramType(Pool[K], I + 1); },
+        [&](size_t K) { return Pool[K]; }, MethodName, Node.getLoc());
+    if (Chosen >= 0)
+      Best = Pool[Chosen];
+    const auto It = Bound.find(Best);
+    if (Chosen < 0 ||
+        !settleLambdaArguments(Node.getArgs(), Best->Params, 1,
+                               It == Bound.end() ? TypeWalk::SubstMap{} : It->second, ArgTypes,
+                               MethodName)) {
+      setType(&Node, nullptr);
+      return true; // reported
+    }
+    // Bind again, now with the lambdas' types.
+    Bound.erase(Best);
+    bindTypeParams(Best);
+  }
 
   // A generic Best: its type arguments must agree (consistentTypeArgs()),
   // and the call is an instantiation request
@@ -2071,6 +2133,7 @@ bool TypeChecker::rejectNullableNonVariableUse(const ExprAST *Base,
 
 void TypeChecker::visitMethodCall(MethodCallExprAST &Node) {
   visitMethodCallImpl(Node);
+  rejectUnsettledLambdas(Node.getArgs());
   // LG-2's `obj.method::<T>(...)`: UFCS binds written type arguments to a
   // generic function (tryUFCSFallback()). A method of a generic struct takes
   // its type arguments from the receiver, so on a bound method they have
@@ -2144,6 +2207,11 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
   // 2. Visit all argument expressions bottom-up; collect inferred types.
   std::vector<TurfTypePtr> ArgTypes;
   for (const auto &Arg : Node.getArgs()) {
+    // LG-5, as in visitFuncCallImpl().
+    if (lambdaWithOmittedTypes(Arg.get())) {
+      ArgTypes.push_back(nullptr);
+      continue;
+    }
     Arg->accept(*this);
     ArgTypes.push_back(getType(Arg.get()));
   }
@@ -2651,6 +2719,26 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
 
         if (!TypeMatches.empty()) {
           const ResolverFunctionSymbol *Best = TypeMatches[0];
+          if (hasOmittedLambda(Node.getArgs())) {
+            const size_t Offset = IsStaticMethod ? 0 : 1;
+            const int Chosen = chooseForLambdaArguments(
+                TypeMatches.size(), ArgTypes,
+                [&](size_t K, size_t I) {
+                  return substituteReturnType(TypeMatches[K]->Params[I + Offset].Type,
+                                              SubstFor(TypeMatches[K]));
+                },
+                [&](size_t K) { return TypeMatches[K]; },
+                TypeIdentity::bareName(StructName) + "." + MethodName,
+                Node.getLoc());
+            if (Chosen >= 0)
+              Best = TypeMatches[Chosen];
+            if (Chosen < 0 ||
+                !settleLambdaArguments(Node.getArgs(), Best->Params, Offset, SubstFor(Best),
+                                       ArgTypes, TypeIdentity::bareName(StructName) + "." + MethodName)) {
+              setType(&Node, nullptr);
+              return;
+            }
+          }
           Subst = SubstFor(Best);
           sem::setResolvedCallTarget(Node, std::make_shared<ResolverFunctionSymbol>(*Best));
           // SEM-002 -- see visitVarDecl()'s identical comment
@@ -3579,6 +3667,15 @@ void TypeChecker::visitTry(TryExprAST &Node) {
     TryMisuseError(Node.getLoc(), "`try` returns an error from the function it "
                    "is in, and this one is outside every function.",
                    "Move it into a function that returns `!T`.")
+        .raise();
+    return;
+  }
+  if (Declared->isGuess()) { // LG-5: a return type is never read as `!T`
+    TryMisuseError(Node.getLoc(),
+                   "`try` returns an error from the lambda it is in, and this lambda does not "
+                   "say that it returns `!T`.",
+                   "Write its return type, as in `fn(x: int): !int { ... }`, or handle the "
+                   "error here with `recover`.")
         .raise();
     return;
   }

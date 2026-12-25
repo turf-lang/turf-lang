@@ -525,7 +525,7 @@ fn main(): int {
 |---|---|
 | `List.push`, `Stack.push`, `Queue.enqueue` | amortised O(1); the occasional doubling copies the storage. A `Queue.enqueue` into a full buffer that has dequeued elements instead moves the live elements to the front, O(n) |
 | `pop`, `peek`, `dequeue`, `length`, `get`, `set`, `l[i]`, `s[i]` | O(1) |
-| `List.find` | O(n) |
+| `List.find`, `List.map`, `List.filter` | O(n) calls |
 | `List.sort` | O(n^2), stable |
 | `List.binary_search` | O(log n) |
 | `Map.put`, `get`, `try_get`, `contains`, `index_of`, `remove`, `m[k]` | O(1) average |
@@ -595,6 +595,36 @@ A new, independent list with the same elements in the same order.
 ### `List.find(predicate: fn(T): bool): int`
 
 See [Sorting and searching](#sorting-and-searching).
+
+### `List.map(f: fn(T): U): List<U>`
+
+A new list of `f` applied to each element, in order. The element type of the
+result is what `f` returns.
+
+### `List.filter(keep: fn(T): bool): List<T>`
+
+A new list of the elements `keep` answers `true` for, in order.
+
+Neither changes the list it is called on.
+
+```turflang
+import list::List;
+
+fn main(): int {
+    mut words: List<string> = List::default();
+    words.push("turf");
+    words.push("is");
+    words.push("green");
+
+    immut lengths = words.map(fn(w) { return w.length(); });
+    printline(lengths.get(2));                                   // 5
+
+    immut shortest = 3;
+    immut long_words = words.filter(fn(w) { return w.length() >= shortest; });
+    printline(long_words.length());                              // 2
+    return 0;
+}
+```
 
 ---
 

@@ -547,6 +547,10 @@ inline const VariableSymbol *getResolvedSymbol(const VarDeclExprAST &N) { return
 /// substituted.
 inline const std::vector<LambdaCapture> &captures(const FuncDefExprAST &N) { return ReadModel().captures(N.getNodeID()); }
 inline std::vector<LambdaCapture> &mutCaptures(const FuncDefExprAST &N) { return WriteModel().capturesFor(N.getNodeID()); }
+/// LG-5: the variables a lambda's parameters declare, in order.
+inline std::vector<std::shared_ptr<VariableSymbol>> &lambdaParams(const FuncDefExprAST &N) {
+  return WriteModel().lambdaParamsFor(N.getNodeID());
+}
 /// The name the function is registered, looked up and mangled under: a
 /// method's with its receiver's TypeIdentity (`m::Pt.twice` for `fn
 /// Pt.twice()` on an imported `m::Pt`, which Pass 1b records, F-S3b), else
