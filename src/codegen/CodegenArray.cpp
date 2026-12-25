@@ -269,8 +269,24 @@ Value *ArrayDeclExprAST::codegen() {
     Builder->SetInsertPoint(DoneBB);
   }
 
-  // If we have an initializer list, store each element
-  if (InitExpr) {
+  if (RangeStart) {
+    // `= 1..100`: a loop, so a big range costs no code size.
+    Type *I64 = Type::getInt64Ty(*TheContext);
+    BasicBlock *PreBB = Builder->GetInsertBlock();
+    BasicBlock *LoopBB = BasicBlock::Create(*TheContext, "arrrange", TheFunction);
+    BasicBlock *DoneBB = BasicBlock::Create(*TheContext, "arrrange.done", TheFunction);
+    Builder->CreateBr(LoopBB);
+    Builder->SetInsertPoint(LoopBB);
+    PHINode *I = Builder->CreatePHI(I64, 2, "arrrange.i");
+    I->addIncoming(ConstantInt::get(I64, 0), PreBB);
+    Value *Indices[] = {ConstantInt::get(I64, 0), I};
+    Builder->CreateStore(Builder->CreateAdd(I, ConstantInt::getSigned(I64, *RangeStart), "arrrange.val"),
+                         Builder->CreateInBoundsGEP(ArrTy, Alloca, Indices, "arrrange.elem"));
+    Value *Next = Builder->CreateAdd(I, ConstantInt::get(I64, 1), "arrrange.next");
+    I->addIncoming(Next, LoopBB);
+    Builder->CreateCondBr(Builder->CreateICmpULT(Next, ConstantInt::get(I64, Size)), LoopBB, DoneBB);
+    Builder->SetInsertPoint(DoneBB);
+  } else if (InitExpr) { // otherwise a list's elements are stored one by one
     Value *RHSVal = InitExpr->codegen();
     if (!RHSVal)
       return nullptr;

@@ -1,8 +1,6 @@
 // F-11e: tests moved from fail_*.tr files, one function each; each `@test` names the
 // error its body must be rejected with.
 
-import list::List;
-
 // Regression test (Issue #180 follow-up): a do-while's body is its own
 // block scope (Resolver::visitBlock() enters/exits a scope around it) and
 // Resolver::visitDoWhile() resolves the body BEFORE the condition -- by the
@@ -65,26 +63,19 @@ fn rejects_for_range_struct_bound(): void {
     }
 }
 
-@test(compile_error, E005, "I cannot use for-each on the type `list::List<int>`, which is not an array or a string.")
-fn rejects_foreach_over_list(): void {
-    mut l: List<int> = List::default();
-    for value in l {
-    }
-}
-
 struct Point {
     x: int,
     y: int
 }
 
-@test(compile_error, E005, "I cannot use for-each on the type `Point`, which is not an array or a string.")
+@test(compile_error, E005, "I cannot use for-each on the type `Point`, which is not an array, a string or a collection.")
 fn rejects_foreach_over_struct(): void {
     mut p: Point = Point::default();
     for value in p {
     }
 }
 
-@test(compile_error, E005, "I cannot use for-each on the type `int`, which is not an array or a string.")
+@test(compile_error, E005, "I cannot use for-each on the type `int`, which is not an array, a string or a collection.")
 fn rejects_foreach_pair_over_non_array(): void {
     immut x: int = 5;
     for (index, value) in x {

@@ -292,23 +292,9 @@ could break that (`s[0] = 1` is **E056**, "No `operator[]=` matches `set::Set<in
 
 ## Iteration
 
-A collection is not a built-in array, so `for x in l` does not work on it
-(**E005**, "for-each requires an array or a string"). Walk a `List` by index, a `Stack` or
-`Queue` by emptying it, and a `Map` through `keys()` or `values()`.
-
-<!-- doc-example: fails E005 -->
-```turflang
-import list::List;
-
-fn main(): int {
-    mut l: List<int> = List::default();
-    l.push(1);
-    for x in l {
-        printline(x);
-    }
-    return 0;
-}
-```
+`for` walks every collection, in the order the items were added. For a `Stack`
+that is bottom to top, and for a `Queue` front to back. Nothing is removed. A
+`Map` gives its keys.
 
 ```turflang
 import list::List;
@@ -316,27 +302,39 @@ import map::Map;
 import io;
 
 fn main(): int {
-    mut l: List<string> = List::default();
-    l.push("a");
-    l.push("b");
-    mut i: int = 0;
-    while i < l.length() {
-        io::printline(l[i]);
-        i = i + 1;
+    immut l: List<string> = List::from(["a", "b"]);
+    for item in l {
+        io::printline(item);
+    }
+    for (i, item) in l {
+        io::printline((i to string) + " " + item);
     }
 
     mut m: Map<string, int> = Map::default();
     m.put("x", 1);
     m.put("y", 2);
-    immut ks: List<string> = m.keys();
-    mut j: int = 0;
-    while j < ks.length() {
-        io::printline(ks[j] + " = " + (m.get(ks[j]) to string));   // x = 1, then y = 2
-        j = j + 1;
+    for key in m {
+        io::printline(key + " = " + (m.get(key) to string));
     }
     return 0;
 }
 ```
+
+```text
+a
+b
+0 a
+1 b
+x = 1
+y = 2
+```
+
+The length is read once, before the first pass: items the body adds are not
+visited, and a body that removes items makes `get` panic when the loop reaches a
+position that is gone. A `Set` changes its order on `remove`, so do not remove
+from the set being walked; walk `s.copy()`. The rules, and how to make a type of
+your own work with `for`, are in
+[Control flow](../control_flow.md#collections-and-types-of-your-own).
 
 `Map.keys()` and `Map.values()` return **copies**, so changing the map while you
 walk a result cannot invalidate it. The `i`-th key and the `i`-th value belong to
@@ -644,6 +642,11 @@ Removes and returns the top element. Panics if empty.
 
 Returns the top element without removing it. Panics if empty.
 
+### `Stack.get(i: int): T`
+
+The element at position `i`, counted from the bottom; the top is
+`get(length() - 1)`. Removes nothing. Panics out of range.
+
 ### `Stack.length(): int`
 
 The number of elements.
@@ -686,6 +689,11 @@ Removes and returns the front element. Panics if empty.
 ### `Queue.peek(): T`
 
 Returns the front element without removing it. Panics if empty.
+
+### `Queue.get(i: int): T`
+
+The element at position `i`, counted from the front: `get(0)` is what `dequeue`
+returns next. Removes nothing. Panics out of range.
 
 ### `Queue.length(): int`
 
@@ -849,6 +857,10 @@ The position of `item` in the set's stored order (what `s[i]` indexes), or `-1`.
 Removes `item`. Returns `true` if it was present, `false` if not. As with
 `Map.remove`, the stored order changes after a removal: the last element takes
 the freed position.
+
+### `Set.get(i: int): T`
+
+The element at position `i` of the stored order, as `s[i]`. Panics out of range.
 
 ### `Set.length(): int`
 

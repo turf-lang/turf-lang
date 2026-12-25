@@ -617,7 +617,10 @@ Value *ForEachExprAST::codegen() {
 
   const TurfType *IterableTy = getExprType(Iterable.get());
   const bool IsString = IterableTy && IterableTy->isString();
-  if (!IterableTy || (!IsString && !isArrayType(IterableTy))) {
+  // F-2: the TypeChecker resolved `get` exactly when this loop walks a struct.
+  const auto *Get = dynamic_cast<const MethodCallExprAST *>(GetCall.get());
+  const bool IsCollection = Get && sem::getResolvedCallTarget(*Get);
+  if (!IterableTy || (!IsString && !IsCollection && !isArrayType(IterableTy))) {
     llvm::report_fatal_error(
         "Internal error: for-each iterable is not an array or a string. "
         "This should have been caught by the TypeChecker.");
@@ -625,10 +628,12 @@ Value *ForEachExprAST::codegen() {
   }
 
   const auto *ArrTy = dynamic_cast<const ::ArrayType *>(IterableTy);
-  int Size = IsString ? -1 : ArrTy->getSize();
-  const bool IsSlice = !IsString && Size < 0;
+  int Size = ArrTy ? ArrTy->getSize() : -1;
+  const bool IsSlice = ArrTy && Size < 0;
 
-  TurfTypePtr ElemTy = IsString ? TurfChar() : ArrTy->getElementTypePtr();
+  TurfTypePtr ElemTy = IsCollection ? Model()->typeOf(GetCall->getNodeID())
+                       : IsString   ? TurfChar()
+                                    : ArrTy->getElementTypePtr();
   Type *ElemLLVMTy = getLLVMType(ElemTy.get());
 
   // 1. Get an address for the iterable to GEP into, and the bound. A `T[]`
@@ -640,7 +645,33 @@ Value *ForEachExprAST::codegen() {
   //    fresh temp alloca.
   Value *ArrPtr = nullptr;
   Value *SizeVal = nullptr;
-  if (IsString) {
+  AllocaInst *SeqAlloca = nullptr; // a collection's address, SeqName's storage
+  auto AddressOf = [&](const ExprAST *Constness) -> Value * {
+    auto *E = const_cast<ExprAST *>(Constness);
+    const TurfType *Ty = getExprType(E);
+    if (Ty && Ty->isPointer())
+      return E->codegen();
+    // Only a place has an address; a call's result is stored first.
+    const auto *Index = dynamic_cast<const ArrayAccessExprAST *>(E);
+    if (dynamic_cast<const VariableExprAST *>(E) || dynamic_cast<const FieldAccessExprAST *>(E) ||
+        (Index && !sem::indexGetTarget(*Index)))
+      if (Value *Place = E->codegenLValue())
+        return Place;
+    Value *V = E->codegen();
+    if (!V)
+      return nullptr;
+    AllocaInst *Tmp = CreateEntryBlockAlloca(TheFunction, "foreach.tmp", Ty);
+    Builder->CreateStore(V, Tmp);
+    return Tmp;
+  };
+  if (IsCollection) {
+    ArrPtr = AddressOf(Iterable.get());
+    if (!ArrPtr)
+      return nullptr;
+    SeqAlloca = CreateEntryBlockAlloca(TheFunction, SeqName,
+                                       TypeTable::reference(TurfInt()).get());
+    Builder->CreateStore(ArrPtr, SeqAlloca);
+  } else if (IsString) {
     // SY-1: the string and its length are taken once, before the first
     // iteration. A string's allocation never shrinks and the collector does
     // not move it, so every byte below that length stays readable whatever
@@ -719,6 +750,27 @@ Value *ForEachExprAST::codegen() {
     }
   }
 
+  // The hidden calls read their variables from the same scope. `length()` runs
+  // once, before the first pass, as the bound of `for i in 0..c.length()` does.
+  if (IsCollection) {
+    const TurfTypePtr RefTy = TypeTable::reference(TurfInt());
+    NamedValues[SeqName] = {SeqAlloca, RefTy};
+    NamedValues[CounterName] = {CounterAlloca, TurfInt()};
+    if (Symbols()) {
+      Symbols()->DeclareSymbol(SeqName, RefTy, Loc, SeqAlloca);
+      Symbols()->DeclareSymbol(CounterName, TurfInt(), Loc, CounterAlloca);
+    }
+    if (sem::getResolvedCallTarget(*static_cast<const MethodCallExprAST *>(KeysCall.get()))) {
+      Value *Keys = AddressOf(KeysCall.get());
+      if (!Keys)
+        return nullptr;
+      Builder->CreateStore(Keys, SeqAlloca);
+    }
+    SizeVal = LengthCall->codegen();
+    if (!SizeVal)
+      return nullptr;
+  }
+
   // 4. Basic blocks.
   BasicBlock *CondBB =
       BasicBlock::Create(*TheContext, "foreach.cond", TheFunction);
@@ -739,6 +791,13 @@ Value *ForEachExprAST::codegen() {
   TheFunction->insert(TheFunction->end(), BodyBB);
   Builder->SetInsertPoint(BodyBB);
 
+  Value *ElemVal = nullptr;
+  if (IsCollection) {
+    // `get` checks the index itself: the body may have shrunk the collection.
+    ElemVal = GetCall->codegen();
+    if (!ElemVal)
+      return nullptr;
+  } else {
   Value *IdxForGEP = Builder->CreateLoad(Type::getInt64Ty(*TheContext),
                                          CounterAlloca, "foreach.idxval");
   // The index is compiler-generated and provably in [0, Size) -- no runtime
@@ -748,7 +807,7 @@ Value *ForEachExprAST::codegen() {
   // pointer each point at element 0.
   Value *ElemPtr = Builder->CreateInBoundsGEP(ElemLLVMTy, ArrPtr, IdxForGEP,
                                               "foreach.elemptr");
-  Value *ElemVal = Builder->CreateLoad(ElemLLVMTy, ElemPtr, "foreach.elem");
+  ElemVal = Builder->CreateLoad(ElemLLVMTy, ElemPtr, "foreach.elem");
   // SY-1: a `'\0'` here means the body made the string shorter than the
   // loop's position, so `s[i]` would be out of bounds: panic as it does.
   if (IsString) {
@@ -763,6 +822,7 @@ Value *ForEachExprAST::codegen() {
       Builder->CreateUnreachable();
     TheFunction->insert(TheFunction->end(), OkBB);
     Builder->SetInsertPoint(OkBB);
+  }
   }
   Builder->CreateStore(ElemVal, ValueAlloca);
 
@@ -818,6 +878,11 @@ Value *ForEachExprAST::codegen() {
     } else {
       NamedValues.erase(IndexVarName);
     }
+  }
+
+  if (IsCollection) {
+    NamedValues.erase(SeqName);
+    NamedValues.erase(CounterName);
   }
 
   return Constant::getNullValue(Type::getDoubleTy(*TheContext));

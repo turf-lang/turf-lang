@@ -1,6 +1,8 @@
 #ifndef AST_DECL_H
 #define AST_DECL_H
 
+#include <cstdint>
+#include <optional>
 #include "frontend/AST.h"
 #include "frontend/Annotation.h"
 
@@ -572,6 +574,9 @@ public:
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
   SourceLocation TypeLoc;
+  /// `mut a: int[] = 1..100;`: the array holds RangeStart, RangeStart + 1, ...
+  /// and InitExpr is the range as written, checked but never run.
+  std::optional<int64_t> RangeStart;
   /// `mut r: T[N];` in a `fn<T, N: size>`: the size is the size parameter
   /// N (Size is ArrayType::kSymbolicSize) until the monomorphizer sets it.
   std::string SizeParam;
@@ -595,6 +600,7 @@ public:
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
     Cloned->TypeLoc = TypeLoc;
+    Cloned->RangeStart = RangeStart;
     return Cloned;
   }
 };

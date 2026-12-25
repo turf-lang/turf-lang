@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E123
+// EXPECT-DIAG: the bounds of its range are not both written as whole numbers.
+fn main(): int {
+    immut n: int = 5;
+    mut a: int[] = 0..n;
+    return a[0];
+}

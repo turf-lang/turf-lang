@@ -1,33 +1,27 @@
-TURF E005 -- FOR-EACH NON-ARRAY:
+TURF E005 -- FOR OVER SOMETHING THAT HAS NO ITEMS:
 
 CAUSE:
-  A `for x in y { ... }` loop was used where `y` is neither an array
-  (`T[N]`, or a `T[]` parameter) nor a `string`. Scalars, structs,
-  `List<T>`/`Map<K,V>`, and other types aren't supported targets.
+  `for x in y { ... }` where `y` is not an array, a string, a range or a
+  collection. A number, a bool, or a struct with neither `length()` nor
+  `get(i)` cannot be walked.
 
-CORRECT USAGE:
-    mut nums: int[3] = [1, 2, 3];
-    for value in nums {
-        io::printline(value to string);
+CORRECT:
+    fn main(): int {
+        immut nums: int[3] = [1, 2, 3];
+        for value in nums {
+            printline(value);
+        }
+        return 0;
     }
 
 INCORRECT:
-    mut n: int = 5;
-    for value in n {
-        io::printline(value to string);
-    }
-    // ERROR: I cannot use for-each on the type `int`, which is not an array
-    //   or a string.
-
-WHAT THIS ERROR IS NOT:
-  Not about array SIZE -- a for-each over an unsized array parameter
-  (`arr: int[]`) is legal (E006, which used to refuse it, is retired).
-  This one fires when the target isn't an array at all, of any size.
+    for value in 5 { }
+    // ERROR: I cannot use for-each on the type `int`, which is not an array,
+    //   a string or a collection.
 
 FIX:
-  Only use `for x in y` when `y` is an array (`T[N]`, or a `T[]`
-  parameter) or a `string` (one `char` per byte). To iterate a
-  `List<T>`, drive a range-based for-loop off its own `.length()`
-  instead (`for i in 0..my_list.length() step i += 1 { ... }`), popping
-  or otherwise accessing elements through the list's own methods -- a
-  bare for-each does not work on `List<T>`.
+  To count, use a range: `for i in 0..n { ... }`.
+  `List`, `Set`, `Stack` and `Queue` are walked directly: `for x in list`.
+  A `Map` gives its keys: `for key in map`.
+
+RELATED: E209 (a struct with only one of `length()` and `get(i)`).

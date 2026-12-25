@@ -87,6 +87,30 @@ literal of any other length (`E003`). An empty literal has no size to give
 instead (`mut v: int[] = arr;`, `= arr[1..]`), a `T[]` is not sized by anything:
 it is a [view](#a-slice-shares-the-array-it-views).
 
+### Filling an array from a range
+
+A range sizes and fills an `int` array the same way:
+
+```turflang
+import io;
+
+fn main(): int {
+    mut a: int[] = 1..100;      // int[99]: 1, 2, ... 99
+    immut b: int[5] = -2..3;    // -2, -1, 0, 1, 2
+    a[0] = 7;
+    io::printline(a.length());
+    io::printline(a[98] + b[0]);
+    return 0;
+}
+```
+
+```text
+99
+97
+```
+
+The end is not included. Both bounds are written as whole numbers, because the size of an array is part of its type: `0..n` is `E123`, and so is an empty range such as `5..1`. A written size must match the range (`E003`), and the elements must be `int`s (`E004`). Without `int[]`, `mut a = 1..100;` is [a range](control_flow.md#ranges-as-values), not an array.
+
 ### Multidimensional arrays
 
 Nest the size suffix for more dimensions: `int[2][3]` is 2 rows of 3 columns.
@@ -619,9 +643,8 @@ fn main(): int {
 
 The loop variable is a copy of the element: assigning to it, or to a field of a
 struct element, does not change the array. Write through the index instead
-(`a[i] = ...`). A `List<T>`, a map, a struct or a scalar cannot be iterated with
-for-each (`E005`, "I cannot use for-each on the type `list::List<int>`, which is not an array or a string"); iterate a list by index with a
-range `for` and `l[i]`.
+(`a[i] = ...`). For-each also walks strings, collections and types of your own;
+see [Control flow](control_flow.md#collections-and-types-of-your-own).
 
 ## Arrays of references: `(&T)[N]`
 

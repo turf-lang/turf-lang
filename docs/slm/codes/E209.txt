@@ -1,0 +1,30 @@
+TURF E209 -- STRUCT THAT `for` CANNOT WALK:
+
+CAUSE:
+  `for x in y { ... }` where `y` is a struct with only one of the two methods
+  `for` calls, or with one of the wrong shape. The message names it.
+
+CORRECT:
+    struct Countdown {
+        from: int
+    }
+    fn Countdown.length(): int {
+        return self.from;
+    }
+    fn Countdown.get(i: int): int {
+        return self.from - i;
+    }
+    fn main(): int {
+        mut c: Countdown = Countdown::default();
+        c.from = 3;
+        for n in c {
+            printline(n);
+        }
+        return 0;
+    }
+
+FIX:
+  Give the struct both `length(): int` and `get(i: int)` returning the item at
+  position `i`. Neither may assign to a field of `self`.
+
+RELATED: E005 (not something with items at all).

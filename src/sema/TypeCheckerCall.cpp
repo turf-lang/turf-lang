@@ -1502,6 +1502,16 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
       }
       for (const auto &A : ArgTypes)
         addStructDecl(A.get(), Hints);
+      if (Node.IsRange) {
+        reportError(SpanLabels::spanOf(&Node, Node.getLoc()), ErrCode::TypeMismatch,
+                    "A range used as a value counts in `int`s, and this one goes from `" +
+                        (ArgTypes[0] ? ArgTypes[0]->getName() : "unknown") + "` to `" +
+                        (ArgTypes[1] ? ArgTypes[1]->getName() : "unknown") + "`.",
+                    {}, "Write whole numbers, as in `1..100`. A `for` loop can count in "
+                    "`double`s: `for x in 0.0..1.0 step x += 0.25 { ... }`.", "");
+        setType(&Node, nullptr);
+        return;
+      }
       reportError(At,
                   IsModuleCall ? ErrCode::ModuleArityOrType : ErrCode::ArgumentType,
                   "No overload of `" +

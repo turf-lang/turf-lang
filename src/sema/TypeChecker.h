@@ -321,6 +321,11 @@ public:
   void visitDoWhile(DoWhileExprAST &Node) override;
   void visitFor(ForExprAST &Node) override;
   void visitForEach(ForEachExprAST &Node) override;
+  /// F-2: types the hidden calls of a loop over a struct and gives the
+  /// element type, or null once it has reported why the struct cannot be walked.
+  TurfTypePtr typeCollectionLoop(ForEachExprAST &Node, TurfTypePtr IterableTy);
+  /// The struct type behind @p T: a `&T` is followed, a name looked up.
+  const TurfStructType *structBehind(TurfTypePtr T) const;
   void visitBreak(BreakExprAST &Node) override;
   void visitContinue(ContinueExprAST &Node) override;
   void visitReturn(ReturnExprAST &Node) override;

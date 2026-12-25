@@ -1,0 +1,6 @@
+// EXPECT-DIAG: E123
+// EXPECT-DIAG: The range `5..1` is empty, and an array needs at least one element.
+fn main(): int {
+    mut a: int[] = 5..1;
+    return a[0];
+}
