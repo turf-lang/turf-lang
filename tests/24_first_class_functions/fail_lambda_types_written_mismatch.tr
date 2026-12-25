@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: The lambda's parameter `b` is a `string`, and this place needs an `int` there
+// LG-5 (#401, FREEZE F-FN-7): a written type must be the expected one.
+
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    l.sort(fn(a, b: string) { return 0; });
+    return 0;
+}

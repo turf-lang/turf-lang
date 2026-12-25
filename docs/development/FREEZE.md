@@ -1505,7 +1505,7 @@ values an environment. Account: `docs/planning/FUTURE.md` F-1.
 
 - **A lambda is an unnamed function (F-FN-1).** `fn(x: int): int { return x
   + 1; }` in an expression is a function value: parameters and return type
-  written as in a declaration, a block body, no arrow form and no implicit
+  written as in a declaration (or left out where F-FN-7 allows), a block body, no arrow form and no implicit
   return. It cannot name itself; recursion uses a named function. It has no
   type parameters of its own (`fn<T>(...)` is E108); one written inside a
   generic function has that function's, so each instantiation of the function
@@ -1567,6 +1567,29 @@ closure; how one is spelled in a message). Account:
   known only when the program runs (a variable, a parameter) is checked then:
   one with an environment panics before C is called. It is never converted.
 
+### 6.33 Lambda types from context — FROZEN (LG-5, TDP-2-009 phase 3, #401, 2026-12-25)
+
+Relaxes F-GUESS-3 for lambdas only, as D-18 (`ROADMAP_v3.0.0.md`) decides: a
+lambda is an expression with a known context, not a declaration with a public
+signature. A named function's signature stays written in full.
+
+- **A lambda may leave types out where a function type is expected
+  (F-FN-7).** `fn(x) { ... }`, `fn(a, b: int): int { ... }`: any parameter's
+  type and the return type, each on its own. The place supplies them: a
+  declaration, an assignment, a `return`, an array element or a parameter
+  whose type is a function type. Where none is expected (`immut f = fn(x) {
+  ... };`, and `fn(x: int) { ... }` with only the return type left out) it is
+  E129. A type that is written must be exactly the expected one.
+- **The callee comes first (F-FN-8).** In a call, the other arguments choose
+  the overload and bind the type parameters; the lambda is typed after that.
+  More than one overload left is E125: neither a lambda's shape nor its body
+  picks one.
+- **An open return type comes from the body (F-FN-9).** Only when the callee
+  leaves it open (`U` in `fn<T, U> List.map(f: fn(T): U)`). Every `return`
+  must give exactly the same type, literals at their defaults: `1` on one path
+  and `2.5` on another is E064, never a widening or a first-one-wins. `!T`,
+  `null` and a generic value without type arguments are not inferred.
+
 ## Appendix — frozen-decision IDs
 
 A change record's *Frozen decisions relied on* row cites these IDs
@@ -1588,7 +1611,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-NUM-6** | Language semantics never vary with optimization level. | §10, §17 |
 | **F-GUESS-1** | `guess` is **Model A**: initializer-only inference, type permanently fixed at the declaration. | §11 |
 | **F-GUESS-2** | Model B (declare-then-infer-from-first-assignment) is **rejected and must not be added**. | §11 |
-| **F-GUESS-3** | Inference is **local and one-directional**. Never for parameters, return types, or struct fields. | §11 |
+| **F-GUESS-3** | Inference is **local and one-directional**. Never for parameters, return types, or struct fields, except a lambda's own (F-FN-7). | §11; §6.33 above |
 | **F-INIT-1** | **One** initialization mechanism: definite assignment, for every type. The eager auto-default (Mechanism B) is removed. | §12 |
 | **F-INIT-2** | Storage is still always zero-filled. Definite assignment is a static net over already-zeroed memory. | §12 |
 | **F-INIT-3** | A struct may not contain itself by value, transitively. Checked in the Resolver. | §12 |
@@ -1668,6 +1691,9 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-FN-4** | A Turf function value is `{code, env}`: env is null for a named function, an instantiation and a capture-free lambda, whose code is then a plain C function; a capturing lambda's env is a new GC block with a type descriptor per evaluation, passed to its code as a hidden last argument. | §6.32 above (#368, 2026-11-29) |
 | **F-FN-5** | A lambda captures the enclosing locals and parameters (`self` included, through nested lambdas) its body names, by the value assignment copies, when its expression is evaluated; assigning to a capture or into a captured value is E198; a capture of a Stack-provenance reference or of a `T[]` is E199. | §6.32 above |
 | **F-FN-6** | `==`/`!=` and `hash_of` on function values use both words; a closure's type is its function type in every message and `typeof`. | §6.32 above |
+| **F-FN-7** | A lambda may leave out parameter types and its return type where a function type is expected, which supplies them; with none expected it is E129, and a written type must be the expected one exactly. | §6.33 above (LG-5, D-18) |
+| **F-FN-8** | A call's other arguments choose the overload and bind the type parameters before a lambda with types left out is typed; several overloads left is E125. | §6.33 above |
+| **F-FN-9** | A return type the callee leaves open is read from the lambda's `return`s, which must all give exactly one type; `!T`, `null` and an uninstantiated generic are not inferred. | §6.33 above |
 
 ---
 

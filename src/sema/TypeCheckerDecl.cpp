@@ -614,6 +614,10 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
 void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   if (sem::fact(Node, SemanticModel::Fact::TestBodyFailed))
     return;
+  // LG-5: a lambda whose return type came from its body is checked already;
+  // one still without a type is in a statement that was reported.
+  if (Node.IsLambda && (SettledLambdas_.count(&Node) || hasOmittedTypes(Node)))
+    return;
   if (!TestAnnotation::isCompileErrorTest(Node)) {
     checkFuncDef(Node);
     return;
@@ -654,6 +658,20 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   RecoverStatements_ = SavedRecoverStatements;
 }
 
+void TypeChecker::checkReturnTypePlacement(FuncDefExprAST &Node) {
+  if (sem::returnType(Node) && sem::returnType(Node)->isGuess())
+    return; // checked once the body has given it (inferLambdaReturn())
+  checkUnsizedArrayPlacement(
+      sem::returnType(Node), /*AllowAtTop=*/false,
+      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+      "The return type of `" + sem::functionName(Node) + "`",
+      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
+      "returned slice would view storage that no longer exists.");
+  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
+                                   Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+                                   &Node, MonoCollector_);
+}
+
 void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // Unconditional (issue #238, "disallow outright" -- see
   // checkNoRawPointersInSignature()'s own doc comment): a plain function's
@@ -671,12 +689,6 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
         Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
         "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) + "`", "");
   }
-  checkUnsizedArrayPlacement(
-      sem::returnType(Node), /*AllowAtTop=*/false,
-      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
-      "The return type of `" + sem::functionName(Node) + "`",
-      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
-      "returned slice would view storage that no longer exists.");
 
   // A generic type named only by this signature (`fn f(p: Box<int>)` with no
   // other `Box<int>` in the program) still needs its layout: the function's
@@ -689,9 +701,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
       recordGenericFieldInstantiations(Param.Type,
                                        Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
                                        &Node, MonoCollector_);
-  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
-                                   Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
-                                   &Node, MonoCollector_);
+  checkReturnTypePlacement(Node);
 
   // F-1 phase 2 (#368): a lambda's own copy of each local it captures has
   // the type of the value read where the lambda is written (checked first:
@@ -859,9 +869,11 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
 // ─── Arrays ───────────────────────────────────────────────────────────────────
 
 void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
-  for (const auto &Init : Node.getInitList())
-    Init->accept(*this);
   const TurfTypePtr ElemTy = sem::elementType(Node); // as resolved (F-S3b)
+  // An element of a function type is a place that names one: `[twice, id,
+  // fn(x) { ... }]` (LG-5).
+  for (const auto &Init : Node.getInitList())
+    visitWithExpectedType(Init.get(), ElemTy && ElemTy->isFunc() ? ElemTy : nullptr);
   const TurfTypePtr DeclArrTy = makeArrayType(ElemTy, Node.getSize());
   if (Node.getInitExpr())
     visitWithExpectedType(Node.getInitExpr().get(), DeclArrTy);
@@ -1061,9 +1073,10 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
     return;
   }
 
-  for (const auto &Elem : Node.getElements()) {
-    const_cast<ExprAST *>(Elem.get())->accept(*this);
-  }
+  // LG-5: `[twice, fn(x) { ... }]` stored as a `(fn(int): int)[2]`.
+  const TurfTypePtr WantElem = ExpectedElemSite_ == &Node ? ExpectedElemType_ : nullptr;
+  for (const auto &Elem : Node.getElements())
+    visitWithExpectedType(Elem.get(), WantElem);
 
   TurfTypePtr ElemType = getType(Node.getElements()[0].get());
   if (!ElemType) {

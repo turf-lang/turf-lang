@@ -1,0 +1,17 @@
+// EXPECT-DIAG: E064
+// EXPECT-DIAG: This lambda returns a `double` here and an `int` earlier
+// LG-5 (#401, FREEZE F-FN-7): no `return` wins over another, and nothing widens.
+
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    immut d = l.map(fn(x) {
+        if x > 0 {
+            return 1;
+        }
+        return 2.5;
+    });
+    return 0;
+}

@@ -254,6 +254,11 @@ public:
   // A lambda's captures, in the order its body first names them.
   const std::vector<LambdaCapture> &captures(uint64_t NodeId) const;
   std::vector<LambdaCapture> &capturesFor(uint64_t NodeId) { return Captures_[NodeId]; }
+  /// LG-5: the variables a lambda's parameters declare, in order, so that a
+  /// type left out can be filled in where the body reads it.
+  std::vector<std::shared_ptr<VariableSymbol>> &lambdaParamsFor(uint64_t NodeId) {
+    return LambdaParams_[NodeId];
+  }
 
   // ── Written types ───────────────────────────────────────────────────────
   // What a declaration's written type resolved to, recorded instead of
@@ -322,6 +327,7 @@ private:
   std::unordered_map<uint64_t, TurfTypePtr> RoleTypes_;
   std::unordered_map<uint64_t, std::vector<TurfTypePtr>> FieldTypes_;
   std::unordered_map<uint64_t, std::vector<LambdaCapture>> Captures_;
+  std::unordered_map<uint64_t, std::vector<std::shared_ptr<VariableSymbol>>> LambdaParams_;
   std::unordered_map<uint64_t, TurfTypePtr> DeclaredTypes_;
   std::unordered_map<uint64_t, std::vector<ParamDecl>> Params_;
   std::unordered_map<uint64_t, std::vector<TurfTypePtr>> Written_;

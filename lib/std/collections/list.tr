@@ -276,3 +276,30 @@ pub fn<T> List.find(predicate: fn(T): bool): int {
     }
     return -1;
 }
+
+// A new list of `f` applied to each element, in order. This list is not
+// changed. The result's element type is what `f` returns.
+pub fn<T, U> List.map(f: fn(T): U): List<U> {
+    mut out: List<U> = List::default();
+    mut i: int = 0;
+    while i < self.length() {
+        out.push(f(self.h.data[i]));
+        i = i + 1;
+    }
+    return out;
+}
+
+// A new list of the elements `keep` answers true for, in order. This list
+// is not changed.
+pub fn<T> List.filter(keep: fn(T): bool): List<T> {
+    mut out: List<T> = List::default();
+    mut i: int = 0;
+    while i < self.length() {
+        immutable item: T = self.h.data[i];
+        if keep(item) {
+            out.push(item);
+        }
+        i = i + 1;
+    }
+    return out;
+}

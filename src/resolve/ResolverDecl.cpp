@@ -441,6 +441,8 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // Each function body gets its own scope; parameters are visible inside it.
   SymTable_.enterScope();
 
+  if (Node.IsLambda)
+    sem::lambdaParams(Node).clear();
   for (const auto &Param : sem::params(Node)) {
     try {
       // ParamDecl::Loc is now populated with the parameter name's real
@@ -451,6 +453,8 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       ResolverSourceLocation ParamLoc{Param.Loc.Line, Param.Loc.Col};
       auto Sym = SymTable_.declareVariable(Param.Name, Param.Type, ParamLoc,
                                            /*IsImmutable=*/false, /*IsParameter=*/true);
+      if (Node.IsLambda)
+        sem::lambdaParams(Node).push_back(Sym);
       if (Sym && Param.TypeLoc.EndCol > Param.TypeLoc.Col &&
           Param.TypeLoc.EndLine == Param.TypeLoc.Line) {
         Sym->TypeLoc = {Param.TypeLoc.Line, Param.TypeLoc.Col};
