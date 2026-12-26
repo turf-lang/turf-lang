@@ -1,0 +1,89 @@
+// What a ternary's condition proves holds in the value it leads to, as it does
+// in the branch of an `if` (contrast ternary_null_check_rejected.tr).
+import test;
+
+struct P { v: int, next: &?P }
+
+fn P.get(): int { return self.v; }
+fn read(p: &P): int { return p.v; }
+
+fn field(p: &?P): int { return p != null give p.v otherwise -1; }
+fn equal(p: &?P): int { return p == null give -1 otherwise p.v; }
+fn both(p: &?P, q: &?P): int { return p != null && q != null give p.v + q.v otherwise -1; }
+fn either(p: &?P, q: &?P): int { return p == null || q == null give -1 otherwise p.v + q.v; }
+fn negated(p: &?P): int { return !(p == null) give p.v otherwise -1; }
+fn guarded(p: &?P): int { return p != null && p.v > 1 give p.v otherwise -1; }
+fn method(p: &?P): int { return p != null give p.get() otherwise -1; }
+fn argument(p: &?P): int { return p != null give read(p) otherwise -1; }
+fn cast(p: &?P): int { return p != null give read(p to &P) otherwise -1; }
+fn nested(p: &?P, q: &?P): int {
+    return p != null give (q != null give p.v + q.v otherwise p.v) otherwise -1;
+}
+fn chained(p: &?P, q: &?P): int {
+    return p == null give -1 otherwise q == null give p.v otherwise p.v * q.v;
+}
+fn path(h: &P): int { return h.next != null give h.next.v otherwise -1; }
+fn deep(h: &P): int {
+    return h.next != null && h.next.next != null give h.next.next.v otherwise -1;
+}
+
+// Proven before the ternary, still proven in it and after it.
+fn around(p: &?P, h: &P, b: bool): int {
+    if p == null || h.next == null {
+        return -1;
+    }
+    mut n: int = b give p.v otherwise h.next.v;
+    n += (h.next == null give 100 otherwise 0);
+    n += (p == null give 100 otherwise 0);
+    return n + p.v + h.next.v;
+}
+
+// `!` proves the same in an `if`, and testing again loses nothing.
+fn negated_if(p: &?P): int {
+    if !(p != null && p.v > 1) {
+        return -1;
+    }
+    mut n: int = p.v;
+    if !(p != null) {
+        n = 100;
+    }
+    return n + p.v;
+}
+
+// A ternary as an `if` condition.
+fn in_condition(p: &?P, b: bool): int {
+    if (b give p != null otherwise p != null) {
+        return p.v;
+    }
+    return -1;
+}
+
+fn node(v: int, next: &?P): &P {
+    mut p: P = P::default();
+    p.v = v;
+    p.next = next;
+    return heap(p);
+}
+
+fn main(): int {
+    immut a: &P = node(2, null);
+    immut b: &P = node(5, a);
+    immut c: &P = node(7, b);
+    test::assert(field(a) == 2 && field(null) == -1, "a field");
+    test::assert(equal(a) == 2 && equal(null) == -1, "the `== null` side");
+    test::assert(both(a, b) == 7 && both(a, null) == -1 && both(null, b) == -1, "`&&`");
+    test::assert(either(a, b) == 7 && either(a, null) == -1 && either(null, b) == -1, "`||`");
+    test::assert(negated(a) == 2 && negated(null) == -1, "`!`");
+    test::assert(guarded(a) == 2 && guarded(null) == -1, "a use in the condition");
+    test::assert(method(a) == 2 && method(null) == -1, "a method call");
+    test::assert(argument(a) == 2 && argument(null) == -1, "an argument");
+    test::assert(cast(a) == 2 && cast(null) == -1, "a cast");
+    test::assert(nested(a, b) == 7 && nested(a, null) == 2 && nested(null, b) == -1, "nested");
+    test::assert(chained(a, b) == 10 && chained(a, null) == 2 && chained(null, b) == -1, "chained");
+    test::assert(path(b) == 2 && path(a) == -1, "a field path");
+    test::assert(deep(c) == 2 && deep(b) == -1, "a longer field path");
+    test::assert(around(a, b, true) == 6 && around(null, b, true) == -1, "proven before");
+    test::assert(negated_if(a) == 4 && negated_if(null) == -1, "`!` in an `if`");
+    test::assert(in_condition(a, true) == 2 && in_condition(null, false) == -1, "a condition");
+    return 0;
+}

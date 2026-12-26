@@ -808,7 +808,8 @@ the functions it calls store. `EscapeCheckVisitor::applyStores()` reads the seco
 one: a `Stack` argument stored in a `Param` object is E086 at the argument; one
 stored in an object of this frame, or in a `heap()` object a local refers to, marks
 that place `MayStack`, which is an error when the object leaves the function. A
-place whose origin is not certain gives no fact.
+store into the payload of an enum or an error has no object (`StoredParam::Into`
+is empty) and is E086 for any `Stack` argument. A place whose origin is not certain gives no fact.
 
 ### Constant propagation and array bounds: `ValueRangePass`
 

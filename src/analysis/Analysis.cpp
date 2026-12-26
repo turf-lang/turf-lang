@@ -909,6 +909,15 @@ struct NonNullSet {
     for (auto It = Paths.begin(); It != Paths.end();)
       It = It->compare(0, Prefix.size(), Prefix) == 0 ? Paths.erase(It) : std::next(It);
   }
+  /// Adds every fact of @p O.
+  void addAll(const NonNullSet &O) {
+    Vars.insert(O.Vars.begin(), O.Vars.end());
+    AllPaths |= O.AllPaths;
+    if (AllPaths)
+      Paths.clear();
+    else
+      Paths.insert(O.Paths.begin(), O.Paths.end());
+  }
   /// Takes the path facts of @p O, keeping these variables.
   void takePaths(const NonNullSet &O) {
     Paths = O.Paths;
@@ -961,9 +970,14 @@ class HiddenCallFinder : public ASTChildWalker {
 public:
   bool Hidden = false;
   bool Call = false;
+  bool Assigns = false;
   void visitFuncCall(FuncCallExprAST &N) override {
     Call = true;
     ASTChildWalker::visitFuncCall(N);
+  }
+  void visitAssignment(AssignmentExprAST &N) override {
+    Assigns = true;
+    ASTChildWalker::visitAssignment(N);
   }
   void visitMethodCall(MethodCallExprAST &N) override {
     Call = true;
@@ -1244,6 +1258,21 @@ class NarrowingVisitor : public ASTVisitor {
     OnFalse.takePaths(After);
   }
 
+  // What is proven here and stays true however @p E evaluates: only an
+  // assignment changes a variable, and only one or a call changes a field. A
+  // null test inside E loses a fact on the side that found null (`p == null
+  // give 0 otherwise 1`, with `p` proven before), where it still holds.
+  NonNullSet keptAcross(ExprAST &E) const {
+    HiddenCallFinder Changes;
+    E.accept(Changes);
+    if (Changes.Assigns)
+      return NonNullSet();
+    NonNullSet Kept = OnTrue;
+    if (Changes.Call || Changes.Hidden)
+      Kept.clearPaths();
+    return Kept;
+  }
+
   // A call may write any field it can reach.
   void forgetPaths() {
     OnTrue.clearPaths();
@@ -1312,6 +1341,17 @@ public:
       const_cast<ExprAST *>(Node.getRHS())->accept(R);
       OnFalse = R.OnFalse;
       OnTrue = meetNonNull(L.OnTrue, R.OnTrue);
+      return;
+    }
+    // `!x` (parsed as `x != true`) proves what x does, the other way round.
+    if (Node.IsDesugaredNot && !sem::notOperatorTarget(Node)) {
+      const NonNullSet Kept = keptAcross(Node);
+      NarrowingVisitor X(OnTrue, Tracked, DoReport);
+      const_cast<ExprAST *>(Node.getLHS())->accept(X);
+      OnTrue = X.OnFalse;
+      OnFalse = X.OnTrue;
+      OnTrue.addAll(Kept);
+      OnFalse.addAll(Kept);
       return;
     }
     if (Node.getOp() == TOK_EQ || Node.getOp() == TOK_NEQ) {
@@ -1523,6 +1563,36 @@ public:
       sub(I.get());
     if (Node.getInitExpr())
       sub(Node.getInitExpr().get());
+  }
+  // `c give a otherwise b`. An `if` statement never reaches here, its branches
+  // are blocks of the CFG; a ternary is inside a statement, so each value is
+  // checked here with what the condition proves on the way to it. Before this,
+  // the base class's empty visitIf() left both unchecked, and
+  // `b give p.v otherwise 0` read through a null `p` (#415).
+  void visitIf(IfExprAST &Node) override {
+    const NonNullSet Kept = keptAcross(Node);
+    NonNullSet Next = OnTrue;
+    std::optional<NonNullSet> True, False;
+    auto Value = [&](const ExprAST *E, const NonNullSet &In) {
+      NarrowingVisitor V(In, Tracked, DoReport);
+      if (E)
+        const_cast<ExprAST *>(E)->accept(V);
+      True = True ? meetNonNull(*True, V.OnTrue) : V.OnTrue;
+      False = False ? meetNonNull(*False, V.OnFalse) : V.OnFalse;
+    };
+    for (const auto &Branch : Node.getBranches()) {
+      NarrowingVisitor Cond(Next, Tracked, DoReport);
+      Branch.Cond->accept(Cond);
+      Cond.OnTrue.addAll(Kept);
+      Cond.OnFalse.addAll(Kept);
+      Value(Branch.Body.get(), Cond.OnTrue);
+      Next = Cond.OnFalse;
+    }
+    Value(Node.getElse(), Next);
+    OnTrue = std::move(*True);
+    OnFalse = std::move(*False);
+    OnTrue.addAll(Kept);
+    OnFalse.addAll(Kept);
   }
   // The CFG holds a `compare` statement's arms on edges of their own. One used
   // as a value is inside a statement, so its arms are walked here: each starts
