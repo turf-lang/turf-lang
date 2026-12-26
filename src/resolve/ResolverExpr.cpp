@@ -28,6 +28,8 @@
 #include "sema/Types.h"           // RankedSuggestions
 
 #include <memory>
+#include <set>
+#include <optional>
 #include <unordered_set>
 
 
@@ -537,6 +539,45 @@ void Resolver::resolveArmPattern(
     return;
   }
 
+  if (auto *R = dynamic_cast<RangePatternExprAST *>(Pat)) {
+    visitChild(R->getLow());
+    visitChild(R->getHigh());
+    return;
+  }
+
+  // `a | b`: each alternative starts from the names bound so far, and all of
+  // them have to add the same ones, since the arm's body reads one symbol per
+  // name whichever matched.
+  if (auto *Or = dynamic_cast<OrPatternExprAST *>(Pat)) {
+    const std::vector<std::string> Before = HeaderNames;
+    std::optional<std::set<std::string>> Bound;
+    for (auto &A : Or->getAlternativesMut()) {
+      std::vector<std::string> Names = Before;
+      resolveArmPattern(A.get(), Arm, ArmNames, Names);
+      std::set<std::string> Added(Names.begin() + Before.size(), Names.end());
+      if (!Bound) {
+        Bound = Added;
+        HeaderNames = Names;
+      } else if (*Bound != Added) {
+        std::string Differs;
+        for (const auto &N : *Bound)
+          if (!Added.count(N))
+            Differs = N;
+        for (const auto &N : Added)
+          if (!Bound->count(N))
+            Differs = N;
+        InvalidPatternError(
+            Or->getLoc(),
+            "The alternatives of this pattern do not all bind `" + Differs + "`.",
+            "Bind the same names in every alternative, or write `_` where the value "
+            "is not needed.")
+            .raise();
+        return;
+      }
+    }
+    return;
+  }
+
   // A value pattern: an ordinary expression (a literal, an enum variant, or
   // -- at the top of a header only -- any expression at all).
   visitChild(Pat);
@@ -560,7 +601,16 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     for (auto &Sub : EV->getSubsMut()) {
       if (auto *B = dynamic_cast<BindingPatternExprAST *>(Sub.get())) {
         Args.push_back(std::make_unique<VariableExprAST>(B->getLoc(), B->getName()));
-      } else if (dynamic_cast<WildcardPatternExprAST *>(Sub.get()) ||
+        continue;
+      }
+      if (auto *Or = dynamic_cast<OrPatternExprAST *>(Sub.get()))
+        if (auto Value = Or->takeAsArgument()) {
+          Args.push_back(std::move(Value));
+          continue;
+        }
+      if (dynamic_cast<WildcardPatternExprAST *>(Sub.get()) ||
+                 dynamic_cast<OrPatternExprAST *>(Sub.get()) ||
+                 dynamic_cast<RangePatternExprAST *>(Sub.get()) ||
                  dynamic_cast<StructPatternExprAST *>(Sub.get()) ||
                  dynamic_cast<ErrorVariantPatternExprAST *>(Sub.get())) {
         InvalidPatternError(

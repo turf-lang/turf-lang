@@ -404,6 +404,11 @@ void substituteTypesInBody(const ExprAST *Node,
     substituteTypesInBody(Cmp->getOtherBody(), Subst);
     return;
   }
+  if (auto *Or = dynamic_cast<const OrPatternExprAST *>(Node)) {
+    for (const auto &A : Or->getAlternatives())
+      substituteTypesInBody(A.get(), Subst);
+    return;
+  }
   if (auto *Rec = dynamic_cast<const RecoverExprAST *>(Node)) {
     substituteTypesInBody(Rec->getWrapped(), Subst);
     substituteTypesInBody(Rec->getProduceExpr(), Subst);

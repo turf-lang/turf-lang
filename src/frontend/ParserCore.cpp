@@ -28,6 +28,7 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
+#include <utility>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -1688,7 +1689,7 @@ static std::unique_ptr<ExprAST> ParsePrimary() {
 
 
 // DX-5: the span from `Start` to the end of the token just read.
-static SourceLocation spanFrom(const SourceLocation &Start) {
+SourceLocation spanFrom(const SourceLocation &Start) {
   return SourceLocation{Start.Line, Start.Col, Start.Filename,
                         Lex().PrevTokEndLine, Lex().PrevTokEndCol};
 }
@@ -1696,10 +1697,13 @@ static SourceLocation spanFrom(const SourceLocation &Start) {
 // This function handles the "Right Hand Side" of an expression.
 // ExprPrec: The precedence of the operator strictly to our left.
 static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
-                                              std::unique_ptr<ExprAST> LHS) {
+                                              std::unique_ptr<ExprAST> LHS,
+                                              bool StopAtBar = false) {
   while (true) {
     if (ReportWordOperator())
       return nullptr;
+    if (StopAtBar && Parser().CurTok == '|')
+      return LHS;
     // Look at the next operator
     int TokPrec = GetTokPrecedence();
 
@@ -1749,7 +1753,7 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
     if (TokPrec < NextPrec || (isRightAssociative && TokPrec == NextPrec)) {
       // Recursively parse the high-priority part first
       RHS = ParseBinOpRHS(isRightAssociative ? TokPrec : TokPrec + 1,
-                          std::move(RHS));
+                          std::move(RHS), StopAtBar);
       if (!RHS)
         return nullptr;
     }
@@ -1837,6 +1841,7 @@ std::unique_ptr<ExprAST> ParseValue() { return ParseRangeAfter(ParseExpression()
  * @return std::unique_ptr<ExprAST> The fully constructed expression AST.
  */
 std::unique_ptr<ExprAST> ParseExpression() {
+  const bool StopAtBar = std::exchange(Parser().PatternBarPending, false);
   ParseRecursionGuard RecursionGuard;
   if (RecursionGuard.tooDeep()) {
     LogErrorAt(Lex().CurLoc, ErrCode::NestingTooDeep,
@@ -1864,7 +1869,7 @@ std::unique_ptr<ExprAST> ParseExpression() {
       dynamic_cast<ModuleImportExprAST *>(LHS.get()))
     return LHS;
 
-  LHS = ParseBinOpRHS(0, std::move(LHS));
+  LHS = ParseBinOpRHS(0, std::move(LHS), StopAtBar);
   if (!LHS)
     return nullptr;
 

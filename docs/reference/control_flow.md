@@ -956,12 +956,55 @@ A `matches` header is a **value** (the subject is compared with it by equality) 
 | `matches 3:`, `matches "x":`, `matches 'c':`, `matches true:` | equals this literal |
 | `matches Color::Red:` | equals this enum or machine variant |
 | `matches limit:` | equals the value of the variable or expression `limit` |
+| `matches 1..10:`, `matches 10..:`, `matches 'a'..'f':` | in this [range](#range-patterns) |
 | `matches _:` | matches anything, binds nothing |
 | `matches Point { x: 0, y }:` | destructures a struct (see below) |
 | `matches IOError::Denied(path, ..):` | destructures an error variant's payload |
 | `matches <pattern> if <condition>:` | the pattern matches **and** the condition holds |
 
 `_` is the wildcard and is reserved: it cannot be a variable, parameter or function name (error E092). `_name` (an underscore followed by anything) is an ordinary identifier, and, like any name that starts with `_`, is never reported as unused.
+
+#### Range patterns
+
+`a..b` matches a value from `a` up to, not including, `b`, the same values `for i in a..b` counts. Leave a bound out and that side is open: `10..` is 10 and up, `..0` is everything below 0.
+
+```turflang
+import io;
+
+fn size(n: int): string {
+    compare n {
+        matches ..0:
+            return "negative";
+        done
+        matches 0:
+            return "none";
+        done
+        matches 1..10:
+            return "few";
+        done
+        matches 10..:
+            return "many";
+        done
+    }
+}
+
+fn main(): int {
+    io::printline(size(-3));
+    io::printline(size(9));
+    io::printline(size(10));
+    return 0;
+}
+```
+
+```text
+negative
+few
+many
+```
+
+- A range matches an `int`, an `int32` or a `char`. Its bounds are literals of that type (`-5..5`, `'a'..'f'`); for a bound that is a variable, use a guard: `matches _ if low <= n && n < high:`.
+- A range that holds no value (`5..5`, `9..1`) and a `..` with no bound at all are error E092.
+- To include the last value, write the one after it: `'0'..':'` is every digit, because `:` follows `9`.
 
 #### Struct patterns
 
@@ -1043,9 +1086,11 @@ What goes in a field's position:
 |---|---|
 | an integer literal (`5`, `-5`), a `char`, `string` or `bool` literal | the field equals it |
 | an enum or machine variant (`Color::Red`) | the field equals it |
+| a range (`1..10`, `10..`) | the field is in the [range](#range-patterns) |
 | `_` | any value, not bound |
 | a name (`y`, or `field: name`) | **binds** the field's value to that name |
 | another struct pattern | destructures a nested struct, to any depth |
+| several of these with <code>&#124;</code> between them | the field matches [any one of them](#alternatives) |
 
 Rules for struct patterns:
 
@@ -1129,6 +1174,50 @@ fn main(): int {
 70
 ```
 
+Inside a pattern, `|` separates alternatives for one position, so a choice does not need the whole header again:
+
+```turflang
+import io;
+
+struct Point {
+    x: int,
+    y: int,
+}
+
+fn place(p: Point): string {
+    compare p {
+        matches Point { x: 0 | 1, y: 0 | 5..8 }:
+            return "corner";
+        done
+        matches Point { x: 9.., .. }:
+            return "far";
+        done
+        matches _:
+            return "off";
+        done
+    }
+}
+
+fn main(): int {
+    mut p: Point = Point::default();
+    p.x = 1;
+    p.y = 7;
+    io::printline(place(p));
+    p.x = 20;
+    io::printline(place(p));
+    return 0;
+}
+```
+
+```text
+corner
+far
+```
+
+Alternatives that bind names all bind the same ones, with the same types: `Pair { a: Point { x: 0, y: n } | Point { x: n, y: 0 }, .. }` binds `n` whichever matches. They are tried left to right.
+
+At the top of a `matches` header `|` is not a separator: it is the bitwise or operator there, and `matches 1 | 2:` compares with 3.
+
 ### Exhaustiveness
 
 Without an `otherwise`:
@@ -1140,6 +1229,8 @@ Without an `otherwise`:
 | a declared `error` type | every variant has an unguarded variant pattern whose fields all match anything | error E093 (`` This `compare` on `E` does not cover every case ``) |
 | an error value from `recover as err run` | cannot be covered by variants; always needs `otherwise` or an unguarded `_` | error E093 |
 | `int`, `char`, `string`, or a struct with a refutable pattern | not required; if nothing matches, the `compare` does nothing | none |
+
+Headers are counted together: `..0`, `0` and `1..` cover every `int` between them, and `P { on: true }` and `P { on: false }` cover every `P` whose only field is `on`.
 
 A **guarded** arm never counts toward exhaustiveness, because its guard may be false. `matches _:` (unguarded) covers everything and is the way to say "and everything else" without `otherwise`.
 
@@ -1196,6 +1287,8 @@ blue
 ### Unreachable arms
 
 An arm, or the `otherwise`, that follows an unguarded header which already matches everything (`_`, or a struct pattern whose fields all bind or ignore) can never run. This is the warning E094 (`` This arm can never run, because an earlier arm without a guard already matches every case. ``, or the same with `` The `otherwise` arm `` first). The program still compiles; delete the arm or move it above the catch-all. A duplicate *value* pattern is the error E133 described above.
+
+The same warning is given for a header whose every value the ones above it already match between them, such as `matches 5:` after `matches 0..10:` (`` This pattern can never match, because the arms above it already cover every value it names. ``). Ranges may overlap in part; the first header that matches runs.
 
 ```turflang
 import io;

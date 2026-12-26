@@ -469,6 +469,7 @@ add_library(turfcore STATIC
   src/sema/TypeCheckerCall.cpp
   src/sema/TypeCheckerVisibility.cpp
   src/sema/TypeCheckerPattern.cpp
+  src/sema/PatternCoverage.cpp
   src/sema/TypeCheckerLambda.cpp
   src/sema/TypeCheckerSlice.cpp
   src/sema/SemanticModel.cpp

@@ -19,7 +19,26 @@ fn classify(s: string): int {
     }
 }
 
+// `|` between a function's arguments is the operator, at its own precedence:
+// `1 | 2 == 3` is `(1 | 2) == 3`.
+fn joined(s: string, two: int): int {
+    compare s {
+        matches strings::repeat("x", 1 | two):
+        return 1;
+        done
+        matches strings::repeat("y", 1 | two == 3 give 2 otherwise 1):
+        return 2;
+        done
+        matches _:
+        return 3;
+        done
+    }
+}
+
 fn main(): int {
+    test::assert(joined("xxx", 2) == 1, "1 | 2 is 3");
+    test::assert(joined("yy", 2) == 2, "(1 | 2) == 3");
+    test::assert(joined("x", 2) == 3, "and not one of the two");
     test::assert(classify("AB") == 1, "a module call in a header is still a value pattern");
     test::assert(classify("cd") == 2, "a second one");
     test::assert(classify("zz") == 3, "otherwise");

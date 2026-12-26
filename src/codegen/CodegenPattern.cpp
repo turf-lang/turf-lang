@@ -54,6 +54,12 @@ Value *BindingPatternExprAST::codegen() {
 Value *StructPatternExprAST::codegen() {
   report_fatal_error("Internal error: a struct pattern reached Codegen as an expression.");
 }
+Value *RangePatternExprAST::codegen() {
+  report_fatal_error("Internal error: a range pattern reached Codegen as an expression.");
+}
+Value *OrPatternExprAST::codegen() {
+  report_fatal_error("Internal error: an or-pattern reached Codegen as an expression.");
+}
 Value *ErrorVariantPatternExprAST::codegen() {
   report_fatal_error("Internal error: an error-variant pattern reached Codegen as an expression.");
 }
@@ -189,6 +195,44 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
                            Slots))
         return false;
     }
+    return true;
+  }
+
+  // `a | b`: a mismatch goes on to the next alternative, and the last one's to
+  // the next header. Whichever matches, the rest of the header is tested once:
+  // it does not depend on which alternative it was.
+  if (auto *Or = dynamic_cast<OrPatternExprAST *>(Pat)) {
+    BasicBlock *MatchedBB = BasicBlock::Create(*TheContext, "pat.or.matched");
+    auto &Alts = Or->getAlternativesMut();
+    for (size_t I = 0; I < Alts.size(); ++I) {
+      const bool Last = I + 1 == Alts.size();
+      BasicBlock *NextAlt = Last ? FailBB : BasicBlock::Create(*TheContext, "pat.or.next");
+      if (!emitPatternTest(Alts[I].get(), Addr, Ty, LoadTy, NextAlt, TheFunction, Slots))
+        return false;
+      Builder->CreateBr(MatchedBB);
+      if (!Last) {
+        TheFunction->insert(TheFunction->end(), NextAlt);
+        Builder->SetInsertPoint(NextAlt);
+      }
+    }
+    TheFunction->insert(TheFunction->end(), MatchedBB);
+    Builder->SetInsertPoint(MatchedBB);
+    return true;
+  }
+
+  // A range: low <= value < high, both sides widened as for equality below.
+  if (auto *R = dynamic_cast<RangePatternExprAST *>(Pat)) {
+    Value *V = CastToType(Builder->CreateLoad(LoadTy, Addr, "pat.val"), TurfInt(), "pat.l");
+    Value *In = ConstantInt::getTrue(*TheContext);
+    if (ExprAST *Low = R->getLow())
+      In = Builder->CreateICmpSGE(V, CastToType(Low->codegen(), TurfInt(), "pat.low"), "pat.ge");
+    if (ExprAST *High = R->getHigh())
+      In = Builder->CreateAnd(
+          In, Builder->CreateICmpSLT(V, CastToType(High->codegen(), TurfInt(), "pat.high"), "pat.lt"),
+          "pat.inrange");
+    BasicBlock *NextBB = BasicBlock::Create(*TheContext, "pat.next", TheFunction);
+    Builder->CreateCondBr(In, NextBB, FailBB);
+    Builder->SetInsertPoint(NextBB);
     return true;
   }
 

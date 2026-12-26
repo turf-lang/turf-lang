@@ -103,6 +103,10 @@ struct ParserState {
   // LEC-004: set by ParsePattern() just before it reads a header, taken (and
   // cleared) by the first ParsePostfixExpression() call. See there.
   bool PatternHeadCallPending = false;
+  // F-14: set by ParsePattern() just before it reads one alternative of an
+  // or-pattern, taken (and cleared) by the next ParseExpression(), which then
+  // stops at a `|` instead of reading a bitwise or.
+  bool PatternBarPending = false;
   // LEC-004: true while the innermost function body being parsed has had a
   // `try` in it. ParseUnary() sets it; FuncBodyTryScope (ParserInternal.h)
   // saves, clears and restores it around each function body, so a `try` in

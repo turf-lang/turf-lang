@@ -552,6 +552,11 @@ int peekToken(size_t N);
 /// If a lexed-ahead token is waiting, make it the current token (its kind in
 /// `Tok`, its text and location in Lex()) and return true.
 bool takeLookaheadToken(int &Tok);
+/// The current token (whose kind is @p CurTok) and the @p N after it, to be
+/// read a second time: rewindTokens(), called when the last of them is the
+/// current one, puts the first back and the rest in the lookahead.
+std::vector<LexedToken> copyTokens(int CurTok, size_t N);
+void rewindTokens(const std::vector<LexedToken> &Tokens);
 // `Category` is the ground-truth SLM::ErrorCategory for this diagnostic,
 // same role as TurfError::Category_ (Errors.h) plays for a typed error --
 // LogErrorAt() is the untyped path (no TurfError subclass instance exists to

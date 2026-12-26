@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E092
+// EXPECT-DIAG: I found a `..` with no bound on either side.
+fn main(): int {
+    mut n: int = 1;
+    compare n {
+        matches ..:
+        n = 2;
+        done
+    }
+    return n;
+}

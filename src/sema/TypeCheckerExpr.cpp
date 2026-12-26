@@ -13,6 +13,7 @@
 #include "frontend/Parser.h" // IsLibStdWarningLocation
 #include "sema/Monomorphize.h"
 #include "sema/Decisions.h"
+#include "sema/PatternCoverage.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
 #include "analysis/AnalysisFacts.h"
@@ -1861,6 +1862,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   // of a declared error type (LEC-004) it also holds the variants covered by
   // a variant pattern whose every field pattern is irrefutable.
   std::set<std::string> CoveredValues;
+  PatternCoverage Coverage(SubjectTy);
 
   // The one raw pointer a pattern may look through is `self` (never null;
   // field access exempts it the same way).
@@ -1900,7 +1902,10 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
       const bool IsDestructuring =
           dynamic_cast<WildcardPatternExprAST *>(PatExpr.get()) ||
           dynamic_cast<StructPatternExprAST *>(PatExpr.get()) ||
-          dynamic_cast<ErrorVariantPatternExprAST *>(PatExpr.get());
+          dynamic_cast<ErrorVariantPatternExprAST *>(PatExpr.get()) ||
+          dynamic_cast<RangePatternExprAST *>(PatExpr.get()) ||
+          dynamic_cast<OrPatternExprAST *>(PatExpr.get());
+      bool ReportedDuplicate = false;
 
       if (IsDestructuring) {
         const bool Irrefutable =
@@ -1908,6 +1913,8 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
         if (Irrefutable && !Guard && !ArmCatchAllLoc) {
           if (auto *W = dynamic_cast<WildcardPatternExprAST *>(PatExpr.get()))
             ArmCatchAllLoc = W->getLoc();
+          else if (auto *Or = dynamic_cast<OrPatternExprAST *>(PatExpr.get()))
+            ArmCatchAllLoc = Or->getLoc();
           else
             ArmCatchAllLoc = static_cast<StructPatternExprAST *>(PatExpr.get())->getLoc();
         }
@@ -1959,6 +1966,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
       // unguarded one is a duplicate -- and only an unguarded one is
       // remembered for the next header to collide with.
       if (PatternKey && !Guard && !SeenPatternKeys.insert(*PatternKey).second) {
+        ReportedDuplicate = true;
         reportError(Arm.Loc, ErrCode::DuplicateMatchArm,
                     "An earlier arm of this `compare` already matches this "
                     "pattern, so this arm never runs.",
@@ -1976,6 +1984,17 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
           CoveredValues.insert(BL->getVal() ? "true" : "false");
       }
       } // original equality pattern
+
+      // A header the ones above it cover between them (`1..10` and then `5`).
+      // One behind a catch-all, or equal to an earlier one, is reported as that.
+      if (!CatchAllLoc && !ArmCatchAllLoc && !ReportedDuplicate &&
+          Coverage.covers(PatExpr.get())) {
+        const SourceLocation At = SpanLabels::spanOf(PatExpr.get(), Arm.Loc);
+        if (FirstWarningAt("unreachable-arm", At))
+          UnreachableArmWarning(At, "This pattern").emit();
+      }
+      if (!Guard)
+        Coverage.add(PatExpr.get());
 
       // A guard is a plain condition, evaluated with the header's bindings in
       // scope. Checked after the pattern so those bindings have their types.
@@ -2059,7 +2078,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
 
   bool Covered = false;
   if (!Node.getOtherBody()) {
-    if (CatchAllLoc) {
+    if (CatchAllLoc || Coverage.missing().empty()) {
       Covered = true;
     } else if (ET) {
       std::vector<std::string> Missing;

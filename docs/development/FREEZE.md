@@ -856,8 +856,8 @@ confirmation; each is settled below.
   `self`. A `&?T` (may be null) and a raw `T*` are refused with a hint.
 - **Guards:** `matches <pattern> if <bool expression>:`. A guard belongs to its
   header; bindings of that header are visible in it.
-- **Alternatives:** existing header stacking only (no nested `|` in 2.0). Every
-  stacked header of an arm must bind exactly the same names at the same types
+- **Alternatives:** header stacking, and `|` between patterns nested inside
+  another (F-PAT-2 below). Every stacked header of an arm must bind exactly the same names at the same types
   (the shared body reads one symbol per name), else E092. Each header keeps its
   own guard.
 - **Bindings** are immutable copies of the matched value, scoped to the arm's
@@ -880,9 +880,16 @@ confirmation; each is settled below.
   duplicate unguarded value pattern is kept (not relaxed to a warning: every
   existing test depends on it, and relaxing it would buy nothing).
 - **`compare` stays a statement.** An expression form is FUTURE (F-14).
-- **Excluded from 2.0:** range patterns, `double` literal patterns, nested
-  or-patterns, enum payloads (plain enums stay ordinal-only), and error-variant
-  destructuring, which arrives with LEC-004 on top of the same machinery.
+- **Excluded from 2.0:** `double` literal patterns, enum payloads (plain enums
+  stay ordinal-only), and error-variant destructuring, which arrives with LEC-004 on top of the same machinery.
+- **F-PAT-2 (F-14, 2026-12-26): range patterns and nested alternatives.**
+  `a..b`, `a..` and `..b` match an `int`, `int32` or `char` in the half-open
+  range `for` counts; bounds are literals, and an empty range is E092. `|`
+  joins alternatives inside another pattern, each binding the same names at the
+  same types. At the top of a `matches` header `|` stays the bitwise operator,
+  because `matches A | B:` compiled in 2.0 with that meaning. Coverage counts
+  all unguarded headers together; a header that adds nothing to the ones above
+  it is E094.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed errors
   with codes (E092 invalid pattern, E093 non-exhaustive compare, E094
   unreachable arm) and a hint that names the concrete fix. No new
@@ -1731,6 +1738,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PKG-3** | Dependencies are `path` or `git` (`tag`/`rev`/`branch`) only; the root's `turf.lock` pins commit + SHA-256, verified on every build; one version per package name; `--offline`, `--locked`. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 5) |
 | **F-PKG-4** | A dependency's `unsafe module;` is honored only if the root manifest's `[unsafe] allow` names it (not transitive); the root package's own modules need no listing; the compiler enforces, the CLI only passes the bit. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 6) |
 | **F-PAT-1** | A top-level `matches <expr>:` keeps its meaning (equality; a bare identifier is a variable); destructuring forms (`_`, `Name { field: pattern, .. }`, guards `if`) are new syntax where a bare identifier BINDS. Arms are tried in source order, first matching header wins, the subject is evaluated once. `_` alone is reserved; `_name` is an identifier. A struct pattern lists every field or ends in `..`, and reads fields as `.field` does (visibility included). Bindings are immutable and arm-scoped. A guarded arm never counts toward exhaustiveness; enum/machine/`bool` subjects and open error unions are checked. | §6.17 above (`ROADMAP_v2.0.0.md` LEC-003, DEC-10) |
+| **F-PAT-2** | A pattern may be a half-open range (`a..b`, `a..`, `..b`) of `int`, `int32` or `char` literals. Patterns nested inside another may be alternatives joined by a bar, each binding the same names at the same types. A bar at the top of a `matches` header is the bitwise operator, as in 2.0. | §6.17 above (FUTURE F-14) |
 | **F-ERR-1** | An error variant may declare typed fields (`NotFound(path: string)`), constructed positionally with N arguments (or N+1 with a trailing `string` message) and read back only by patterns (`matches E::V(path, ..):`), never as a field. A bare `E::V` with fields is not a value, only an `==`/`!=` operand or a pattern head. A variant pattern never makes an arm a catch-all; an open error union still needs `otherwise`/`_`. `try <expr>` (prefix keyword, reserved) returns the error unchanged from the enclosing `!V` function, running pending `defer`s, and is an error in `main`, a non-fallible function, a `defer` or on a non-fallible operand. `return f();` of a `!T` from a `!T` function passes the value through. An error value is `{ tag, message, payload }`, the payload a GC-allocated per-variant struct with its own descriptor. | §6.18 above (`ROADMAP_v2.0.0.md` LEC-004, DEC-11, DEC-12) |
 | **F-API-1** | The public items of `lib/std/**` are the 2.x compatibility surface: not removed, renamed, or re-signatured before 3.0; additions allowed in a minor. Locked by `tests/46_stdlib_surface/` + `scripts/check/stdlib_surface_check.sh`. | §6.20 above (`ROADMAP_v2.0.0.md` LEC-007) |
 | **F-API-2** | Public stdlib functions, methods and fields are `snake_case`; no aliases are kept for a renamed name. | §6.20 above |

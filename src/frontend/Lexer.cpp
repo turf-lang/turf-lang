@@ -1346,6 +1346,21 @@ int peekToken(size_t N) {
   return L.Lookahead[N].Tok;
 }
 
+std::vector<LexedToken> copyTokens(int CurTok, size_t N) {
+  if (N > 0)
+    peekToken(N - 1);
+  const LexerState &L = Lex();
+  std::vector<LexedToken> Out{captureToken(L, CurTok)};
+  Out.insert(Out.end(), L.Lookahead.begin(), L.Lookahead.begin() + N);
+  return Out;
+}
+
+void rewindTokens(const std::vector<LexedToken> &Tokens) {
+  LexerState &L = Lex();
+  L.Lookahead.insert(L.Lookahead.begin(), Tokens.begin() + 1, Tokens.end());
+  installToken(L, Tokens.front());
+}
+
 bool takeLookaheadToken(int &Tok) {
   LexerState &L = Lex();
   if (L.Lookahead.empty())

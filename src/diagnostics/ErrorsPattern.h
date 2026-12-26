@@ -88,6 +88,16 @@ public:
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
     withRelated(WhyLoc, "this header matches everything");
   }
+  /// @p What matches nothing the headers above it, taken together, do not.
+  UnreachableArmWarning(SourceLocation Loc, const std::string &What)
+      : TurfWarning(Loc,
+                    TurfWarning::WarningLabel() + What +
+                        " can never match, because the arms above it already cover "
+                        "every value it names." + Colors::RESET,
+                    "Delete it, or move it above the arms that cover it: arms are "
+                    "tried in source order.") {
+    Category_ = SLM::ErrorCategory::CONTROL_FLOW;
+  }
 };
 
 #endif

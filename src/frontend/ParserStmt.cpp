@@ -940,8 +940,11 @@ std::unique_ptr<ExprAST> ParseForExpr() {
 //   pattern := '_'                                   wildcard
 //            | Name [ '::' Name ] '{' fields '}'     struct pattern
 //            | Name '::' Name '(' subs ')'           error-variant pattern (LEC-004)
+//            | [ literal ] '..' [ literal ]          range pattern (F-14)
 //            | <any expression>                      value pattern
-//   (nested only: a bare identifier is a BINDING)
+//   (nested only: a bare identifier is a BINDING, and alternatives are joined
+//    by '|'. At the top of a `matches` header '|' is still bitwise or, which
+//    it was before or-patterns; headers are stacked there instead.)
 //   fields  := [ field { ',' field } [ ',' ] ] [ '..' ]
 //   field   := name                                  binds the field as `name`
 //            | name ':' pattern
@@ -966,6 +969,34 @@ struct PatternHeaderScope {
 
 std::unique_ptr<ExprAST> ParsePattern(bool Nested);
 
+// A pattern that no expression is spelled like.
+bool isPatternOnly(const ExprAST *E) {
+  return dynamic_cast<const WildcardPatternExprAST *>(E) ||
+         dynamic_cast<const StructPatternExprAST *>(E) ||
+         dynamic_cast<const RangePatternExprAST *>(E) ||
+         dynamic_cast<const ErrorVariantPatternExprAST *>(E);
+}
+
+// How many tokens after CurTok the `,` or `)` that ends this argument is, when
+// a `|` stands in it outside any bracket; 0 when none does.
+size_t ArgumentWithBar() {
+  int Depth = Parser().CurTok == '(' || Parser().CurTok == '[' || Parser().CurTok == '{';
+  bool Bar = false;
+  for (size_t N = 0;; ++N) {
+    const int T = peekToken(N);
+    if (T == TOK_EOF || T == ';')
+      return 0;
+    if (Depth == 0 && (T == ',' || T == ')'))
+      return Bar ? N + 1 : 0;
+    if (T == '(' || T == '[' || T == '{')
+      ++Depth;
+    else if (T == ')' || T == ']' || T == '}')
+      --Depth;
+    else if (T == '|' && Depth == 0)
+      Bar = true;
+  }
+}
+
 // Parses `( sub, sub, .. )` after an error variant's name was read -- the
 // `Type::Variant` in `matches IOError::Denied(path, _, ..):` (LEC-004,
 // FREEZE.md §6.18). Sub-patterns are exactly what a struct pattern's fields
@@ -985,7 +1016,9 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
       return nullptr;
     }
 
-    if (Parser().CurTok == TOK_RANGE) {
+    // `..` alone is the rest; `..5` is a range with no low bound.
+    if (Parser().CurTok == TOK_RANGE &&
+        (peekToken(0) == ')' || peekToken(0) == ',' || peekToken(0) == TOK_EOF)) {
       HasRest = true;
       RestLoc = Lex().CurLoc;
       getNextToken(); // eat '..'
@@ -1002,9 +1035,23 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
       break;
     }
 
+    const size_t Length = Parser().CurTok == '|' ? 0 : ArgumentWithBar();
+    const auto Tokens = Length ? copyTokens(Parser().CurTok, Length) : std::vector<LexedToken>{};
+    const int FirstTok = Parser().CurTok;
     auto Sub = ParsePattern(/*Nested=*/true);
     if (!Sub)
       return nullptr;
+    if (auto *Or = dynamic_cast<OrPatternExprAST *>(Sub.get());
+        Or && Length && (Parser().CurTok == ',' || Parser().CurTok == ')') &&
+        std::all_of(Or->getAlternatives().begin(), Or->getAlternatives().end(),
+                    [](const auto &A) { return !isPatternOnly(A.get()); })) {
+      rewindTokens(Tokens);
+      Parser().CurTok = FirstTok;
+      auto Value = ParseExpression();
+      if (!Value)
+        return nullptr;
+      Or->setAsArgument(std::move(Value));
+    }
     Subs.push_back(std::move(Sub));
 
     if (Parser().CurTok == ',') {
@@ -1103,11 +1150,82 @@ std::unique_ptr<ExprAST> ParseStructPatternBody(SourceLocation Loc,
                                                 RestLoc);
 }
 
+// Whether CurTok can begin the high bound of a range pattern, rather than
+// follow one that has none (`10..:`, `E::V(10.., x)`).
+bool StartsRangeBound() {
+  switch (Parser().CurTok) {
+  case ')': case ',': case '|': case '}': case TOK_COLON: case TOK_IF: case TOK_EOF:
+    return false;
+  default:
+    return true;
+  }
+}
+
+// `Low..High` with CurTok on the `..`; Low is null for `..High`.
+std::unique_ptr<ExprAST> ParseRangePatternAfter(std::unique_ptr<ExprAST> Low) {
+  const SourceLocation From = Low ? Low->getSpan() : Lex().CurLoc;
+  const SourceLocation Loc = Lex().CurLoc;
+  getNextToken(); // eat '..'
+  std::unique_ptr<ExprAST> High;
+  if (StartsRangeBound()) {
+    PatternHeaderScope Guard;
+    Parser().PatternBarPending = true;
+    High = ParseExpression();
+    Parser().PatternBarPending = false;
+    if (!High)
+      return nullptr;
+  } else if (!Low) {
+    InvalidPatternError(Loc, "I found a `..` with no bound on either side.",
+                        "Write `_` to match any value, or give the range a bound: "
+                        "`1..10`, `10..` or `..10`.")
+        .raise();
+    return nullptr;
+  }
+  auto R = std::make_unique<RangePatternExprAST>(From.Line > 0 ? From : Loc, std::move(Low),
+                                                 std::move(High));
+  if (From.Line > 0)
+    R->setSpan(spanFrom(From));
+  return R;
+}
+
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested);
+
+// One pattern, or inside another pattern several joined by `|`.
+std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
+  auto First = ParseOnePattern(Nested);
+  if (!First || Parser().CurTok != '|')
+    return First;
+  if (!Nested) {
+    InvalidPatternError(Lex().CurLoc,
+                        "I cannot join patterns with `|` at the top of a `matches` header.",
+                        "Stack one header per pattern: `matches 1..5:` and then "
+                        "`matches 8..10:` share the body that follows.")
+        .raise();
+    return nullptr;
+  }
+  const SourceLocation Loc = First->hasSpan() ? First->getSpan() : Lex().CurLoc;
+  std::vector<std::unique_ptr<ExprAST>> Alternatives;
+  Alternatives.push_back(std::move(First));
+  while (Parser().CurTok == '|') {
+    getNextToken(); // eat '|'
+    auto Next = ParseOnePattern(Nested);
+    if (!Next)
+      return nullptr;
+    Alternatives.push_back(std::move(Next));
+  }
+  auto Or = std::make_unique<OrPatternExprAST>(Loc, std::move(Alternatives));
+  Or->setSpan(spanFrom(Loc));
+  return Or;
+}
+
 // Nested == true inside a struct pattern's field list, where a bare
 // identifier BINDS. At the top of a `matches` header it stays an ordinary
 // value expression (equality against a variable), which is what keeps every
 // pre-LEC-003 program meaning what it meant.
-std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested) {
+  if (Parser().CurTok == TOK_RANGE)
+    return ParseRangePatternAfter(nullptr);
+
   if (Parser().CurTok == TOK_WILDCARD) {
     SourceLocation Loc = Lex().CurLoc;
     getNextToken(); // eat '_'
@@ -1121,11 +1239,16 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
     // Cleared again here, not only by the callee: a parse that fails before
     // reaching a primary must not leave it armed for the next expression.
     Parser().PatternHeadCallPending = true;
+    Parser().PatternBarPending = Nested;
     E = ParseExpression();
     Parser().PatternHeadCallPending = false;
+    Parser().PatternBarPending = false;
   }
   if (!E)
     return nullptr;
+
+  if (Parser().CurTok == TOK_RANGE)
+    return ParseRangePatternAfter(std::move(E));
 
   // `Type::Variant(...)`: an error-variant pattern. Whether `Type` really is
   // an error type is the Resolver's to say (the parser never knows); when it
@@ -1344,7 +1467,9 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       std::unique_ptr<ExprAST> Val;
       if (Parser().CurTok == '(') {
         getNextToken(); // eat '('
-        Val = ParseExpression();
+        Val = Parser().CurTok == TOK_RANGE ? nullptr : ParseExpression();
+        if (Parser().CurTok == TOK_RANGE)
+          Val = ParseRangePatternAfter(std::move(Val));
         if (!Val) return nullptr;
         if (Parser().CurTok != ')') {
           LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close this `matches` pattern.", SLM::ErrorCategory::CONTROL_FLOW);

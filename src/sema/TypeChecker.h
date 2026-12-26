@@ -1175,6 +1175,7 @@ private:
   bool checkPattern(ExprAST *Pat, const TurfTypePtr &Ty, SourceLocation Where,
                     std::unordered_map<std::string, TurfTypePtr> &ArmBindingTypes,
                     bool SelfSubject = false);
+  void checkRangePattern(RangePatternExprAST &R, const TurfTypePtr &Ty);
 
   /// Whether we had at least one error during this pass.
   bool HadError_ = false;

@@ -161,6 +161,14 @@ public:
     for (auto &Field : Node.getFieldsMut())
       visitChild(Field.Sub.get());
   }
+  void visitRangePattern(RangePatternExprAST &Node) override {
+    visitChild(Node.getLow());
+    visitChild(Node.getHigh());
+  }
+  void visitOrPattern(OrPatternExprAST &Node) override {
+    for (auto &A : Node.getAlternativesMut())
+      visitChild(A.get());
+  }
   void visitErrorVariantPattern(ErrorVariantPatternExprAST &Node) override {
     for (auto &Sub : Node.getSubsMut())
       visitChild(Sub.get());
