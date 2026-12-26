@@ -8,7 +8,7 @@ CAUSE:
   payload (`return E1::P(&n);`). A call that returns a reference into its
   argument counts too: `return b.first();` with a local `b`, when `first` is
   `return &self.item;`. So does `keep(h, &n);` when `keep` stores its argument
-  in `h`: write `keep(h, heap(n));`.
+  in `h`, or puts it in an error or enum payload: write `keep(h, heap(n));`.
 
 INCORRECT:
     struct Node { val: int }

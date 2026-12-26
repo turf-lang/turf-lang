@@ -1,0 +1,166 @@
+// A function that puts a reference it was given in an error payload is followed
+// at its calls, as one that stores it in an object is
+// (reference_stored_by_call_rejected.tr). The rule does not ask what becomes of
+// the error, as it does not for `E::Bad(&x)` written in the caller.
+struct N { val: int }
+struct Pair { left: &?N, right: &?N }
+error E { Bad(p: &N), Maybe(p: &?N), Count(n: int, p: &int), Other }
+
+fn mk(p: &N): !int { return E::Bad(p); }
+fn mk_if(p: &N, on: bool): !int {
+    if on {
+        return E::Bad(p);
+    }
+    return 1;
+}
+fn mk_nested(p: &N): !int { return try mk(p); }
+fn mk_through_local(p: &N): !int {
+    immut q: &N = p;
+    return E::Bad(q);
+}
+fn mk_count(n: &int): !int { return E::Count(1, n); }
+fn mk_of_pair(p: Pair): !int { return E::Maybe(p.left); }
+fn N.fail_with(other: &N): !int { return E::Bad(other); }
+fn<T> mk_any(p: &N, extra: T): !int { return E::Bad(p); }
+
+@test(compile_error, E086, "stored by `mk` in an error payload")
+fn rejects_try(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try mk(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `mk_if` in an error payload")
+fn rejects_payload_on_one_path(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try mk_if(&n, true);
+    };
+}
+
+@test(compile_error, E086, "stored by `mk_nested` in an error payload")
+fn rejects_nested_call(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try mk_nested(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `mk_through_local` in an error payload")
+fn rejects_payload_through_a_local(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try mk_through_local(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `mk_of_pair` in an error payload")
+fn rejects_struct_argument(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        mut p: Pair = Pair::default();
+        p.left = &n;
+        return try mk_of_pair(p);
+    };
+}
+
+@test(compile_error, E086, "stored by `fail_with` in an error payload")
+fn rejects_method(): void {
+    immut f = fn(m: &N): !int {
+        mut n: N = N::default();
+        return try m.fail_with(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `mk_any` in an error payload")
+fn rejects_generic_function(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try mk_any(&n, 1);
+    };
+}
+
+// Handled where it is made, which is safe, and rejected all the same.
+@test(compile_error, E086, "stored by `mk_count` in an error payload")
+fn rejects_error_handled_at_the_call(): void {
+    mut x: int = 5;
+    immut n: int = mk_count(&x) recover produce 0;
+}
+
+// A function that handles the error keeps its payload in. One whose handler
+// lets the error, or the reference in it, out does not.
+struct Keeper { kept: &?N }
+fn plus(n: int): !int {
+    if n < 0 {
+        return E::Other;
+    }
+    return n + 1;
+}
+fn passes_on(p: &N): !int {
+    immut v: int = mk(p) recover as err run {
+        return err;
+    };
+    return v;
+}
+fn packs_again(p: &N): !int {
+    immut v: int = mk(p) recover as err run {
+        compare err {
+            matches E::Bad(q):
+            return E::Bad(q);
+            done
+            otherwise:
+            return 0;
+        }
+    };
+    return v;
+}
+fn unpacks_into(p: &N, k: &Keeper): int {
+    immut v: int = mk(p) recover as err run {
+        compare err {
+            matches E::Bad(q):
+            k.kept = q;
+            done
+            otherwise:
+            return 0;
+        }
+        return 1;
+    };
+    return v;
+}
+fn tries_inside(p: &N): !int {
+    immut v: int = plus(try mk(p)) recover produce 0;
+    return v;
+}
+
+@test(compile_error, E086, "stored by `passes_on` in an error payload")
+fn rejects_handler_that_passes_it_on(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try passes_on(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `packs_again` in an error payload")
+fn rejects_handler_that_packs_it_again(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try packs_again(&n);
+    };
+}
+
+@test(compile_error, E086, "stored by `unpacks_into` in an error payload")
+fn rejects_handler_that_stores_the_reference(): void {
+    immut f = fn(k: &Keeper): int {
+        mut n: N = N::default();
+        return unpacks_into(&n, k);
+    };
+}
+
+@test(compile_error, E086, "stored by `tries_inside` in an error payload")
+fn rejects_try_inside_a_recovered_call(): void {
+    immut f = fn(): !int {
+        mut n: N = N::default();
+        return try tries_inside(&n);
+    };
+}

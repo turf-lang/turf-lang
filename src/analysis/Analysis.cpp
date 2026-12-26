@@ -2424,6 +2424,7 @@ std::optional<size_t> returnsIntoParam(const ResolverFunctionSymbol &T) {
 // ── What a callee stores ────────────────────────────────────────────────────
 const char *const KeptPath = ".(kept)"; // inside a collection
 const char *const SomewherePath = ".?"; // an unknown number of steps further
+const char *const ErrorPath = ".(error)"; // in an error's payload (Into is empty)
 
 const StoredFrom &storedFrom(const ResolverFunctionSymbol &T);
 bool isCollectionMutatorCall(const MethodCallExprAST &Node);
@@ -2459,14 +2460,103 @@ struct CallParts {
   }
 };
 
+// Whether a `recover as err run { ... }` block lets the error, or a reference
+// unpacked from its payload, out of the block: `return err;`, `matches
+// E::Bad(p): kept.next = p;`. Reading through one (`p.val`) and matching or
+// comparing it do not. A use this does not know counts as letting it out.
+class HandlerLetsOut : public ASTChildWalker {
+  std::unordered_set<std::string> Held; // `err`, and the names its patterns bind
+
+  bool holds(const ExprAST *E) const {
+    const auto *VE = dynamic_cast<const VariableExprAST *>(E);
+    return VE && Held.count(VE->getName());
+  }
+  static bool isPlain(const TurfType *T) {
+    return T && !T->isPointer() &&
+           (T->isNumeric() || T->isBool() || T->isChar() || T->isString() || T->isVoid() ||
+            (T->isEnum() && !T->isPayloadEnum()));
+  }
+  static bool isPlain(const ExprAST &E) {
+    return isPlain(ReadModel().typeOf(E.getNodeID()).get());
+  }
+  // An operand handed to a call, whose own body says what it stores.
+  void call(const CallParts &C) {
+    const bool Known = C.Target && isPlain(C.Target->ReturnType.get());
+    auto Operand = [&](const ExprAST *E) {
+      if (!E)
+        return;
+      if (!holds(E) || !Known) {
+        visitChild(const_cast<ExprAST *>(E));
+        return;
+      }
+      if (C.Target->Decl)
+        for (const auto &S : storedFrom(*C.Target).Stores)
+          Found = Found || C.operand(S.From) == E;
+    };
+    Operand(C.Receiver);
+    for (const auto &A : *C.Args)
+      Operand(A.get());
+  }
+
+public:
+  bool Found = false;
+
+  explicit HandlerLetsOut(const std::string &Err) { Held.insert(Err); }
+
+  void visitVariable(VariableExprAST &Node) override {
+    const VariableSymbol *Sym = sem::getResolvedSymbol(Node);
+    if (holds(&Node) && !(Sym && isPlain(Sym->Type.get())))
+      Found = true;
+  }
+  void visitFieldAccess(FieldAccessExprAST &Node) override {
+    if (!holds(Node.getBase()) || !isPlain(Node))
+      ASTChildWalker::visitFieldAccess(Node);
+  }
+  void visitBinary(BinaryExprAST &Node) override {
+    if (Node.getOp() != TOK_EQ && Node.getOp() != TOK_NEQ) {
+      ASTChildWalker::visitBinary(Node);
+      return;
+    }
+    for (const ExprAST *Side : {Node.getLHS(), Node.getRHS()})
+      if (!holds(Side))
+        visitChild(const_cast<ExprAST *>(Side));
+  }
+  void visitCompare(CompareExprAST &Node) override {
+    if (!holds(Node.getSubject())) {
+      ASTChildWalker::visitCompare(Node);
+      return;
+    }
+    InPattern = true;
+    for (auto &Arm : Node.getArmsMut())
+      for (auto &V : Arm.Values)
+        visitChild(V.get());
+    InPattern = false;
+    for (auto &Arm : Node.getArmsMut()) {
+      for (auto &G : Arm.Guards)
+        visitChild(G.get());
+      visitChild(Arm.Body.get());
+    }
+    visitChild(Node.getOtherBodyMut());
+  }
+  void visitBindingPattern(BindingPatternExprAST &Node) override {
+    if (InPattern)
+      Held.insert(Node.getName());
+  }
+  void visitFuncCall(FuncCallExprAST &Node) override { call(CallParts(Node)); }
+  void visitMethodCall(MethodCallExprAST &Node) override { call(CallParts(Node)); }
+
+private:
+  bool InPattern = false;
+};
+
 // Finds what a function stores of its parameters into its parameters. The
 // question is about any path through it: a store under an `if` counts, as one
 // does at a merge in the caller (MayStack). A place whose origin is not known
 // for certain gives no fact, so a miss is possible and an invented store is not.
 class StoreScan : public ASTChildWalker {
   using Origins = std::set<std::pair<std::string, std::string>>;
-  // Where an enum's payload is: a heap block no parameter leads to, which goes
-  // wherever the program sends the value.
+  // Where the payload of an enum or an error is: a heap block no parameter
+  // leads to, which goes wherever the program sends the value.
   const std::pair<std::string, std::string> InPayload{"", ""};
   struct Source {
     std::string Param, Path;
@@ -2475,6 +2565,7 @@ class StoreScan : public ASTChildWalker {
   const ReturnScan &Scan;
   const std::vector<FunctionParam> &Params;
   std::unordered_set<const ExprAST *> TopLevel;
+  std::unordered_set<const ExprAST *> Handled; // calls whose error stays here
   std::vector<int> ExitsAt; // for each store, how many exits came before it
   int Exits = 0;
 
@@ -2652,11 +2743,28 @@ class StoreScan : public ASTChildWalker {
         }
   }
 
-  void call(const CallParts &C, const SourceLocation &Loc) {
+  // The calls whose result the value E is.
+  void handled(const ExprAST *E) {
+    if (const auto *IE = dynamic_cast<const IfExprAST *>(E)) {
+      for (const auto &B : IE->getBranches())
+        handled(B.Body.get());
+      handled(IE->getElse());
+    } else if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+      if (Cmp->isValue())
+        for (const auto &Arm : Cmp->getArms())
+          handled(Arm.Body.get());
+    } else if (E) {
+      Handled.insert(E);
+    }
+  }
+
+  void call(const CallParts &C, const SourceLocation &Loc, const ExprAST &Node) {
     if (!C.Target || !C.Target->Decl || isCollectionCall(C.Target))
       return;
     const StoredFrom Callee = storedFrom(*C.Target);
     for (const auto &S : Callee.Stores) {
+      if (S.IntoPath == ErrorPath && Handled.count(&Node))
+        continue;
       const ExprAST *Into = C.operand(S.Into), *From = C.operand(S.From);
       if (!From || (!Into && !S.Into.empty()))
         continue;
@@ -2689,6 +2797,20 @@ public:
     ASTChildWalker::visitTry(Node);
     ++Exits;
   }
+  // An error this function handles goes no further, unless the handler passes
+  // it on. Only the recovered call's own error: one a `try` inside it lets
+  // through still leaves the function.
+  void visitRecoverExpr(RecoverExprAST &Node) override {
+    bool LetsOut = false;
+    if (Node.getKind() == RecoverKind::AsRun && Node.getBlock()) {
+      HandlerLetsOut Handler(Node.getBoundName());
+      Node.getBlock()->accept(Handler);
+      LetsOut = Handler.Found;
+    }
+    if (!LetsOut)
+      handled(Node.getWrapped());
+    ASTChildWalker::visitRecoverExpr(Node);
+  }
   void visitAssignment(AssignmentExprAST &Node) override {
     ASTChildWalker::visitAssignment(Node);
     const ExprAST *LHS = Node.getLHS();
@@ -2720,19 +2842,21 @@ public:
   void visitFuncCall(FuncCallExprAST &Node) override {
     ASTChildWalker::visitFuncCall(Node);
     const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
-    if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct) {
+    const bool Error =
+        SC && sem::resolvedKind(*SC) == ScopeAccessKind::ErrorVariantConstruct;
+    if (Error || (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct)) {
       std::vector<Source> From;
       for (const auto &A : Node.getArgs())
         sources(A.get(), From);
-      record({InPayload}, "", From, Node.getLoc());
+      record({InPayload}, Error ? ErrorPath : "", From, Node.getLoc());
       return;
     }
-    call(CallParts(Node), Node.getLoc());
+    call(CallParts(Node), Node.getLoc(), Node);
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
     ASTChildWalker::visitMethodCall(Node);
     if (!isCollectionMutatorCall(Node)) {
-      call(CallParts(Node), Node.getLoc());
+      call(CallParts(Node), Node.getLoc(), Node);
       return;
     }
     std::vector<Source> From;
@@ -3307,7 +3431,9 @@ class EscapeCheckVisitor : public ASTChildWalker {
         const ExprAST *From = C.operand(S->From);
         if (DoReport)
           DanglingReferenceEscapeError(From->hasSpan() ? From->getSpan() : Loc,
-                                       "stored by `" + C.Name + "` in an enum's payload")
+                                       "stored by `" + C.Name + "` in an " +
+                                           (S->IntoPath == ErrorPath ? "error payload"
+                                                                     : "enum's payload"))
               .withRelated(S->Loc, "stored here")
               .raise();
         continue;
