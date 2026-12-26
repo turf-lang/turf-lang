@@ -2054,6 +2054,59 @@ bool callOutlivesFrame(const ResolverFunctionSymbol *T, const ExprAST *Receiver,
   return true;
 }
 
+std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
+                                                          const ProvMap &Map);
+
+// Where the object a callee's reference parameter refers to lives, for the
+// argument Arg: what a pointer argument points to, and for a value (a method's
+// receiver, a `T[N]` passed as `T[]`) the value's own storage. A value that is
+// no place at all, like a call's result, is a temporary of this frame.
+std::optional<RefProvenance> referentProvenance(const ExprAST *Arg, const ProvMap &Map) {
+  if (const auto *SE = dynamic_cast<const SliceExprAST *>(Arg))
+    return referentProvenance(SE->getBase(), Map);
+  const TurfTypePtr Ty = Arg ? ReadModel().typeOf(Arg->getNodeID()) : nullptr;
+  if (!Ty || Ty->isPointer())
+    return classifyProvenance(Arg, Map);
+  const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Arg);
+  if (dynamic_cast<const VariableExprAST *>(Arg) ||
+      dynamic_cast<const FieldAccessExprAST *>(Arg) ||
+      (AA && !sem::indexGetTarget(*AA)))
+    return classifyAddressOfProvenance(Arg, Map);
+  if ((dynamic_cast<const FuncCallExprAST *>(Arg) ||
+       dynamic_cast<const MethodCallExprAST *>(Arg)) &&
+      isValueAggregate(Ty.get()))
+    return RefProvenance::Stack;
+  return std::nullopt;
+}
+
+// Whether a call to T returns its parameter T->ReturnsParam, or an address
+// inside the object that parameter refers to: every returned path steps
+// through value storage only. A path across a reference (`&p.next.val`) leaves
+// the object, and one whose types are not known is not trusted.
+bool returnsIntoParam(const ResolverFunctionSymbol &T) {
+  if (T.ReturnsParam < 0 || static_cast<size_t>(T.ReturnsParam) >= T.Params.size())
+    return false;
+  const TurfType *ParamTy = T.Params[T.ReturnsParam].Type.get();
+  const auto *View = dynamic_cast<const ArrayType *>(ParamTy);
+  const auto *Ptr = dynamic_cast<const TurfPointerType *>(ParamTy);
+  for (const std::string &Path : T.ReturnsParamPaths) {
+    if (Path.empty())
+      continue;
+    std::vector<std::string> Segs = pathSegments(Path);
+    size_t I = 0;
+    const TurfType *Ty = Ptr ? Ptr->getPointee().get() : nullptr;
+    if (View && View->getSize() < 0 && Segs[0][0] == '[') {
+      Ty = View->getElementType();
+      I = 1;
+    }
+    for (; Ty && I < Segs.size(); ++I)
+      Ty = stepType(Ty, Segs[I]);
+    if (!Ty)
+      return false;
+  }
+  return true;
+}
+
 // The operand of `&expr`, where `expr` is a (possibly nested) field access
 // chain rooted at a plain variable. Two genuinely different cases:
 //   - the ROOT variable is itself a handle (&T/&?T/self/T[] param): the
@@ -2144,14 +2197,14 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
   if (const auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (sem::isIntrinsic(*FC, BareIntrinsic::Heap))
       return RefProvenance::Heap; // FDN-001: always a fresh GC-heap block
-    // A function that returns one of its reference parameters unchanged
-    // (ResolverFunctionSymbol::ReturnsParam): the result is that argument.
-    // Otherwise it is long-lived when no argument reaches this frame
+    // A function that returns one of its reference parameters, or an address
+    // inside what it refers to (returnsIntoParam()): the result lives where
+    // that argument's object does. Otherwise it is long-lived when no argument reaches this frame
     // (callOutlivesFrame()), else Unknown.
     const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*FC);
-    if (T && T->ReturnsParam >= 0 &&
+    if (T && returnsIntoParam(*T) &&
         static_cast<size_t>(T->ReturnsParam) < FC->getArgs().size())
-      return classifyProvenance(FC->getArgs()[T->ReturnsParam].get(), Map);
+      return referentProvenance(FC->getArgs()[T->ReturnsParam].get(), Map);
     if (callOutlivesFrame(T, nullptr, FC->getArgs(), Map))
       return RefProvenance::Heap;
     return std::nullopt;
@@ -2163,12 +2216,12 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
     const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*MC);
     if (!T)
       return std::nullopt;
-    if (T->ReturnsParam == 0)
-      return classifyProvenance(MC->getBase(), Map);
-    if (T->ReturnsParam > 0) {
+    if (returnsIntoParam(*T)) {
+      if (T->ReturnsParam == 0)
+        return referentProvenance(MC->getBase(), Map);
       size_t I = static_cast<size_t>(T->ReturnsParam) - 1;
       if (I < MC->getArgs().size())
-        return classifyProvenance(MC->getArgs()[I].get(), Map);
+        return referentProvenance(MC->getArgs()[I].get(), Map);
       return std::nullopt;
     }
     // A stdlib collection returns an element, which lives in its heap
@@ -2437,6 +2490,28 @@ class EscapeCheckVisitor : public ASTChildWalker {
 public:
   EscapeCheckVisitor(ProvMap &Map, bool DoReport) : Map(Map), DoReport(DoReport) {}
 
+  // A loop over a collection reads it through a hidden reference, taken once
+  // on the way in (`seq`, F-2): it refers to the iterable, or to a temporary
+  // of this frame when the loop walks a call's result or a map's `keys()`.
+  void enterForEach(const ForEachExprAST &Node) {
+    const auto *Get = dynamic_cast<const MethodCallExprAST *>(Node.GetCall.get());
+    if (!Get || !sem::getResolvedCallTarget(*Get))
+      return; // an array or a string
+    const auto *Seq = dynamic_cast<const VariableExprAST *>(Get->getBase());
+    const auto *Keys = dynamic_cast<const MethodCallExprAST *>(Node.KeysCall.get());
+    const bool ByKey = Keys && sem::getResolvedCallTarget(*Keys);
+    if (const VariableSymbol *Sym = Seq ? sem::getResolvedSymbol(*Seq) : nullptr)
+      Map[{Sym, ""}] = referentProvenance(ByKey ? Keys : Node.getIterable(), Map)
+                           .value_or(RefProvenance::Unknown);
+  }
+  // Each pass starts with `value = seq.get(i)`.
+  void bindForEach(const ForEachExprAST &Node) {
+    const auto *Get = dynamic_cast<const MethodCallExprAST *>(Node.GetCall.get());
+    const VariableSymbol *Sym = sem::resolvedValueVar(Node).get();
+    if (Get && sem::getResolvedCallTarget(*Get) && isTrackableHandle(Sym))
+      setHandle(Sym, Get);
+  }
+
   void visitVarDecl(VarDeclExprAST &Node) override {
     recurse(Node.getInitializer());
     const VariableSymbol *Sym = sem::getResolvedSymbol(Node);
@@ -2689,12 +2764,16 @@ void EscapePass::runOnCFG(CFG &Cfg) {
   // where it is written, does nothing yet.
   auto computeOut = [&](size_t b, bool DoReport) {
     ProvMap Cur = IN[b];
+    if (const ForEachExprAST *Loop = Blocks[b]->ForEachBound)
+      EscapeCheckVisitor(Cur, DoReport).bindForEach(*Loop);
     for (ExprAST *Stmt : Blocks[b]->getStatementsWithDeferredRuns()) {
       if (!Stmt || dynamic_cast<DeferExprAST *>(Stmt))
         continue;
       EscapeCheckVisitor V(Cur, DoReport);
       const_cast<ExprAST *>(static_cast<const ExprAST *>(Stmt))->accept(V);
     }
+    if (const ForEachExprAST *Loop = Blocks[b]->ForEachEntered)
+      EscapeCheckVisitor(Cur, DoReport).enterForEach(*Loop);
     OUT[b] = std::move(Cur);
   };
 

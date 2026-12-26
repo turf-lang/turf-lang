@@ -484,6 +484,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
   getNextToken();
   std::vector<std::unique_ptr<ExprAST>> Exprs;
   bool LostStatement = false; // DX-8: a statement failed to parse
+  bool ClosedByLostStatement = false;
   // The block's own `{` depth: SkipToNextStatement() stays at it.
   const int BlockDepth = Parser().CurlyDepth;
 
@@ -626,13 +627,21 @@ std::unique_ptr<ExprAST> ParseBlock() {
     }
     Parser().LetNameSet = false;
     SkipToNextStatement(BlockDepth, StmtStart);
+    // The failed statement took the block's own `}` with it: the block is
+    // over, and there is no token of it left to skip to.
+    if (Parser().CurlyDepth < BlockDepth) {
+      ClosedByLostStatement = true;
+      break;
+    }
   }
 
-  if (Parser().CurTok != '}') {
-    ReportUnclosedBlock(OpenBraceLoc);
-    return nullptr;
+  if (!ClosedByLostStatement) {
+    if (Parser().CurTok != '}') {
+      ReportUnclosedBlock(OpenBraceLoc);
+      return nullptr;
+    }
+    getNextToken();
   }
-  getNextToken();
 
   // From `{` to `}`: the empty-body warnings (E195-E197) read the source
   // between them for a comment.

@@ -517,9 +517,14 @@ fn firstFieldAddr(param: &Node): &int {
 ```
 
 **Limits, by design.** There is no borrow checker, no lifetime syntax and no
-general interprocedural summary: the pass is intraprocedural, plus one call fact
-(a function whose every `return` is one reference parameter, unchanged, passes
-that argument's provenance to its call: `return id(&local)` is an error). It
+general interprocedural summary: the pass is intraprocedural, plus one call fact.
+A function whose every `return` is one parameter, or the address of a field or
+element inside what it refers to, passes the provenance of that argument's object
+to its call: `return id(&local)`, `return local.first()` with
+`return &self.n;` in `first`, and `return at(local_array, 1)` with
+`return &xs[i];` in `at` are errors. A path that crosses a reference field
+(`&p.next.val`) is not inside the object and gives no fact. The variable of a
+`for` over a collection is classified as its `get(i)` call. It
 never reports a false positive: a cast into the raw-pointer world (`to ptr`,
 `to T*`) leaves its tracking (`unsafe` is the programmer's own opt-out), an
 element written at a run-time index is not looked into, and a call result whose

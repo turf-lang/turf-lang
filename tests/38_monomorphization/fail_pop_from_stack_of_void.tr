@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E112
+// `Stack<void>` only points at its elements, so it lays out, but `pop()` reads
+// one, and `void` has no value.
+import stack::Stack;
+
+fn main(): int {
+    mut s: Stack<void> = Stack::default();
+    s.pop();
+    return 0;
+}

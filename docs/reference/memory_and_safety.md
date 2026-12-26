@@ -379,6 +379,29 @@ fn wrap(): Holder {
 }
 ```
 
+A function or method that returns a reference **into its parameter** gives back
+something that lives as long as the argument does. Called on a local, its result
+is a reference to that local:
+
+<!-- doc-example: fails E086 -->
+```turflang
+struct Item { v: int }
+struct Box { item: Item }
+
+fn Box.first(): &Item {
+    return &self.item;  // fine: the caller's box outlives this call
+}
+
+fn make(): &Item {
+    mut b: Box = Box::default();
+    return b.first();   // E086: `b` is gone when make() returns
+}
+```
+
+`b.first()` is fine to use inside `make`, and fine to return when `b` is a
+`&Box` that was passed in or came from `heap()`. The variable of a `for` over a
+collection whose `get` returns such a reference follows the same rule.
+
 In each case the fix is to put the value on the GC heap first (`head.next = heap(tmp)`,
 `into.push(heap(it))`, `h.item = heap(it)`), or to use a reference that was passed in.
 

@@ -134,7 +134,8 @@ public:
 //
 // A Param- or Heap-provenance value is always allowed to flow anywhere,
 // including a return. The one interprocedural fact used is the callee's
-// own "returns this parameter unchanged" (ReturnsParam); beyond it the pass
+// own "returns this parameter, or an address inside the object it refers
+// to" (ReturnsParam, ReturnsParamPaths); beyond it the pass
 // extends the SAME trust ordinary reference-parameter semantics already
 // grant (the caller is responsible for what it hands in) rather than trying
 // to verify further up the call chain.
@@ -147,8 +148,9 @@ public:
 // reference loaded through a long-lived object (`h.own.next` with `h` a
 // parameter, or a by-value parameter's `&` field) is long-lived; `&a[i]` of
 // a local array is Stack; and a call to a function that returns one of its
-// reference parameters unchanged (ResolverFunctionSymbol::ReturnsParam) has
-// that argument's provenance. `Unknown` is stored explicitly where a
+// reference parameters, or an address inside what it refers to
+// (ResolverFunctionSymbol::ReturnsParam), has the provenance of that
+// argument's object, as has the variable of a `for` whose `get(i)` is one. `Unknown` is stored explicitly where a
 // parameter's implicit default (Param) no longer holds. Since 2026-10-13
 // (owner decisions on turf-fuzz's escape-boundary questions) an error payload
 // is a sink, and a call none of whose arguments can reach this frame -- or a

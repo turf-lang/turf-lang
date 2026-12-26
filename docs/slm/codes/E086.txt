@@ -5,7 +5,9 @@ CAUSE:
   Locals live only until the function returns, then the memory is reused, so
   the reference would dangle. It is rejected as a return value, stored into a
   list, stored into a struct that outlives the call, or put in an error
-  payload (`return E1::P(&n);`).
+  payload (`return E1::P(&n);`). A call that returns a reference into its
+  argument counts too: `return b.first();` with a local `b`, when `first` is
+  `return &self.item;`.
 
 INCORRECT:
     struct Node { val: int }

@@ -1,0 +1,21 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// `first` returns the address of a field of its receiver, so `b.first()` is
+// `&b.n`, and `b` is this frame's own.
+struct N { val: int }
+struct Box { n: N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn make(): &N {
+    mut b: Box = Box::default();
+    b.n.val = 42;
+    return b.first();
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return r.val;
+}

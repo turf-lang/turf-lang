@@ -443,6 +443,19 @@ request, not a session's own initiative. Full account:
   p = heap(n); return p;` is an error. A `defer` nested inside one CFG
   statement (a `recover run { }` block's) counts as maybe-run from its
   position on.
+- **Amended 2026-12-26 (#413).** The one interprocedural fact covers a
+  reference INTO a parameter as well as the parameter itself. A function whose
+  every `return` is one parameter (a reference, `self` or a `T[]`), or the
+  address of a field or element inside what it refers to (`&p.f`,
+  `&self.a[i]`, `&xs[i]`), gives its call the provenance of that argument's
+  object: `return b.first();` and `return first(&b);` of a local `b` are
+  errors. The path must stay in value storage; one that crosses a reference
+  field (`&p.next.val`) leaves the object and gives no fact, so the result is
+  classified as any other call's. A value argument (a method's receiver, a
+  `T[N]` passed as `T[]`, a call's struct result) is this frame's storage. The
+  variable of a `for` over a collection is its `get(i)` (§6.34) and is
+  classified as that call. Programs these rules reject read a dead frame; the
+  2.0 corpus holds.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 
@@ -1666,7 +1679,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-TRACK-1** | Every implementation session updates a change record under `docs/development/`. | §18 |
 | **F-TYPE-1** | A named type's identity is (owning module, name); the main file's module is `main`, never spelled. Bare-spelling ambiguity is an error, not "local wins". | §6.11 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-003, not `ARCHITECTURE_OVERHAUL.md` §4) |
 | **F-HEAP-1** | `heap(expr): &T` is the closed-list intrinsic for safe heap allocation — no `new T` keyword, no grammar change. Always allocates with `T`'s real `TurfTypeDesc`, never `NULL`. | §6.12 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-001) |
-| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a reference parameter unchanged), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12) |
+| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a parameter, or an address inside what it refers to), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12, 2026-12-26) |
 | **F-MEM-6** | The mutator is single: at most one thread runs Turf code at a time. A library may be entered from different OS threads one at a time behind an entry lock; the collector scans only the stack of the thread inside Turf, up to its outermost entry. Parallel entry waits for the thread-aware runtime. | §6.5 above (owner decision 2026-10-25, TDP-2-030) |
 | **F-STR-1** | `s[i]` on a `string` is `char`; a negative `i` counts from the end (`s[-1]` is the last byte). A read panics outside `-strlen(s) <= i < strlen(s)`; a write wraps a negative index the same way and panics only if it is still below zero, by design — no upper bound, since a `string` under construction has no recoverable capacity to check against. | §6.14 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-004; amended 2026-10-12 for #256) |
 | **F-VIS-1** | A top-level declaration and a struct field are private to their module unless prefixed `pub`/`public` (synonyms, one token); enum/error variants and machine states follow their type; operators are visible wherever their operand types are; `export immut` is its own `pub`; a `pub` signature may not mention a private type; UFCS and monomorphized clones never bypass or leak visibility; every visibility diagnostic carries a fix-naming hint. | §6.15 above (post-Overhaul: `ROADMAP_v2.0.0.md` LEC-002) |
