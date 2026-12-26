@@ -488,7 +488,8 @@ A Stack or MayStack value that reaches one of these sinks is E086
 - an argument of a `List`/`Map`/`Set`/`Stack`/`Queue` mutator
   (`push`, `set`, `put`, `add`, `enqueue`) or a real `operator[]=` dispatch;
 - `heap()`'s own operand, and an error variant's payload (`E::P(&local)`), both
-  of which copy the value to the heap;
+  of which copy the value to the heap (also when a called function builds the
+  payload, `storedFrom()`);
 - an element of a `(&N)[]` parameter.
 
 The check looks inside values: a struct or array local that holds a Stack
@@ -871,7 +872,11 @@ missing return.
   block, meet = intersection, and two states per variable (proven, or not). It
   tracks `&?T` locals and parameters (a parameter starts "not proven"). The
   per-statement work is `NarrowingVisitor`, which computes the sets that hold when
-  a condition is true or false (`==`/`!=` against `null`, threaded through `&&` and `||` the way they short-circuit; `!` narrows nothing),
+  a condition is true or false (`==`/`!=` against `null`, threaded through `&&`
+  and `||` the way they short-circuit, and swapped by `!`). A ternary has no
+  blocks of its own in the CFG, so `visitIf()` walks each value with the set the
+  condition leaves it, meets the two, and keeps every fact nothing in it can have
+  changed (`keptAcross()`). It also
   updates a tracked variable on assignment (`null` clears it; `&expr` and a `&T`
   variable set it; another tracked variable copies its state; any other shape
   clears it), and, on the reporting walk, raises E081 for a field access or method

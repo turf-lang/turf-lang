@@ -186,6 +186,17 @@ I cannot access the field `val` of `n`, which might be `null` here.
 Hint: Add a null check first, for example `if n != null { ... }`, and access `.val` only inside it.
 ```
 
+The two values of a [ternary](control_flow.md#the-give--otherwise-ternary) are
+checked the same way, each with what the condition proves on the way to it:
+
+```turflang
+struct Node { val: int, next: &?Node }
+
+fn first_or(n: &?Node, fallback: int): int {
+    return n != null give n.val otherwise fallback;
+}
+```
+
 To turn a `&?T` into a `&T` you may cast with `to &T`, but only where the
 compiler has seen the null test; elsewhere it is `E082`:
 
@@ -425,6 +436,34 @@ only, or pushes into a collection inside `h`. If the object is the function's ow
 a local or one it made with `heap()`, the store is fine and the error comes when
 that object is returned or stored in one the caller has, still holding the
 reference.
+
+A function that puts the reference in the payload of an error or an enum is
+followed as well. The error may travel up any number of calls, so the reference
+has to outlive the caller, whatever the caller then does with the error:
+
+<!-- doc-example: fails E086 -->
+```turflang
+struct Item { v: int }
+error Refused { Because(item: &Item) }
+
+fn check(r: &Item): !int {
+    if r.v < 0 {
+        return Refused::Because(r);
+    }
+    return r.v;
+}
+
+fn load(): !int {
+    mut local: Item = Item::default();
+    return try check(&local);   // E086: the error would carry `&local` out
+}
+```
+
+Pass `heap(local)`, or give the variant the value (`Because(item: Item)`).
+
+A function that handles the error with `recover` keeps the payload in, so
+passing `&local` to *that* function is fine, unless its handler passes the error,
+or the reference in it, on.
 
 In each case the fix is to put the value on the GC heap first (`head.next = heap(tmp)`,
 `into.push(heap(it))`, `store(h, heap(local))`), or to use a reference that was passed in.

@@ -220,6 +220,13 @@ otherwise each answer differently, producing an incoherent language.
   write to the path's root variable, or a write to a whole struct or an
   element; nothing proved before a `defer` holds inside it. Unproven, it is
   `E082`; read through, `E081`.
+- **Amended 2026-12-26 (owner decision, #415).** The values of a
+  `c give a otherwise b` are checked like the branches of an `if`: `a` with what
+  `c` proves, `b` with what its failure proves, through `&&`, `||`, `!` and
+  nested ternaries. They were not checked at all before, so
+  `b give p.v otherwise 0` read through a null `p`; it is `E081` from 2.5.0. A
+  call in either value ends what was proven of a field, as it does anywhere
+  else. `!x` proves what `x` does the other way round, in an `if` too.
 - `self` remains a raw `StructName*` internally and remains exempt. Do not
   change this.
 
@@ -471,6 +478,14 @@ request, not a session's own initiative. Full account:
   is then returned or stored, give no fact.
   A caller that takes the reference out of its parameter's object again before
   returning is rejected, as it is when it writes the store itself.
+- **Amended 2026-12-26 (owner decision, #415).** The second fact covers the
+  payload of an error as it does an enum's: with `fn mk(p: &N): !int { return
+  E::Bad(p); }`, `mk(&local)` is an error like `E::Bad(&local)`, on any path and
+  through any depth of calls. What the caller does with the error is not asked,
+  so `mk(&local) recover produce 0`, which is safe, is rejected too. A callee
+  that handles the error itself (`recover`) does not count as storing it, unless
+  its handler lets the error, or a reference unpacked from it, out. A `heap()`
+  reference, or one the caller was itself given, is accepted.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 
@@ -1746,7 +1761,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-TRACK-1** | Every implementation session updates a change record under `docs/development/`. | §18 |
 | **F-TYPE-1** | A named type's identity is (owning module, name); the main file's module is `main`, never spelled. Bare-spelling ambiguity is an error, not "local wins". | §6.11 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-003, not `ARCHITECTURE_OVERHAUL.md` §4) |
 | **F-HEAP-1** | `heap(expr): &T` is the closed-list intrinsic for safe heap allocation — no `new T` keyword, no grammar change. Always allocates with `T`'s real `TurfTypeDesc`, never `NULL`. | §6.12 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-001) |
-| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a parameter, or an address inside what it refers to), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12, 2026-12-26) |
+| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a parameter, or an address inside what it refers to), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12, 2026-12-26, the last with #415) |
 | **F-MEM-6** | The mutator is single: at most one thread runs Turf code at a time. A library may be entered from different OS threads one at a time behind an entry lock; the collector scans only the stack of the thread inside Turf, up to its outermost entry. Parallel entry waits for the thread-aware runtime. | §6.5 above (owner decision 2026-10-25, TDP-2-030) |
 | **F-STR-1** | `s[i]` on a `string` is `char`; a negative `i` counts from the end (`s[-1]` is the last byte). A read panics outside `-strlen(s) <= i < strlen(s)`; a write wraps a negative index the same way and panics only if it is still below zero, by design — no upper bound, since a `string` under construction has no recoverable capacity to check against. | §6.14 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-004; amended 2026-10-12 for #256) |
 | **F-VIS-1** | A top-level declaration and a struct field are private to their module unless prefixed `pub`/`public` (synonyms, one token); enum/error variants and machine states follow their type; operators are visible wherever their operand types are; `export immut` is its own `pub`; a `pub` signature may not mention a private type; UFCS and monomorphized clones never bypass or leak visibility; every visibility diagnostic carries a fix-naming hint. | §6.15 above (post-Overhaul: `ROADMAP_v2.0.0.md` LEC-002) |
