@@ -459,6 +459,18 @@ request, not a session's own initiative. Full account:
   A returned variable that is given one value only, a loop variable, and a
   returned call are read through to the parameter they come from, at any depth;
   a recursive call gives no fact. (#404.)
+- **Amended 2026-12-26 (owner decision, with #405).** A second interprocedural
+  fact: the parameters a function stores into what another parameter refers to,
+  directly, through its locals and loops, by a collection mutator, or through
+  the functions it calls. On some path is enough, as at a merge; a store every
+  call undoes before it can return is none. `store(h, &local)` with `h` a
+  parameter is an error like `h.item = &local`. With `h` a local, or a local
+  reference to a `heap()` object, it is one only where that object is returned
+  or stored in a parameter's, so a program that keeps both in one frame holds.
+  A call through a function value, and a parameter put into a new struct that
+  is then returned or stored, give no fact.
+  A caller that takes the reference out of its parameter's object again before
+  returning is rejected, as it is when it writes the store itself.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 

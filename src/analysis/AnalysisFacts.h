@@ -8,10 +8,15 @@
 // analysis own one and make it current with an AnalysisFactsScope, so a nested
 // analysis (a compiler fix's re-check) never sees the outer one's facts.
 
+#include "frontend/Lexer.h" // SourceLocation
+
 #include <cstdint>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 class FuncDefExprAST;
 
@@ -25,9 +30,30 @@ struct ReturnedFrom {
   std::unordered_set<std::string> Paths;
 };
 
+// What a function leaves behind in the objects its parameters refer to: each
+// store of one parameter's reference (From, or for ByValue a reference inside
+// a struct parameter, at FromPath) into what another one refers to (Into, at
+// IntoPath), on some path through the function. A path is as in ReturnedFrom,
+// with two segments of its own: `.?` for an unknown number of steps (`cur =
+// cur.next` in a loop) and `.(kept)` for the inside of a collection.
+struct StoredParam {
+  std::string From, FromPath;
+  bool ByValue = false;
+  std::string Into, IntoPath;
+  SourceLocation Loc;
+};
+struct StoredFrom {
+  std::vector<StoredParam> Stores;
+  // The (parameter, path) places every call overwrites with something else.
+  std::set<std::pair<std::string, std::string>> Cleared;
+};
+
 struct AnalysisFacts {
-  // EscapePass's one fact about a callee (F-MEM-5), found once per function.
+  // EscapePass's fact about what a callee returns (F-MEM-5), found once per
+  // function.
   std::unordered_map<const FuncDefExprAST *, ReturnedFrom> Returned;
+  // Its other one: the parameters a callee stores (F-MEM-5).
+  std::unordered_map<const FuncDefExprAST *, StoredFrom> Stored;
 
   // AN-6 (E181): an `int` expression converted to `double`, explicitly (`x to
   // double`) or implicitly (stored into, passed as, or returned as a double).
