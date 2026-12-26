@@ -292,6 +292,12 @@ Value *CompareExprAST::codegenPatterns() {
       EntryB.CreateAlloca(SubjectV->getType(), nullptr, "compare.subj");
   Builder->CreateStore(SubjectV, SubjectSlot);
 
+  // Used as a value: what each arm that ends gives, and where from.
+  const TurfType *ValueTy = IsValue ? getExprType(this) : nullptr;
+  if (ValueTy && ValueTy->isVoid())
+    ValueTy = nullptr;
+  std::vector<std::pair<Value *, BasicBlock *>> Given;
+
   BasicBlock *MergeBB = BasicBlock::Create(*TheContext, "compare.end");
   BasicBlock *OtherBB =
       OtherBody ? BasicBlock::Create(*TheContext, "compare.otherwise") : nullptr;
@@ -355,13 +361,19 @@ Value *CompareExprAST::codegenPatterns() {
     BasicBlock *Resume = Builder->GetInsertBlock();
     TheFunction->insert(TheFunction->end(), BodyBB);
     Builder->SetInsertPoint(BodyBB);
-    if (!Arm.Body->codegen()) {
+    Value *BodyV = Arm.Body->codegen();
+    if (!BodyV) {
       if (Symbols())
         Symbols()->ExitScope();
       return nullptr;
     }
-    if (!blockHasTerminator(Builder->GetInsertBlock()))
+    if (!blockHasTerminator(Builder->GetInsertBlock())) {
+      if (ValueTy) {
+        BodyV = CastToType(BodyV, ValueTy, "compare.value");
+        Given.push_back({BodyV, Builder->GetInsertBlock()});
+      }
       Builder->CreateBr(MergeBB);
+    }
     Builder->SetInsertPoint(Resume);
 
     if (Symbols())
@@ -374,8 +386,11 @@ Value *CompareExprAST::codegenPatterns() {
     }
   }
 
-  // Nothing matched: `otherwise`, or fall out of the compare.
-  if (!blockHasTerminator(Builder->GetInsertBlock()))
+  // Nothing matched: `otherwise`, or fall out of the compare. One used as a
+  // value covers every value, so there it cannot happen.
+  if (IsValue)
+    Builder->CreateUnreachable();
+  else if (!blockHasTerminator(Builder->GetInsertBlock()))
     Builder->CreateBr(OtherBB ? OtherBB : MergeBB);
 
   if (OtherBB) {
@@ -389,5 +404,13 @@ Value *CompareExprAST::codegenPatterns() {
 
   TheFunction->insert(TheFunction->end(), MergeBB);
   Builder->SetInsertPoint(MergeBB);
+  if (!Given.empty()) {
+    PHINode *PN = Builder->CreatePHI(Given[0].first->getType(), Given.size(), "compare.val");
+    for (auto &[V, From] : Given)
+      PN->addIncoming(V, From);
+    return PN;
+  }
+  if (ValueTy)
+    return UndefValue::get(getLLVMType(ValueTy));
   return Constant::getNullValue(Type::getInt64Ty(*TheContext));
 }

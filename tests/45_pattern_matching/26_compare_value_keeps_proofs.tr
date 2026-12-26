@@ -1,0 +1,24 @@
+// What a guard proves holds in its arm's value, and what the arms read and
+// bind counts as used.
+import test;
+
+struct Node { value: int }
+
+fn read(n: &?Node, d: int): int {
+    return compare d {
+        0 if n != null => n.value,
+        _ => d,
+    };
+}
+
+fn main(): int {
+    mut n: Node = Node::default();
+    n.value = 4;
+    test::assert(read(&n, 0) == 4, "read through the proven reference");
+    test::assert(read(null, 0) == 0, "guard failed");
+    test::assert(read(&n, 3) == 3, "other arm");
+    mut picked: &Node = compare n.value { 4 => &n, _ => &n };
+    picked.value = 5;
+    test::assert(n.value == 5, "the arm's reference is the variable's");
+    return 0;
+}

@@ -833,7 +833,7 @@ pipeline: cleanup
 
 ## `compare` / `matches`
 
-`compare` selects one of several arms by matching a **subject** against patterns. It is a statement, not an expression. Each `matches` arm ends in `done`; the optional `otherwise` arm comes last and needs no `done`.
+`compare` selects one of several arms by matching a **subject** against patterns. This form runs statements; the one that [gives a value](#compare-as-a-value) writes its arms with `=>`. Each `matches` arm ends in `done`; the optional `otherwise` arm comes last and needs no `done`.
 
 ```turflang
 import io;
@@ -946,6 +946,45 @@ other
 2
 3
 ```
+
+### `compare` as a value
+
+Written with `=>`, a `compare` is an expression: the first arm that matches gives its value.
+
+```turflang
+import io;
+
+fn label(score: int): string {
+    return compare score {
+        ..0 => "invalid",
+        0 => "none",
+        1 | 2 => "a couple",
+        3..10 => "few",
+        _ if score > 1000 => "very many",
+        _ => "many",
+    };
+}
+
+fn main(): int {
+    io::printline(label(0));
+    io::printline(label(2));
+    io::printline(label(50));
+    return 0;
+}
+```
+
+```text
+none
+a couple
+many
+```
+
+- An arm is `pattern => value,`. The last comma is optional, and there is no `matches`, `done` or `otherwise`: `_ => value` stands for every value the other arms leave.
+- `|` between patterns lists alternatives, and `if` after them is a guard for the whole arm.
+- Every arm has the same type, or it is error E066. Convert one with `to` where they differ.
+- The arms cover every value of the subject, whatever its type; error E093 names what is missing (`Color::Blue`, `10..20`).
+- An arm's value is one expression, and only the chosen arm's is evaluated. For statements, use the `matches` form.
+- One `compare` uses one of the two forms, and patterns mean the same in both: a bare name at the top is a variable to compare with, not a new name.
 
 ### Patterns
 

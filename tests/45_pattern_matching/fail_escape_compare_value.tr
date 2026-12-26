@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E086
+// One arm gives a reference to a local, so returning the value may return it.
+fn pick(n: int, other: &int): &int {
+    mut local: int = 1;
+    return compare n { 0 => other, _ => &local };
+}
+
+fn main(): int {
+    mut x: int = 0;
+    return pick(0, &x) to int;
+}

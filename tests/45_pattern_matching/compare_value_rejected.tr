@@ -1,0 +1,84 @@
+// Every case of a `compare` used as a value is covered, and every arm gives a
+// value of the same type.
+enum Color { Red, Green, Blue }
+struct On { on: bool, k: int }
+
+@test(compile_error, E093, "    0")
+fn rejects_missing_range(): void {
+    mut n: int = 3;
+    immut l = compare n { ..0 => 1, 1.. => 2 };
+    printline(l);
+}
+
+@test(compile_error, E093, "10..20")
+fn rejects_missing_gap(): void {
+    mut n: int = 3;
+    immut l = compare n { ..10 => 1, 20.. => 2 };
+    printline(l);
+}
+
+@test(compile_error, E093, "    _")
+fn rejects_missing_string(): void {
+    mut n: int = 3;
+    immut l = compare "a" { "a" => 1 };
+    printline(l);
+}
+
+@test(compile_error, E093, "Color::Blue")
+fn rejects_missing_variant(): void {
+    mut n: int = 3;
+    immut l = compare Color::Red { Color::Red | Color::Green => 1 };
+    printline(l);
+}
+
+@test(compile_error, E093, "On { on: false, .. }")
+fn rejects_missing_bool_field(): void {
+    mut n: int = 3;
+    mut o: On = On::default();
+    o.k = n;
+    immut l = compare o { On { on: true, .. } => 1 };
+    printline(l);
+}
+
+@test(compile_error, E093, "'b'")
+fn rejects_missing_char(): void {
+    mut n: int = 3;
+    immut l = compare 'a' { ..'b' => 1, 'c'.. => 2 };
+    printline(l);
+}
+
+@test(compile_error, E093, "    _")
+fn rejects_guard_covers_nothing(): void {
+    mut n: int = 3;
+    immut l = compare n { _ if n > 0 => 1 };
+    printline(l);
+}
+
+@test(compile_error, E066, "The arms of this `compare` have different types")
+fn rejects_arms_of_two_types(): void {
+    mut n: int = 3;
+    immut l = compare n { 0 => 1, _ => "x" };
+    printline(l);
+}
+
+@test(compile_error, E066, "The arms of this `compare` have different types")
+fn rejects_int_and_double_arms(): void {
+    mut n: int = 3;
+    immut l = compare n { 0 => 1, _ => 0.5 };
+    printline(l);
+}
+
+@test(compile_error, E133, "An earlier arm of this `compare` already matches")
+fn rejects_two_equal_arms(): void {
+    mut n: int = 3;
+    immut l = compare n { 0 | 1 => 1, 1 => 2, _ => 3 };
+    printline(l);
+}
+
+@test(compile_error, E081, "")
+fn rejects_unproven_reference(): void {
+    mut n: int = 3;
+    immut p: &?On = null;
+    immut l = compare n { 0 => p.k, _ => 1 };
+    printline(l);
+}

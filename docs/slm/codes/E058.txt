@@ -7,6 +7,8 @@ CAUSE:
   1. Every `matches <value>:` arm's body is missing its closing `done`.
   2. More than one `otherwise:` arm in the same `compare` block.
   3. `otherwise:` is not the LAST arm (something follows it).
+  4. `matches` or `otherwise` in a `compare` that gives a value, whose arms are all
+     `pattern => value,` (catch-all: `_ => value`).
 
 CORRECT USAGE:
     mut x: int = 3;

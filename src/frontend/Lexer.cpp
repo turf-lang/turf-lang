@@ -1877,6 +1877,12 @@ static int gettokScan(LexerState &L) {
       return TOK_EQ;
     }
 
+    if (L.LastChar == '>') {
+      L.LastChar = L.Source->get();
+      L.CurCol++;
+      return TOK_FAT_ARROW;
+    }
+
     return TOK_ASSIGN;
   }
 

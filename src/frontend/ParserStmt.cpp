@@ -1154,7 +1154,8 @@ std::unique_ptr<ExprAST> ParseStructPatternBody(SourceLocation Loc,
 // follow one that has none (`10..:`, `E::V(10.., x)`).
 bool StartsRangeBound() {
   switch (Parser().CurTok) {
-  case ')': case ',': case '|': case '}': case TOK_COLON: case TOK_IF: case TOK_EOF:
+  case ')': case ',': case '|': case '}': case TOK_COLON: case TOK_IF: case TOK_FAT_ARROW:
+  case TOK_EOF:
     return false;
   default:
     return true;
@@ -1188,11 +1189,12 @@ std::unique_ptr<ExprAST> ParseRangePatternAfter(std::unique_ptr<ExprAST> Low) {
   return R;
 }
 
-std::unique_ptr<ExprAST> ParseOnePattern(bool Nested);
+// @p StopAtBar: a `|` after it separates it from the next alternative.
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested, bool StopAtBar);
 
 // One pattern, or inside another pattern several joined by `|`.
 std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
-  auto First = ParseOnePattern(Nested);
+  auto First = ParseOnePattern(Nested, Nested);
   if (!First || Parser().CurTok != '|')
     return First;
   if (!Nested) {
@@ -1208,7 +1210,7 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
   Alternatives.push_back(std::move(First));
   while (Parser().CurTok == '|') {
     getNextToken(); // eat '|'
-    auto Next = ParseOnePattern(Nested);
+    auto Next = ParseOnePattern(Nested, Nested);
     if (!Next)
       return nullptr;
     Alternatives.push_back(std::move(Next));
@@ -1222,7 +1224,7 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
 // identifier BINDS. At the top of a `matches` header it stays an ordinary
 // value expression (equality against a variable), which is what keeps every
 // pre-LEC-003 program meaning what it meant.
-std::unique_ptr<ExprAST> ParseOnePattern(bool Nested) {
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested, bool StopAtBar) {
   if (Parser().CurTok == TOK_RANGE)
     return ParseRangePatternAfter(nullptr);
 
@@ -1239,7 +1241,7 @@ std::unique_ptr<ExprAST> ParseOnePattern(bool Nested) {
     // Cleared again here, not only by the callee: a parse that fails before
     // reaching a primary must not leave it armed for the next expression.
     Parser().PatternHeadCallPending = true;
-    Parser().PatternBarPending = Nested;
+    Parser().PatternBarPending = StopAtBar;
     E = ParseExpression();
     Parser().PatternHeadCallPending = false;
     Parser().PatternBarPending = false;
@@ -1311,6 +1313,100 @@ std::unique_ptr<ExprAST> ParseOnePattern(bool Nested) {
 //   • 'otherwise' before any remaining matches arm → error
 //   • Duplicate 'otherwise' → error
 //   • Empty compare{} → CompareWarning (not an error)
+//
+// The expression form (F-14), after its '{':
+//
+//   compare subject {
+//       pattern ['|' pattern]* [if guard] => value,
+//       ...
+//   }
+//
+// Its alternatives are headers sharing one arm, exactly what stacked `matches`
+// headers are, so every later pass has one shape to know.
+static std::unique_ptr<ExprAST> ParseCompareValueArms(SourceLocation CompareLoc,
+                                                      std::unique_ptr<ExprAST> Subject) {
+  std::vector<MatchesArm> Arms;
+  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
+    if (Parser().CurTok == TOK_MATCHES || Parser().CurTok == TOK_OTHERWISE) {
+      const bool Other = Parser().CurTok == TOK_OTHERWISE;
+      CompareError(Lex().CurLoc,
+                   std::string("I found `") + (Other ? "otherwise" : "matches") +
+                       "` in a `compare` whose arms are written with `=>`."
+                       "\n  Hint: " +
+                       (Other ? "Write `_ => value` for every value the other arms leave."
+                              : "Write each arm as `pattern => value,`, or every arm with "
+                                "`matches`: one `compare` uses one of the two."))
+          .raise();
+      return nullptr;
+    }
+    MatchesArm Arm;
+    Arm.Loc = Lex().CurLoc;
+    while (true) {
+      auto Val = ParseOnePattern(/*Nested=*/false, /*StopAtBar=*/true);
+      if (!Val)
+        return nullptr;
+      Arm.Values.push_back(std::move(Val));
+      if (Parser().CurTok != '|')
+        break;
+      getNextToken(); // eat '|'
+    }
+    std::unique_ptr<ExprAST> Guard;
+    if (Parser().CurTok == TOK_IF) {
+      getNextToken(); // eat 'if'
+      Guard = ParseExpression();
+      if (!Guard)
+        return nullptr;
+    }
+    // The guard is for the whole arm: it is tested whichever alternative matched.
+    for (size_t K = 0; K + 1 < Arm.Values.size(); ++K)
+      Arm.Guards.push_back(CloneExprAST(Guard.get()));
+    Arm.Guards.push_back(std::move(Guard));
+
+    if (Parser().CurTok != TOK_FAT_ARROW) {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected `=>` after this pattern."
+                 "\n  Hint: An arm of a `compare` that gives a value is `pattern => value,`. "
+                 "In one that runs statements it is `matches pattern: ... done`.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+    getNextToken(); // eat '=>'
+    if (Parser().CurTok == '{') {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected a value after `=>`, and I found a block."
+                 "\n  Hint: Write one expression. For statements, use the other form of "
+                 "`compare`: `matches pattern: ... done`.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+    Arm.Body = ParseExpression();
+    if (!Arm.Body)
+      return nullptr;
+    Arms.push_back(std::move(Arm));
+
+    if (Parser().CurTok == ',') {
+      getNextToken();
+    } else if (Parser().CurTok != '}') {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected a `,` between the arms of this `compare`."
+                 "\n  Hint: Write `pattern => value,` for each arm.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+  }
+  if (Parser().CurTok != '}') {
+    LogErrorAt(CompareLoc, ErrCode::UnclosedDelimiter,
+               "I did not find the `}` that closes this `compare` block.",
+               SLM::ErrorCategory::CONTROL_FLOW);
+    return nullptr;
+  }
+  getNextToken(); // eat '}'
+  auto Cmp = std::make_unique<CompareExprAST>(CompareLoc, std::move(Subject), std::move(Arms),
+                                              nullptr, SourceLocation{0, 0});
+  Cmp->setIsValue();
+  return Cmp;
+}
+
 std::unique_ptr<ExprAST> ParseCompareExpr() {
   SourceLocation CompareLoc = Lex().CurLoc;
   getNextToken(); // eat 'compare'
@@ -1339,6 +1435,12 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
     return nullptr;
   }
   getNextToken(); // eat '{'
+
+  // `compare x { 0 => "none", ... }`: a pattern where a header would be.
+  if (Parser().CurTok != TOK_MATCHES && Parser().CurTok != TOK_OTHERWISE &&
+      Parser().CurTok != ';' && Parser().CurTok != '}' && Parser().CurTok != TOK_EOF &&
+      Parser().CurTok != TOK_DONE)
+    return ParseCompareValueArms(CompareLoc, std::move(Subject));
 
   // ── Arm parsing loop ──────────────────────────────────────────────────────
   std::vector<MatchesArm> Arms;

@@ -521,6 +521,8 @@ enum Token {
                        ///< FOLLOWED by anything) is an ordinary TOK_IDENTIFIER.
   TOK_TRY = -108, ///< `try` keyword -- prefix error propagation, `try f()` (LEC-004,
                   ///< FREEZE.md §6.18 / F-ERR-1). Reserved: no identifier may be spelled `try`.
+  TOK_FAT_ARROW = -109, ///< `=>` token -- between the pattern and the value of an arm of a
+                        ///< `compare` used as an expression (F-14, FREEZE.md §6.17).
   TOK_CALLER_LOCATION = -105
                         ///< `caller_location` keyword — a bare, non-callable expression of type
                         ///< `string`, legal only inside a function declared `@caller_location`
@@ -629,6 +631,7 @@ inline std::string OpToDisplayString(int Op) {
     case TOK_RSHIFT_ASSIGN: return ">>=";
     case TOK_POWER_ASSIGN: return "**=";
     case TOK_ARROW: return "->";
+    case TOK_FAT_ARROW: return "=>";
     default:
       if (Op >= 0 && Op <= 127 && isprint(Op))
         return std::string(1, static_cast<char>(Op));

@@ -1524,8 +1524,40 @@ public:
     if (Node.getInitExpr())
       sub(Node.getInitExpr().get());
   }
+  // The CFG holds a `compare` statement's arms on edges of their own. One used
+  // as a value is inside a statement, so its arms are walked here: each starts
+  // from what holds when the headers above it did not match, and its value from
+  // what its guards proved.
   void visitCompare(CompareExprAST &Node) override {
     sub(Node.getSubject());
+    if (!Node.isValue())
+      return;
+    NonNullSet Next = OnTrue;
+    std::optional<NonNullSet> After;
+    for (const auto &Arm : Node.getArms()) {
+      std::optional<NonNullSet> Matched;
+      for (size_t K = 0; K < Arm.Values.size(); ++K) {
+        NarrowingVisitor Pattern(Next, Tracked, DoReport);
+        if (!dynamic_cast<const StructPatternExprAST *>(Arm.Values[K].get()))
+          Arm.Values[K]->accept(Pattern);
+        NonNullSet Here = meetNonNull(Pattern.OnTrue, Pattern.OnFalse);
+        if (K < Arm.Guards.size() && Arm.Guards[K]) {
+          NarrowingVisitor Guard(Here, Tracked, DoReport);
+          Arm.Guards[K]->accept(Guard);
+          Next = meetNonNull(Next, Guard.OnFalse);
+          Here = Guard.OnTrue;
+        }
+        Matched = Matched ? meetNonNull(*Matched, Here) : Here;
+      }
+      NarrowingVisitor Body(Matched ? *Matched : Next, Tracked, DoReport);
+      Arm.Body->accept(Body);
+      const NonNullSet Out = meetNonNull(Body.OnTrue, Body.OnFalse);
+      After = After ? meetNonNull(*After, Out) : Out;
+    }
+    if (After) {
+      OnTrue.takePaths(*After);
+      OnFalse.takePaths(*After);
+    }
   }
 
   // `g() recover run { return p.val; }`: the CFG holds the whole statement
@@ -2435,6 +2467,12 @@ class StoreScan : public ASTChildWalker {
           !reach(IE->getThen(), Found, Busy, Depth + 1) ||
           !reach(IE->getElse(), Found, Busy, Depth + 1))
         return false;
+    } else if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+      if (!Cmp->isValue())
+        return false;
+      for (const auto &Arm : Cmp->getArms())
+        if (!reach(Arm.Body.get(), Found, Busy, Depth + 1))
+          return false;
     } else if (dynamic_cast<const FuncCallExprAST *>(E) ||
                dynamic_cast<const MethodCallExprAST *>(E)) {
       const auto *FC = dynamic_cast<const FuncCallExprAST *>(E);
@@ -2504,6 +2542,12 @@ class StoreScan : public ASTChildWalker {
         sources(IE->getThen(), Out);
         sources(IE->getElse(), Out);
       }
+      return;
+    }
+    if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+      if (Cmp->isValue())
+        for (const auto &Arm : Cmp->getArms())
+          sources(Arm.Body.get(), Out);
       return;
     }
     if (!E)
@@ -2864,6 +2908,18 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
                              B.value_or(RefProvenance::Unknown)));
     }
     return std::nullopt;
+  }
+  // `compare x { 0 => &a, _ => &b }`: its value is one of the arms' values.
+  if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+    if (!Cmp->isValue() || Cmp->getArms().empty())
+      return std::nullopt;
+    std::optional<RefProvenance> All;
+    for (const auto &Arm : Cmp->getArms()) {
+      const RefProvenance P =
+          classifyProvenance(Arm.Body.get(), Map).value_or(RefProvenance::Unknown);
+      All = All ? mergeProv(*All, P) : P;
+    }
+    return known(*All);
   }
 
   return std::nullopt;

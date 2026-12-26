@@ -718,13 +718,22 @@ class CompareExprAST : public ExprAST {
   std::vector<MatchesArm> Arms;
   std::unique_ptr<ExprAST> OtherBody;  ///< nullptr if no 'otherwise'
   SourceLocation OtherLoc;
+  bool IsValue = false;
 
 public:
+  /// The expression form, `compare x { 0 => "none", _ => "some" }` (F-14): each
+  /// arm's Body is the expression whose value the whole has, there is no
+  /// `otherwise`, and the arms cover every value.
+  bool isValue() const { return IsValue; }
+  void setIsValue() { IsValue = true; }
+
   /// True when this compare needs the ordered test-chain lowering rather than
   /// the original `switch`/`strcmp` one: some header is a destructuring
   /// pattern or carries a guard. A compare of plain value patterns never
   /// does, so every pre-LEC-003 program keeps its exact code generation.
   bool needsPatternCodegen() const {
+    if (IsValue)
+      return true;
     for (const auto &Arm : Arms) {
       for (const auto &G : Arm.Guards)
         if (G)
@@ -775,9 +784,11 @@ public:
       CA.Body = CloneExprAST(Arm.Body.get());
       ClonedArms.push_back(std::move(CA));
     }
-    return std::make_unique<CompareExprAST>(
+    auto Copy = std::make_unique<CompareExprAST>(
         Loc, CloneExprAST(Subject.get()), std::move(ClonedArms),
         CloneExprAST(OtherBody.get()), OtherLoc);
+    Copy->IsValue = IsValue;
+    return Copy;
   }
 };
 

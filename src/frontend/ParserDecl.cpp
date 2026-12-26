@@ -1339,7 +1339,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // `fn(x) => x + 1` leaves it out too; its arrow is reported below.
   const bool OmitsReturnType =
       AsLambda && (Parser().CurTok == '{' ||
-                   (Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>'));
+                   Parser().CurTok == TOK_FAT_ARROW);
   if (!OmitsReturnType && Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `" + FnHead + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
@@ -1381,7 +1381,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // Expect '{' to open function body
   if (Parser().CurTok != '{') {
     // `fn(x: int): int => x + 1`: an arrow body, from another language.
-    const bool ArrowBody = Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>';
+    const bool ArrowBody = Parser().CurTok == TOK_FAT_ARROW;
     LogErrorAt(ArrowBody ? Lex().CurLoc : FnLoc, ErrCode::MissingOpeningDelimiter,
                "I expected a `{` to begin the body of " + Named + "." +
                    (ArrowBody ? "\n  Hint: A Turf function has a block body, not `=>`: write " +

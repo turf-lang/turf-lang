@@ -1786,6 +1786,40 @@ void TypeChecker::visitCast(CastExprAST &Node) {
 
 // ─── Compare / Matches / Done ─────────────────────────────────────────────────
 
+TurfTypePtr TypeChecker::compareValueType(const CompareExprAST &Node) {
+  TurfTypePtr Ty;
+  const ExprAST *First = nullptr;
+  for (const auto &Arm : Node.getArms()) {
+    const TurfTypePtr ArmTy = getType(Arm.Body.get());
+    if (!ArmTy)
+      return TurfVoid(); // already reported
+    if (!Ty) {
+      Ty = ArmTy;
+      First = Arm.Body.get();
+      continue;
+    }
+    if (Ty->getName() == ArmTy->getName())
+      continue;
+    const auto *A = dynamic_cast<const ArrayType *>(Ty.get());
+    const auto *B = dynamic_cast<const ArrayType *>(ArmTy.get());
+    if (A && B && A->getSize() < 0 && B->getSize() < 0 &&
+        A->getElementType()->isEquivalent(B->getElementType())) {
+      // A `Slice<T>` in one arm and a `T[]` in another: a `T[]`, as `give` has it.
+      if (!A->isBorrowedView())
+        Ty = ArmTy;
+      continue;
+    }
+    reportError(SpanLabels::spanOf(Arm.Body.get(), Arm.Loc), ErrCode::TypeMismatch,
+                "The arms of this `compare` have different types: the first is " +
+                    SpanLabels::aType(Ty.get()) + " and this one is " +
+                    SpanLabels::aType(ArmTy.get()) + ".",
+                {{SpanLabels::spanOf(First, Node.getLoc()), "the first arm's value"}},
+                "Give every arm the same type, converting one with `to` where they differ.");
+    return TurfVoid();
+  }
+  return Ty ? Ty : TurfVoid();
+}
+
 void TypeChecker::visitCompare(CompareExprAST &Node) {
   // 1. Type-check the subject expression
   check(Node.getSubjectMut());
@@ -2080,6 +2114,16 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   if (!Node.getOtherBody()) {
     if (CatchAllLoc || Coverage.missing().empty()) {
       Covered = true;
+    } else if (Node.isValue()) {
+      const std::vector<std::string> Missing = Coverage.missing();
+      NonExhaustiveCompareError(
+          Node.getLoc(), SubjectTypeName, Missing,
+          Missing[0] == "_"
+              ? "End it with `_ => value` for every value the other arms leave."
+              : "Add an arm for each, such as `" + Missing[0] +
+                    " => value`, or `_ => value` for the rest. An arm with a guard does "
+                    "not count: its guard may be false.")
+          .raise();
     } else if (ET) {
       std::vector<std::string> Missing;
       for (const auto &V : ET->getVariants())
@@ -2141,5 +2185,5 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   sem::setFact(Node, SemanticModel::Fact::Exhaustive, Covered);
 
   // 5. Empty compare{} warning was already emitted by the Parser
-  setType(&Node, TurfVoid());
+  setType(&Node, Node.isValue() ? compareValueType(Node) : TurfVoid());
 }

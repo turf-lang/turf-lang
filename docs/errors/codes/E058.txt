@@ -30,4 +30,8 @@ Here, the first `matches 1:` arm never got its own `done` before `matches 2:` st
 
 Second and third: using more than one `otherwise:` arm, or putting `otherwise:` somewhere other than last. `otherwise` is your catch-all for "none of the above matched," so it only makes sense as the final arm -- Turf won't let you have two of them, or one in the middle with more arms after it.
 
+Last: mixing the two forms of `compare`. One that gives a value writes every arm as `pattern => value,` and has no `matches`, `done` or `otherwise`; its catch-all is `_ => value`:
+
+    immut result: int = compare x { 1 => 10, _ => 0 };
+
 The fix is almost always to slow down and check that every `matches` arm has its own `done`, and that if you're using `otherwise` at all, there's exactly one, at the very end. Once the shape is right, the error goes away and the block behaves exactly as you'd expect.

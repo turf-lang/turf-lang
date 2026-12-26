@@ -907,7 +907,7 @@ void ReportForeignLambda(SourceLocation At, const std::string &Shape) {
 // `->` or `=>` at lookahead position @p N: the arrow of another language's lambda.
 static bool lambdaArrowAt(size_t N) {
   const int T = peekToken(N);
-  return T == TOK_ARROW || (T == TOK_ASSIGN && peekToken(N + 1) == '>');
+  return T == TOK_ARROW || T == TOK_FAT_ARROW;
 }
 
 
