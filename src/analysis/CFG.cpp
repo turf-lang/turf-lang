@@ -1232,6 +1232,8 @@ void CFGBuilder::visitForEach(ExprAST *E) {
   TurfBasicBlock *BodyBB = createBlock("foreach.body");
   TurfBasicBlock *StepBB = createBlock("foreach.step");
   TurfBasicBlock *ExitBB = createBlock("foreach.end");
+  ForEachEntry->ForEachEntered = ForEach;
+  BodyBB->ForEachBound = ForEach;
 
   // Entry jumps to condition
   CurrentCFG->addEdge(ForEachEntry, CondBB);

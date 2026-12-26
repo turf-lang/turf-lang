@@ -11,6 +11,7 @@
 
 // Forward declarations
 class ExprAST;
+class ForEachExprAST;
 class ForExprAST;
 
 // Unique identifier for each basic block
@@ -60,6 +61,11 @@ public:
   TurfBasicBlock *FalseSucc = nullptr;
   const ForExprAST *ForTest = nullptr;
   const ForExprAST *ForStep = nullptr;
+  // A for-each loop is entered from the end of one block (ForEachEntered:
+  // the iterable's address is taken there, once) and binds its value variable
+  // at the start of its body block (ForEachBound). Read by EscapePass.
+  const ForEachExprAST *ForEachEntered = nullptr;
+  const ForEachExprAST *ForEachBound = nullptr;
 
   TurfBasicBlock(BlockID ID, std::string Name)
       : ID(ID), Name(std::move(Name)), Terminator(TerminatorKind::None),

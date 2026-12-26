@@ -1,0 +1,83 @@
+// A call that returns an address inside its argument is as long-lived as that
+// argument's object: on the heap or the caller's it may be returned, and a
+// local's may be used while the frame lives. An address reached across a
+// reference field (`far`) is not inside the argument at all.
+import io;
+
+struct N { val: int }
+struct Box { n: N, arr: N[3] }
+struct Holder { r: &N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn Box.at(i: int): &N {
+    return &self.arr[i];
+}
+
+fn Box.length(): int {
+    return 3;
+}
+
+fn Box.get(i: int): &N {
+    return &self.arr[i];
+}
+
+fn first(b: &Box): &N {
+    return &b.n;
+}
+
+fn far(h: &Holder): &int {
+    return &h.r.val;
+}
+
+fn from_heap(): &N {
+    mut b: &Box = heap(Box::default());
+    b.n.val = 1;
+    return b.first();
+}
+
+fn from_heap_call(): &N {
+    mut b: &Box = heap(Box::default());
+    b.n.val = 2;
+    return first(b);
+}
+
+fn from_param(b: &Box): &N {
+    return b.at(1);
+}
+
+fn across_reference(): &int {
+    mut h: Holder = Holder::default();
+    h.r = heap(N::default());
+    h.r.val = 4;
+    return far(&h);
+}
+
+fn from_loop(b: &Box): &N {
+    mut other: Box = Box::default();
+    mut c: &Box = b;
+    for p in c {
+        if p.val == 5 {
+            return p;
+        }
+        c = &other;
+    }
+    return heap(N::default());
+}
+
+fn main(): int {
+    mut b: Box = Box::default();
+    b.arr[1].val = 3;
+    b.arr[2].val = 5;
+    mut r: &N = b.first();
+    r.val = 6;
+    io::printline(from_heap().val);
+    io::printline(from_heap_call().val);
+    io::printline(from_param(&b).val);
+    io::printline(across_reference()[0]);
+    io::printline(from_loop(&b).val);
+    io::printline(b.n.val);
+    return 0;
+}
