@@ -440,6 +440,12 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // the ordinary mismatch/checkLiteralRepresentable() block below (they
     // now trivially agree) performs the representability check in exactly
     // that order for free.
+    // `mut v = a.copy();` may become a `Slice<T>`, unless the function later points `v`
+    // at something else, which may be an array on the stack: then a `T[]`.
+    if (const auto *AT = dynamic_cast<const ArrayType *>(InitTy.get());
+        AT && AT->isStoredView() && !Node.isImmutable() && !FuncStack_.empty() &&
+        reassignedToBorrowedView(FuncStack_.back(), sem::getResolvedSymbol(Node)))
+      InitTy = makeArrayType(AT->getElementTypePtr(), -1);
     DeclTy = InitTy;
     sem::setResolvedType(Node, InitTy);
     if (sem::resolvedSymbol(Node)) {
@@ -665,8 +671,9 @@ void TypeChecker::checkReturnTypePlacement(FuncDefExprAST &Node) {
       sem::returnType(Node), /*AllowAtTop=*/false,
       Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
       "The return type of `" + sem::functionName(Node) + "`",
-      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
-      "returned slice would view storage that no longer exists.");
+      "Return a `Slice<{E}>`, which `.copy()` makes from any array, or a sized "
+      "array, e.g. `{E}[5]`: a returned `{E}[]` would view storage that no "
+      "longer exists.");
   recordGenericFieldInstantiations(sem::returnTypePtr(Node),
                                    Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
                                    &Node, MonoCollector_);
@@ -846,8 +853,8 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
         Field.Type.get(), /*AllowAtTop=*/false,
         Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
         "The field `" + Field.Name + "` of `" + Node.getName() + "`",
-        "Give the field a size, e.g. `{E}[5]`, or use a `List<{E}>` for a "
-        "collection that grows.");
+        "Give the field a size, e.g. `{E}[5]`, use a `Slice<{E}>` to keep a "
+        "view, or a `List<{E}>` for a collection that grows.");
 
   // TYPE-002 (S15/D2): a generic type used only as a struct FIELD (no
   // variable of that type, no method called on it, anywhere in the
@@ -1128,8 +1135,11 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
       return;
     }
   }
+  // `a.copy()` and a view of `a` are both spelled `int[]`: as an element the
+  // first is a `Slice<int>`, and the second must not stand in for one.
+  ElemType = settledType(ElemType);
   for (size_t i = 1; i < Node.getElements().size(); ++i) {
-    TurfTypePtr ElemIType = getType(Node.getElements()[i].get());
+    TurfTypePtr ElemIType = settledType(getType(Node.getElements()[i].get()));
     if (!ElemIType || ElemIType->getName() != ElemType->getName()) {
       std::string gotName = ElemIType ? ElemIType->getName() : "unknown";
       TypeError(SpanLabels::spanOf(Node.getElements()[i].get(), Node.getLoc()), ErrCode::ArrayTypeMismatch, "Array literal type mismatch: expected " + ElemType->getName() + ", got " + gotName).raise();

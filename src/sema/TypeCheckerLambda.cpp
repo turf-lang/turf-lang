@@ -240,7 +240,7 @@ TurfTypePtr TypeChecker::inferLambdaReturn(FuncDefExprAST &Lambda) {
         St && !St->getTypeParams().empty() && !dynamic_cast<const GenericType *>(R.Type.get()))
       return cannotTell(At, "`" + TypeIdentity::bareName(St->getName()) +
                                 "` is generic, and nothing here gives its type arguments.");
-    if (!sameTypeExact(First.Type.get(), R.Type.get())) {
+    if (!sameTypeExact(settledType(First.Type).get(), settledType(R.Type).get())) {
       reportError(At, ErrCode::ReturnTypeMismatch,
                   "This lambda returns " + SpanLabels::aType(R.Type) + " here and " +
                       SpanLabels::aType(First.Type) + " earlier, so I cannot choose its "
@@ -253,7 +253,7 @@ TurfTypePtr TypeChecker::inferLambdaReturn(FuncDefExprAST &Lambda) {
     }
     checkLiteralRepresentable(R.Val, R.Type.get(), R.Loc);
   }
-  return First.Type;
+  return settledType(First.Type);
 }
 
 bool TypeChecker::settleLambdaArguments(const std::vector<std::unique_ptr<ExprAST>> &Args,

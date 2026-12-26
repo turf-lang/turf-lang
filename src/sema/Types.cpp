@@ -118,6 +118,12 @@ const TurfType *getArrayElementType(const TurfType *T) {
  * @param Size     The fixed size of the array (-1 if unspecified/dynamic).
  * @return TurfTypePtr A shared pointer to the newly created ArrayType.
  */
+TurfTypePtr settledType(TurfTypePtr T) {
+  if (const auto *AT = dynamic_cast<const ArrayType *>(T.get()); AT && AT->isCopiedView())
+    return makeArrayType(AT->getElementTypePtr(), ArrayType::kStoredView);
+  return T;
+}
+
 TurfTypePtr makeArrayType(TurfTypePtr ElemType, int Size) {
   return TypeTable::array(std::move(ElemType), Size);
 }
@@ -191,6 +197,8 @@ std::shared_ptr<NamedType> TypeTable::named(std::string Identity) {
 }
 
 std::shared_ptr<GenericType> TypeTable::generic(std::string Base, std::vector<TurfTypePtr> Args) {
+  for (auto &A : Args)
+    A = settledType(std::move(A));
   StructureKey Key('G');
   Key.name(Base).number(static_cast<long long>(Args.size()));
   for (const auto &A : Args)
@@ -201,6 +209,7 @@ std::shared_ptr<GenericType> TypeTable::generic(std::string Base, std::vector<Tu
 }
 
 TurfTypePtr TypeTable::array(TurfTypePtr Element, int Size) {
+  Element = settledType(std::move(Element));
   return intern<ArrayType>(StructureKey('A').part(Element).number(Size), [&] {
     return std::make_shared<ArrayType>(TypeTableKey(), std::move(Element), Size);
   });
@@ -213,24 +222,30 @@ TurfTypePtr TypeTable::arrayOfSizeParam(TurfTypePtr Element, std::string SizePar
 }
 
 TurfTypePtr TypeTable::pointer(TurfTypePtr Pointee) {
+  Pointee = settledType(std::move(Pointee));
   return intern<TurfPointerType>(StructureKey('P').part(Pointee), [&] {
     return std::make_shared<TurfPointerType>(TypeTableKey(), std::move(Pointee));
   });
 }
 
 TurfTypePtr TypeTable::reference(TurfTypePtr Pointee) {
+  Pointee = settledType(std::move(Pointee));
   return intern<TurfReferenceType>(StructureKey('R').part(Pointee), [&] {
     return std::make_shared<TurfReferenceType>(TypeTableKey(), std::move(Pointee));
   });
 }
 
 TurfTypePtr TypeTable::nullableReference(TurfTypePtr Pointee) {
+  Pointee = settledType(std::move(Pointee));
   return intern<TurfNullableReferenceType>(StructureKey('Q').part(Pointee), [&] {
     return std::make_shared<TurfNullableReferenceType>(TypeTableKey(), std::move(Pointee));
   });
 }
 
 std::shared_ptr<FuncType> TypeTable::function(TurfTypePtr Return, std::vector<TurfTypePtr> Params) {
+  Return = settledType(std::move(Return));
+  for (auto &P : Params)
+    P = settledType(std::move(P));
   StructureKey Key('F');
   Key.part(Return).number(static_cast<long long>(Params.size()));
   for (const auto &P : Params)
@@ -241,6 +256,7 @@ std::shared_ptr<FuncType> TypeTable::function(TurfTypePtr Return, std::vector<Tu
 }
 
 TurfTypePtr TypeTable::errorUnion(TurfTypePtr Success) {
+  Success = settledType(std::move(Success));
   return intern<TurfErrorUnionType>(StructureKey('E').part(Success), [&] {
     return std::make_shared<TurfErrorUnionType>(TypeTableKey(), std::move(Success));
   });
@@ -391,6 +407,8 @@ bool typesCompatible(const TurfType *From, const TurfType *To) {
     // size; the call binds N to it (TypeWalk::unify()).
     bool SizeOk = FromArr->getSize() == ToArr->getSize() ||
                   ToArr->getSize() == -1 ||
+                  // A copy is on the GC heap, so a `Slice<T>` may keep it.
+                  (ToArr->isStoredView() && FromArr->isStoredView()) ||
                   (ToArr->hasSymbolicSize() && FromArr->getSize() > 0);
     if (!SizeOk)
       return false;

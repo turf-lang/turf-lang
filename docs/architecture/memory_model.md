@@ -119,6 +119,15 @@ interior-pointer retention already keeps alive
 (`tests/41_gc/03_interior_pointer_retention.tr`,
 `tests/41_gc/12_slice_into_heap_struct_survives_collection.tr`).
 
+**`Slice<T>` is the same view with no such limit.** It has the layout of a `T[]`
+and is an `ArrayType` whose size is `kStoredView`. It may be stored anywhere,
+because every way to make one gives GC memory: `arr.copy()`, `List.slice`, and
+part of another `Slice<T>`. No array or `T[]` converts to one, so no escape
+analysis is needed for the view; `EscapePass` follows only the references a
+`Slice<&T>` holds. `List.slice` marks the list as viewed, and a `push` that then
+has to grow it copies into a new block instead of calling `gc_realloc`, which
+would free the block the view points into.
+
 ### 1.4 `string`
 
 A `string` is, at the machine level, a raw pointer to a sequence of bytes, the

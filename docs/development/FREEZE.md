@@ -1627,6 +1627,29 @@ signature. A named function's signature stays written in full.
   the elements; a range alone never allocates or becomes an array. The bounds are
   literals, as an array's size is.
 
+### 6.35 Stored slices — FROZEN (F-3, TDP-2-011, #404, 2026-12-26)
+
+- **Two types (F-SLICE-1).** `T[]` is a view borrowed for one call; `Slice<T>`
+  is one that may be stored, returned and collected. A `Slice<T>` comes from
+  `arr.copy()`, `List.slice`, or part of another `Slice<T>`, all on the GC heap,
+  so it cannot dangle. An array or a `T[]` where a `Slice<T>` is wanted is an
+  ordinary type mismatch (owner decision: the rule references follow, which
+  allows a store through a called function, is not enough here). A `Slice<T>` is
+  a `T[]` argument as it stands. In `unsafe` code `p[a..b]` of a raw `T*` gives a
+  `Slice<T>`, and that the memory is GC memory is the author's promise.
+- **`.copy()` keeps its spelling.** `typeof(arr.copy())` is `T[]`. It becomes a
+  `Slice<T>` where one is wanted, inside another type, or bound to a type
+  parameter. A variable inferred from it can too, unless the function also
+  assigns it another view.
+- **A growing list (F-SLICE-2).** A `push` that moves a sliced list to larger
+  storage leaves the old block to its slices. They stay valid and stop seeing
+  the list's writes. Rejecting them would need to know which calls can grow a
+  list.
+- **References inside.** A `Slice<&T>` that may hold a reference into the current
+  frame is `Stack` provenance (E086 where it would escape).
+- **Not a keyword.** A program's own type named `Slice` is found first.
+- **Deferred.** A byte view of a `string` needs a type of its own (F-STD-3).
+
 ## Appendix — frozen-decision IDs
 
 A change record's *Frozen decisions relied on* row cites these IDs
@@ -1735,6 +1758,8 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-ITER-2** | A struct with `keys()` is walked through what it returns, before `length`/`get` are considered. | §6.34 above |
 | **F-ITER-3** | `length`, `get` and `keys` may not change their receiver; a missing or misshapen one is E209, neither is E005. | §6.34 above |
 | **F-RANGE-1** | `a..b` as a value is `array::Range`: two `int`s, half-open, never allocates, empty when it would count down. | §6.34 above |
+| **F-SLICE-1** | `Slice<T>` is the view that may be stored and returned; it is only made from GC memory, and no array or `T[]` converts to one. | §6.35 above (#404) |
+| **F-SLICE-2** | A `List` that grows leaves its slices the old elements and stops sharing with them. | §6.35 above |
 | **F-RANGE-2** | `T[] = a..b` with literal bounds is a filled `int[N]`; a range without a written array type stays a range. | §6.34 above |
 
 ---

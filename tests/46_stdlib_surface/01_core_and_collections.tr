@@ -114,6 +114,7 @@ fn main(): int {
     mut lc: List<int> = l.copy();
     lc.push(9);
     test::assert(lc.length() == 3 && l.length() == 2, "List.copy");
+    test::assert(l.slice(1, 2)[0] == l.get(1), "List.slice");
     immut lf = List::from([4, 5]);
     test::assert(lf.length() == 2 && lf.get(1) == 5, "List.from");
 

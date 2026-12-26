@@ -1752,7 +1752,22 @@ bool isUnsizedArrayParam(const VariableSymbol *Sym) {
   if (!Sym || !Sym->IsParameter)
     return false;
   const auto *AT = dynamic_cast<const ArrayType *>(Sym->Type.get());
-  return AT && AT->getSize() < 0;
+  return AT && AT->isBorrowedView();
+}
+
+void collectRefPaths(const TurfType *T, const std::string &Prefix,
+                     std::vector<std::string> &Out, int Depth);
+
+// A `Slice<T>` whose elements are, or hold, references. The view itself never
+// dangles, but its elements can refer into this frame, so it is followed as a
+// handle: Stack when it may hold such an element.
+bool isStoredViewOfRefs(const TurfType *T) {
+  const auto *AT = dynamic_cast<const ArrayType *>(T);
+  if (!AT || !AT->isStoredView())
+    return false;
+  std::vector<std::string> Refs;
+  collectRefPaths(AT->getElementType(), "", Refs, 0);
+  return !Refs.empty() || isStoredViewOfRefs(AT->getElementType());
 }
 
 bool isTrackableHandle(const VariableSymbol *Sym) {
@@ -1760,7 +1775,7 @@ bool isTrackableHandle(const VariableSymbol *Sym) {
     return false;
   if (Sym->Type->isPointer())
     return true; // &T, &?T, self, raw T*
-  return isUnsizedArrayParam(Sym);
+  return isUnsizedArrayParam(Sym) || isStoredViewOfRefs(Sym->Type.get());
 }
 
 // A cast destination that "loses" the type system's memory of where a
@@ -2067,6 +2082,9 @@ std::optional<RefProvenance> referentProvenance(const ExprAST *Arg, const ProvMa
   const TurfTypePtr Ty = Arg ? ReadModel().typeOf(Arg->getNodeID()) : nullptr;
   if (!Ty || Ty->isPointer())
     return classifyProvenance(Arg, Map);
+  // A `Slice<T>` handed on as a `T[]` refers to elements on the GC heap.
+  if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get()); AT && AT->isStoredView())
+    return RefProvenance::Heap;
   const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Arg);
   if (dynamic_cast<const VariableExprAST *>(Arg) ||
       dynamic_cast<const FieldAccessExprAST *>(Arg) ||
@@ -2256,7 +2274,7 @@ std::optional<size_t> returnsIntoParam(const ResolverFunctionSymbol &T) {
   const TurfType *ParamTy = T.Params[Index].Type.get();
   const auto *View = dynamic_cast<const ArrayType *>(ParamTy);
   const auto *Ptr = dynamic_cast<const TurfPointerType *>(ParamTy);
-  if (!isRefType(ParamTy) && !(Ptr && R.Param == "self") && !(View && View->getSize() < 0))
+  if (!isRefType(ParamTy) && !(Ptr && R.Param == "self") && !(View && View->isBorrowedView()))
     return std::nullopt;
   for (const std::string &Path : R.Paths) {
     if (Path.empty())
@@ -2347,6 +2365,36 @@ std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
   return std::nullopt;
 }
 
+const TurfType *typeOfExpr(const ExprAST *E) {
+  return E ? ReadModel().typeOf(E->getNodeID()).get() : nullptr;
+}
+
+// Whether an element of the array E (a variable or field, or part of one) is
+// known to be, or to hold, a reference into this frame.
+bool arrayHoldsStack(const ExprAST *E, const ProvMap &Map) {
+  while (const auto *SE = dynamic_cast<const SliceExprAST *>(E))
+    E = SE->getBase();
+  if (const auto *AL = dynamic_cast<const ArrayLiteralExprAST *>(E)) {
+    for (const auto &El : AL->getElements())
+      if (isStackish(classifyProvenance(El.get(), Map)) || arrayHoldsStack(El.get(), Map))
+        return true;
+    return false;
+  }
+  const auto Place = valuePlaceOf(E);
+  if (!Place)
+    return isStoredViewOfRefs(typeOfExpr(E)) &&
+           isStackish(classifyProvenance(E, Map));
+  if (!Place->Exact)
+    return false;
+  for (auto It = Map.lower_bound({Place->Sym, Place->Path});
+       It != Map.end() && It->first.Sym == Place->Sym &&
+       It->first.Path.compare(0, Place->Path.size(), Place->Path) == 0;
+       ++It)
+    if (isStackish(It->second))
+      return true;
+  return false;
+}
+
 // Classifies the provenance of an arbitrary expression's VALUE, when that
 // value is itself reference-shaped (an &T/&?T/raw-pointer result, or an
 // unsized-array-to-ptr cast). Deliberately a small, closed set of shapes --
@@ -2385,7 +2433,10 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
     // UFCS function's first parameter), the call's arguments the rest.
     const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*MC);
     if (!T)
-      return std::nullopt;
+      // `arr.copy()` is a new array on the GC heap, holding what `arr` holds.
+      return MC->getMethod() == "copy" && arrayHoldsStack(MC->getBase(), Map)
+                 ? std::optional<RefProvenance>(RefProvenance::Stack)
+                 : std::nullopt;
     if (const auto P = returnsIntoParam(*T)) {
       if (*P == 0)
         return referentProvenance(MC->getBase(), Map);
@@ -2429,6 +2480,12 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
       return BaseProv;
     return std::nullopt;
   }
+
+  // Part of a `Slice<&T>` holds the elements the whole one does.
+  if (const auto *SE = dynamic_cast<const SliceExprAST *>(E))
+    return isStoredViewOfRefs(typeOfExpr(SE->getBase()))
+               ? classifyProvenance(SE->getBase(), Map)
+               : std::nullopt;
 
   if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
     std::optional<RefProvenance> Inner = classifyProvenance(CE->getOperand(), Map);
@@ -2755,6 +2812,12 @@ public:
       if (BaseProv == RefProvenance::Param || BaseProv == RefProvenance::Heap)
         flagIfStack(Node.getRHS(), Node.getLoc(),
                     "stored into an array that outlives this function");
+      // A local `Slice<&T>` given a reference into this frame holds one from
+      // here on: returning or storing the slice is then the escape.
+      else if (const auto *VE = dynamic_cast<const VariableExprAST *>(AA->getBase()))
+        if (const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
+            Sym && isStoredViewOfRefs(Sym->Type.get()) && holdsStack(Node.getRHS()))
+          Map[{Sym, ""}] = RefProvenance::Stack;
       return;
     }
     if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {

@@ -109,7 +109,8 @@ bool TypeChecker::checkUnsizedArrayPlacement(const TurfType *T, bool AllowAtTop,
                   ? "Give the array its size, e.g. `" +
                     Bad->getElementType()->getName() + "[5]`: `" + Bad->getName() +
                     "` is only a parameter's type, where it takes an array of "
-                    "any length."
+                    "any length. To keep a view, use `Slice<" +
+                    Bad->getElementType()->getName() + ">`, which `.copy()` makes."
                   : Shown,
               "");
   return true;
@@ -160,13 +161,37 @@ void TypeChecker::visitSlice(SliceExprAST &Node) {
     return;
   }
 
+  // `p[a..b]` of a raw `T*` is a `Slice<T>` of the elements it points at: how
+  // `unsafe` code that owns a GC buffer (`List.slice`) hands out a view of it.
+  // The pointer has no length to check against or to count back from.
+  if (isRawPointer(BaseTy.get()) && dynamic_cast<const TurfPointerType *>(BaseTy.get())) {
+    if (!Node.getStart() || !Node.getEnd()) {
+      reportError(Node.getLoc(), ErrCode::SliceOfNonArray,
+                  "I cannot slice " + SpanLabels::aType(BaseTy.get()) +
+                      " without both bounds: a raw pointer has no length.",
+                  {}, "Write both, e.g. `p[0..n]`.", "");
+      setType(&Node, nullptr);
+      return;
+    }
+    checkUnsafeGate(BaseTy.get(), Node.getLoc(), &Node);
+  }
+
   // E142: only a built-in array has the contiguous elements a view needs.
-  const auto *ArrTy = dynamic_cast<const ArrayType *>(BaseTy.get());
+  const auto *PtrTy = isRawPointer(BaseTy.get())
+                          ? dynamic_cast<const TurfPointerType *>(BaseTy.get())
+                          : nullptr;
+  const TurfTypePtr PointeeView =
+      PtrTy ? makeArrayType(PtrTy->getPointee(), ArrayType::kStoredView) : nullptr;
+  const auto *ArrTy =
+      dynamic_cast<const ArrayType *>(PointeeView ? PointeeView.get() : BaseTy.get());
   if (!ArrTy) {
     std::string Hint;
     if (BaseTy->isString())
       Hint = "Use `strings::substring(s, start, end)` for part of a `string`: "
              "a `string` is text, not an array.";
+    else if (TypeIdentity::bareName(BaseTy->getName()).rfind("List", 0) == 0)
+      Hint = "Use the list's own method: `slice(start, end)` gives a `Slice` of "
+             "its elements.";
     else if (dynamic_cast<const GenericType *>(BaseTy.get()) ||
              dynamic_cast<const TurfStructType *>(BaseTy.get()))
       Hint = "Copy the elements you need in a loop: only a built-in array, "
@@ -238,7 +263,36 @@ void TypeChecker::visitSlice(SliceExprAST &Node) {
     return;
   }
 
-  setType(&Node, makeArrayType(ArrTy->getElementTypePtr(), -1));
+  // Part of a `Slice<T>` views the same heap memory, so it is one too.
+  setType(&Node, makeArrayType(ArrTy->getElementTypePtr(),
+                               ArrTy->isStoredView() ? ArrTy->getSize() : -1));
+}
+
+
+bool TypeChecker::reassignedToBorrowedView(const FuncDefExprAST *Fn,
+                                           const VariableSymbol *Sym) {
+  class Finder : public ASTChildWalker {
+  public:
+    const VariableSymbol *Sym;
+    bool Found = false;
+    explicit Finder(const VariableSymbol *Sym) : Sym(Sym) {}
+    void visitAssignment(AssignmentExprAST &Node) override {
+      const auto *L = dynamic_cast<const VariableExprAST *>(Node.getLHS());
+      if (L && sem::getResolvedSymbol(*L) == Sym) {
+        const ExprAST *R = Node.getRHS();
+        while (const auto *Sl = dynamic_cast<const SliceExprAST *>(R))
+          R = Sl->getBase();
+        const auto *V = dynamic_cast<const VariableExprAST *>(R);
+        const auto *MC = dynamic_cast<const MethodCallExprAST *>(R);
+        if (!(V && sem::getResolvedSymbol(*V) == Sym) && !(MC && MC->getMethod() == "copy"))
+          Found = true;
+      }
+      ASTChildWalker::visitAssignment(Node);
+    }
+  } F(Sym);
+  if (Fn && Fn->getBody() && Sym)
+    F.visitChild(const_cast<ExprAST *>(static_cast<const ExprAST *>(Fn->getBody())));
+  return F.Found;
 }
 
 
@@ -346,7 +400,7 @@ private:
   ViewSet &Views;
   static bool isUnsized(const VariableSymbol *S) {
     const auto *AT = S ? dynamic_cast<const ArrayType *>(S->Type.get()) : nullptr;
-    return AT && AT->getSize() == -1;
+    return AT && AT->getSize() < 0;
   }
   void add(const VariableSymbol *S) {
     if (S && Views.insert(S).second)

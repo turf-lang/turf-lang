@@ -520,6 +520,9 @@ private:
   /// Raises a "raw pointer used outside unsafe" diagnostic if @p T is a raw
   /// pointer type and its use at @p Loc isn't gate-exempt. Returns true if
   /// it raised (so callers that want to bail out early can check).
+  /// Whether @p Fn assigns the variable @p Sym anything but another
+  /// `.copy()` or a part of itself (TypeCheckerSlice.cpp).
+  static bool reassignedToBorrowedView(const FuncDefExprAST *Fn, const VariableSymbol *Sym);
   bool checkUnsafeGate(const TurfType *T, SourceLocation Loc,
                        const ExprAST *Node = nullptr);
 

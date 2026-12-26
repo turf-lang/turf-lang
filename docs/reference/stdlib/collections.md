@@ -522,7 +522,7 @@ fn main(): int {
 | Operation | Cost |
 |---|---|
 | `List.push`, `Stack.push`, `Queue.enqueue` | amortised O(1); the occasional doubling copies the storage. A `Queue.enqueue` into a full buffer that has dequeued elements instead moves the live elements to the front, O(n) |
-| `pop`, `peek`, `dequeue`, `length`, `get`, `set`, `l[i]`, `s[i]` | O(1) |
+| `pop`, `peek`, `dequeue`, `length`, `get`, `set`, `l[i]`, `s[i]`, `List.slice` | O(1) |
 | `List.find`, `List.map`, `List.filter` | O(n) calls |
 | `List.sort` | O(n^2), stable |
 | `List.binary_search` | O(log n) |
@@ -585,6 +585,29 @@ too (`List::from(arr[1..])`).
 ### `List.copy(): List<T>`
 
 A new, independent list with the same elements in the same order.
+
+### `List.slice(start: int, end: int): Slice<T>`
+
+A view of the elements from `start` up to (not including) `end`, not a copy. A
+negative bound counts from the end, and a range outside the list panics. Writing
+an element through either changes both:
+
+```turflang
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::from([1, 2, 3, 4]);
+    mut middle: Slice<int> = l.slice(1, 3);
+    middle[0] = 20;
+    printline(l[1]);            // 20
+    return 0;
+}
+```
+
+They share elements until the list has to grow. A `push` into a full list moves
+the list to larger storage, and the slice keeps the elements it was made over: it
+stays valid, and no longer sees the list's writes. Take the slice after the last
+`push`, or `copy()` it if it must not change.
 
 ### `List.sort(cmp: fn(T, T): int): void`
 
