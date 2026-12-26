@@ -2187,7 +2187,7 @@ bool originOf(const ExprAST *E, const ReturnScan &Scan, ReturnedFrom &Out, int D
       Receiver = MC->getBase();
       Args = &MC->getArgs();
     }
-    if (!T || !T->Decl)
+    if (!T || !T->Decl || !isRefType(T->ReturnType.get()))
       return false;
     const ReturnedFrom Callee = returnedFrom(T->Decl);
     size_t I = 0;
@@ -2242,7 +2242,11 @@ const ReturnedFrom &returnedFrom(const FuncDefExprAST *Decl) {
 // path has to step through value storage only: one across a reference
 // (`&p.next.val`) leaves the object, and one whose types are not known is not
 // trusted. A raw pointer parameter other than `self` is `unsafe` code's own.
+// A callee whose result is a value (`return self.v;` of an `int`) returns a
+// copy, which points nowhere.
 std::optional<size_t> returnsIntoParam(const ResolverFunctionSymbol &T) {
+  if (!isRefType(T.ReturnType.get()))
+    return std::nullopt;
   const ReturnedFrom &R = returnedFrom(T.Decl);
   size_t Index = 0;
   while (Index < T.Params.size() && T.Params[Index].Name != R.Param)
