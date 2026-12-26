@@ -278,7 +278,13 @@ void TypeChecker::visitIf(IfExprAST &Node) {
     TurfTypePtr ThenTy = getType(Node.getThen());
     TurfTypePtr ElseTy = getType(Node.getElse());
     if (ThenTy && ElseTy) {
-      if (ThenTy->getName() == ElseTy->getName()) {
+      if (const auto *TA = dynamic_cast<const ArrayType *>(ThenTy.get()),
+                 *EA = dynamic_cast<const ArrayType *>(ElseTy.get());
+                 TA && EA && TA->getSize() < 0 && EA->getSize() < 0 &&
+                 TA->getElementType()->isEquivalent(EA->getElementType())) {
+        // A `Slice<T>` in one branch and a `T[]` in the other: a `T[]`.
+        setType(&Node, TA->isBorrowedView() ? ThenTy : ElseTy);
+      } else if (ThenTy->getName() == ElseTy->getName()) {
         setType(&Node, ThenTy);
       } else if (ThenTy->isNumeric() && ElseTy->isNumeric()) {
         if (ThenTy->isDouble() || ElseTy->isDouble()) {
@@ -451,6 +457,112 @@ void TypeChecker::visitFor(ForExprAST &Node) {
 }
 
 
+const TurfStructType *TypeChecker::structBehind(TurfTypePtr T) const {
+  if (const auto *Ref = dynamic_cast<const TurfPointerType *>(T.get()))
+    T = Ref->getPointee();
+  if (!T || !Symbols())
+    return dynamic_cast<const TurfStructType *>(T.get());
+  if (const auto *NT = dynamic_cast<const NamedType *>(T.get()))
+    T = Symbols()->LookupType(NT->getName());
+  else if (const auto *GT = dynamic_cast<const GenericType *>(T.get()))
+    T = Symbols()->LookupType(GT->getBaseName());
+  return dynamic_cast<const TurfStructType *>(T.get());
+}
+
+TurfTypePtr TypeChecker::typeCollectionLoop(ForEachExprAST &Node, TurfTypePtr SeqTy) {
+  const SourceLocation At = SpanLabels::spanOf(Node.getIterable(), Node.getLoc());
+
+  // The method `Name` taking `self` and @p Args more parameters, or null.
+  // @p Named says whether any method has the name at all.
+  auto Find = [&](const TurfStructType &S, const char *Name, size_t Args, bool &Named) {
+    auto All = RST_.lookupCurrentFileFunctions(S.getName() + "." + Name);
+    for (const auto &M : RST_.findInModules(S.getName() + "." + Name))
+      if (M.Symbol)
+        All.push_back(M.Symbol);
+    Named = !All.empty();
+    for (const ResolverFunctionSymbol *F : All)
+      if (F->Params.size() == Args + 1 && F->Params[0].Name == "self" &&
+          (Args == 0 || (F->Params[1].Type && F->Params[1].Type->getName() == "int")))
+        return F;
+    return static_cast<const ResolverFunctionSymbol *>(nullptr);
+  };
+  auto Refuse = [&](const TurfTypePtr &T, const std::string &Why,
+                    const ResolverFunctionSymbol *F) {
+    std::vector<RelatedLocation> Related;
+    if (F)
+      Related.push_back({candidateLocation(*F), "declared here", false});
+    reportError(At, ErrCode::IncompleteCollection,
+                "`for` cannot walk a `" + T->getName() + "`: " + Why, Related,
+                "Give the type both methods `for` calls: `length(): int`, and "
+                "`get(i: int)` returning the element at position `i`.",
+                "");
+    return TurfTypePtr();
+  };
+  auto Bind = [&](const TurfTypePtr &T) {
+    // A reference, so the loop reads the collection where it is: what the
+    // body does to it is seen as `c.get(i)` in a hand-written loop sees it.
+    const TurfTypePtr Ref = T->isPointer() ? T : TypeTable::reference(T);
+    for (const ExprAST *C : {Node.KeysCall.get(), Node.LengthCall.get(), Node.GetCall.get()})
+      if (const auto &Sym = sem::resolvedSymbol(*static_cast<const VariableExprAST *>(
+              static_cast<const MethodCallExprAST *>(C)->getBase())))
+        Sym->Type = Ref;
+  };
+  auto Mutates = [&](const ResolverFunctionSymbol *F) {
+    return F->MutatesSelf || RST_.mutatesSelfTransitively(F->Decl);
+  };
+
+  const TurfStructType *S = structBehind(SeqTy);
+  bool HasKeys = false, HasLength = false, HasGet = false;
+  // A type with `keys()` is walked by key: its `get` takes a key, and for an
+  // `int` key would otherwise be mistaken for a position.
+  if (const auto *Keys = Find(*S, "keys", 0, HasKeys)) {
+    if (Mutates(Keys))
+      return Refuse(SeqTy, "its `keys` changes the value it is called on.", Keys);
+    Bind(SeqTy);
+    Node.KeysCall->accept(*this);
+    const TurfTypePtr KeysTy = getType(Node.KeysCall.get());
+    if (!KeysTy)
+      return nullptr; // reported by the call
+    if (!structBehind(KeysTy))
+      return Refuse(SeqTy, "its `keys()` returns `" + KeysTy->getName() +
+                               "`, which is not a collection.", Keys);
+    SeqTy = KeysTy;
+    S = structBehind(SeqTy);
+  }
+
+  const auto *Length = Find(*S, "length", 0, HasLength);
+  const auto *Get = Find(*S, "get", 1, HasGet);
+  if (!HasLength && !HasGet) {
+    ForEachNonArrayError(At, SeqTy->getName()).raise();
+    return nullptr;
+  }
+  if (!Length)
+    return Refuse(SeqTy, HasLength ? "its `length` takes arguments, and `for` passes none."
+                                   : "it has no `length(): int` method.", nullptr);
+  if (!Get)
+    return Refuse(SeqTy, HasGet ? "its `get` does not take one `int`, the position."
+                                : "it has no `get(i: int)` method.", nullptr);
+  if (Mutates(Length))
+    return Refuse(SeqTy, "its `length` changes the value it is called on.", Length);
+  if (Mutates(Get))
+    return Refuse(SeqTy, "its `get` changes the value it is called on.", Get);
+
+  Bind(SeqTy);
+  Node.LengthCall->accept(*this);
+  const TurfTypePtr LengthTy = getType(Node.LengthCall.get());
+  if (!LengthTy)
+    return nullptr;
+  if (LengthTy->getName() != "int")
+    return Refuse(SeqTy, "its `length()` returns `" + LengthTy->getName() + "`, not `int`.", Length);
+  Node.GetCall->accept(*this);
+  const TurfTypePtr ElemTy = getType(Node.GetCall.get());
+  if (!ElemTy)
+    return nullptr;
+  if (ElemTy->isVoid() || ElemTy->isErrorUnion())
+    return Refuse(SeqTy, "its `get` returns `" + ElemTy->getName() + "`, not an element.", Get);
+  return ElemTy;
+}
+
 void TypeChecker::visitForEach(ForEachExprAST &Node) {
   if (Node.getIterable())
     const_cast<ExprAST *>(Node.getIterable())->accept(*this);
@@ -461,7 +573,19 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   // as `s[i]` reads it.
   const bool IsString = IterableTy && IterableTy->isString();
 
-  if (!IterableTy || (!IsString && !isArrayType(IterableTy.get()))) {
+  // F-2: anything else is walked through its own `length()` and `get(i)`.
+  const bool IsCollection = IterableTy && !IsString && !isArrayType(IterableTy.get()) &&
+                            Node.GetCall && structBehind(IterableTy);
+  TurfTypePtr CollectionElemTy;
+  if (IsCollection) {
+    CollectionElemTy = typeCollectionLoop(Node, IterableTy);
+    if (!CollectionElemTy) {
+      setType(&Node, TurfVoid());
+      return;
+    }
+  }
+
+  if (!IterableTy || (!IsString && !IsCollection && !isArrayType(IterableTy.get()))) {
     ForEachNonArrayError(SpanLabels::spanOf(Node.getIterable(), Node.getLoc()),
                          IterableTy ? IterableTy->getName() : "unknown")
         .raise();
@@ -473,7 +597,9 @@ void TypeChecker::visitForEach(ForEachExprAST &Node) {
   // slice that carries its length at run time (E006, which refused it, is
   // retired).
   const auto *ArrTy = dynamic_cast<const ArrayType *>(IterableTy.get());
-  TurfTypePtr ElemTy = IsString ? TurfChar() : ArrTy->getElementTypePtr();
+  TurfTypePtr ElemTy = IsCollection ? CollectionElemTy
+                       : IsString   ? TurfChar()
+                                    : ArrTy->getElementTypePtr();
 
   // If the element type is a NamedType (e.g. "User"), resolve it to the
   // actual TurfStructType/enum via the symbol table -- same "Issue #17 fix"
@@ -568,6 +694,16 @@ static bool isDeclaredErrorTypeValue(const TurfType *T) {
 
 
 void TypeChecker::visitReturn(ReturnExprAST &Node) {
+  // LG-5: this lambda's return type is what its `return`s give.
+  if (LambdaReturns_ && !ReturnTypeStack_.empty() && ReturnTypeStack_.back() &&
+      ReturnTypeStack_.back()->isGuess()) {
+    if (Node.getVal())
+      visitWithExpectedType(Node.getVal(), nullptr);
+    const TurfTypePtr T = getType(Node.getVal());
+    LambdaReturns_->push_back({T, Node.getVal(), Node.getLoc()});
+    setType(&Node, T ? T : TurfVoid());
+    return;
+  }
   if (Node.getVal()) {
     TurfTypePtr Want = ReturnTypeStack_.empty() ? nullptr : ReturnTypeStack_.back();
     if (Want && Want->isErrorUnion())

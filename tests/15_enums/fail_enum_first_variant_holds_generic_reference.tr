@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E096
+// EXPECT-DIAG: holds a reference that is never null (`b.v`)
+struct Box<T> { v: T }
+enum Held { Some(b: Box<&int>), None }
+
+fn main(): int {
+    mut held: Held[1];
+    return compare held[0] { Held::Some(b) => b.v to int, Held::None => 0 };
+}

@@ -1,0 +1,21 @@
+This type has only part of what `for` needs
+
+To walk over a struct, `for` calls two of its methods: `length(): int`, which says how many items there are, and `get(i: int)`, which returns the item at position `i`, counting from 0. The message names the one that is missing or has the wrong shape.
+
+    struct Countdown {
+        from: int
+    }
+
+    fn Countdown.length(): int {
+        return self.from;
+    }
+
+    fn Countdown.get(i: int): int {
+        return self.from - i;
+    }
+
+With both, `for n in countdown { ... }` works.
+
+Neither method may change the value it is called on: a loop that only reads should leave what it reads as it was.
+
+A type that has a `keys()` method is walked through the collection `keys()` returns, as `Map` is.

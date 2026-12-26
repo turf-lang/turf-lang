@@ -33,11 +33,11 @@ public:
       : TurfError(Loc,
                   Colors::BRIGHT_RED + "I cannot use for-each on the type `" +
                       Colors::CYAN + GotType + Colors::BRIGHT_RED +
-                      "`, which is not an array or a string." +
+                      "`, which is not an array, a string or a collection." +
                       Colors::RESET,
-                  "Loop over an array (`T[N]` or a `T[]` parameter) or a "
-                  "string, walk a `List` by index (`for i in 0..l.length()`), "
-                  "or loop over a `Map` through `keys()`.") {
+                  "Loop over an array, a string, a collection such as `List`, "
+                  "or any type with the methods `length(): int` and "
+                  "`get(i: int)`. To count, write a range: `for i in 0..10`.") {
     Category_ = SLM::ErrorCategory::ARRAY_ERROR;
   }
 };

@@ -44,12 +44,13 @@ std::vector<StructField> resolvedFieldsOf(const StructDeclExprAST &Decl) {
   return Out;
 }
 
-std::vector<ErrorVariantInfo> resolvedVariantsOf(const ErrorDeclExprAST &Decl) {
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const std::string &TypeName,
+                                                 const std::vector<WrittenErrorVariant> &Written) {
   if (CurrentSymbols)
-    if (auto Ty = CurrentSymbols->LookupType(Decl.getName()))
-      if (const auto *ET = dynamic_cast<const TurfUserErrorType *>(Ty.get()))
+    if (auto Ty = CurrentSymbols->LookupType(TypeName))
+      if (const auto *ET = dynamic_cast<const TurfVariantType *>(Ty.get()))
         return ET->getVariantInfos();
-  return lowerSyntax(Decl.getVariantInfos());
+  return lowerSyntax(Written);
 }
 
 SymbolTableScope::SymbolTableScope(SymbolTable *Table) : Saved(CurrentSymbols) {

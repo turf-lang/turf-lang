@@ -1,0 +1,23 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// Every `return` of `pick` is an address inside the object `b` refers to, so
+// `pick(&b, true)` points into the caller's local.
+struct N { val: int }
+struct Box { n: N, m: N }
+
+fn pick(b: &Box, first: bool): &N {
+    if first {
+        return &b.n;
+    }
+    return &b.m;
+}
+
+fn make(): &N {
+    mut b: Box = Box::default();
+    return pick(&b, true);
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return r.val;
+}

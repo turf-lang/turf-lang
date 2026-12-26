@@ -1,6 +1,8 @@
 #ifndef AST_DECL_H
 #define AST_DECL_H
 
+#include <cstdint>
+#include <optional>
 #include "frontend/AST.h"
 #include "frontend/Annotation.h"
 
@@ -205,6 +207,11 @@ inline std::vector<ErrorVariantInfo> lowerSyntax(const std::vector<WrittenErrorV
   }
   return Out;
 }
+// The variants @p Written of an `error` or `enum` with their payload types
+// resolved: those of the type registered as @p TypeName
+// (Resolver::registerResolvedPayloads()), or with none, lowerSyntax()'s.
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const std::string &TypeName,
+                                                 const std::vector<WrittenErrorVariant> &Written);
 
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
@@ -444,6 +451,10 @@ public:
     const std::string&              getName()     const { return Name; }
     const std::vector<std::string>& getVariants() const { return Variants; }
     const SourceLocation&           getLoc()      const { return Loc; }
+    /// The variants with their fields, as written, when at least one has any
+    /// (F-14b); empty for an enum of names alone.
+    std::vector<WrittenErrorVariant> Payloads;
+    bool                            hasPayloads() const { return !Payloads.empty(); }
     /// The enum's name token; a diagnostic about the enum points there.
     SourceLocation                  NameLoc;
     const SourceLocation&           getNameLoc()  const { return NameLoc; }
@@ -454,6 +465,7 @@ public:
         auto Cloned = std::make_unique<EnumDeclExprAST>(Loc, Name, Variants, UnderlyingType);
         Cloned->setVisibility(getVisibility());
         Cloned->NameLoc = NameLoc;
+        Cloned->Payloads = Payloads;
         return Cloned;
     }
 };
@@ -572,6 +584,9 @@ public:
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
   SourceLocation TypeLoc;
+  /// `mut a: int[] = 1..100;`: the array holds RangeStart, RangeStart + 1, ...
+  /// and InitExpr is the range as written, checked but never run.
+  std::optional<int64_t> RangeStart;
   /// `mut r: T[N];` in a `fn<T, N: size>`: the size is the size parameter
   /// N (Size is ArrayType::kSymbolicSize) until the monomorphizer sets it.
   std::string SizeParam;
@@ -595,6 +610,7 @@ public:
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
     Cloned->TypeLoc = TypeLoc;
+    Cloned->RangeStart = RangeStart;
     return Cloned;
   }
 };

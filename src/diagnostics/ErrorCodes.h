@@ -123,6 +123,7 @@ inline constexpr const char *CStyleCast = "E205";
 inline constexpr const char *ArrowReturnType = "E206";
 inline constexpr const char *WordOperator = "E207";
 inline constexpr const char *BraceArrayLiteral = "E208";
+inline constexpr const char *IncompleteCollection = "E209";
 inline constexpr const char *InvalidLoopForm = "E120";
 inline constexpr const char *InternalCompilerError = "E121";
 inline constexpr const char *NonAddressableExpression = "E122";
@@ -379,7 +380,7 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     // it cannot work. A destructuring pattern over an error value reuses
     // E092/E093.
     {"E095", "TryMisuseError", "Misplaced try", SLM::ErrorCategory::CONTROL_FLOW},
-    {"E096", "ErrorPayloadError", "Invalid error payload", SLM::ErrorCategory::DECLARATION},
+    {"E096", "ErrorPayloadError", "Invalid variant payload", SLM::ErrorCategory::DECLARATION},
 
     // LEC-006 (docs/development/changes/LEC-006.md): a generic `operator<T>`
     // declaration whose type parameter no operand binds, or that owns none
@@ -422,6 +423,7 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {ErrCode::StatementOutsideFunction, "StatementOutsideFunctionError", "Statement outside a function", SLM::ErrorCategory::SYNTAX_ERROR},
     {ErrCode::MissingEntryPoint, "MissingEntryPointError", "No main function", SLM::ErrorCategory::DECLARATION},
     {ErrCode::InvalidLoopForm, "InvalidLoopFormError", "Unsupported loop form", SLM::ErrorCategory::CONTROL_FLOW},
+    {ErrCode::IncompleteCollection, "IncompleteCollectionError", "Type cannot be walked by for", SLM::ErrorCategory::CONTROL_FLOW},
     {ErrCode::InternalCompilerError, "InternalCompilerError", "Internal compiler error", SLM::ErrorCategory::GENERAL, true},
     {ErrCode::NonAddressableExpression, "NonAddressableExpressionError", "Cannot take the address of this", SLM::ErrorCategory::GENERAL},
     {ErrCode::InvalidArraySize, "InvalidArraySizeError", "Invalid array size", SLM::ErrorCategory::ARRAY_ERROR},

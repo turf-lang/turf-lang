@@ -989,6 +989,13 @@ static void reportConstantOutOfBounds(const ExprAST *N, const ConstMap &cur,
   else if (auto If = dynamic_cast<const IfExprAST *>(N)) {
     for (const auto &Br : If->getBranches()) { checkAccesses(Br.Cond.get()); checkAccesses(Br.Body.get()); }
     checkAccesses(If->getElse());
+  } else if (auto Cmp = dynamic_cast<const CompareExprAST *>(N)) {
+    checkAccesses(Cmp->getSubject());
+    if (Cmp->isValue()) // a statement's arms are blocks of the CFG
+      for (const auto &Arm : Cmp->getArms()) {
+        for (const auto &G : Arm.Guards) checkAccesses(G.get());
+        checkAccesses(Arm.Body.get());
+      }
   } else if (auto Bl = dynamic_cast<const BlockExprAST *>(N)) {
     for (const auto &E2 : Bl->getExpressions()) checkAccesses(E2.get());
   } else if (auto F = dynamic_cast<const FuncCallExprAST *>(N)) {

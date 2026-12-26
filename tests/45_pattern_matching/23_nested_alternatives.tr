@@ -1,0 +1,94 @@
+// `|` between the patterns of a field: the field matches when one does. Every
+// alternative binds the same names.
+import io;
+
+enum Color { Red, Green, Blue }
+struct Point { x: int, y: int }
+struct Pair { a: Point, b: Point }
+struct Paint { color: Color, name: string }
+error Failure { At(line: int, what: string), Other }
+
+fn where_is(x: int, y: int): string {
+    mut p: Point = Point::default();
+    p.x = x;
+    p.y = y;
+    compare p {
+        matches Point { x: 0 | 1, y: 0 | 5..8 }:
+        return "corner";
+        done
+        matches Point { x: 0 | 1, y } if y > 100:
+        return "far";
+        done
+        matches Point { x: -1 | 2..4 | 9, .. }:
+        return "side";
+        done
+        matches _:
+        return "off";
+        done
+    }
+}
+
+// The name comes from whichever alternative matched, tried left to right.
+fn first_on_axis(p: Pair): int {
+    compare p {
+        matches Pair { a: Point { x: 0, y: n } | Point { x: n, y: 0 }, .. }:
+        return n;
+        done
+        matches _:
+        return -1;
+        done
+    }
+}
+
+fn warm(p: Paint): bool {
+    compare p {
+        matches Paint { color: Color::Red | Color::Green, name: "a" | "b" }:
+        return true;
+        done
+        otherwise:
+        return false;
+    }
+}
+
+fn fail(line: int, what: string): !int { return Failure::At(line, what); }
+fn report(line: int, what: string): int {
+    mut n: int = fail(line, what) recover as err run {
+        compare err {
+            matches Failure::At(1 | 2, "x" | "y"):
+            return 1;
+            done
+            matches Failure::At(10.., w):
+            return w.length();
+            done
+            otherwise:
+            return 0;
+        }
+    };
+    return n;
+}
+
+fn main(): int {
+    io::printline(where_is(1, 0));
+    io::printline(where_is(0, 7));
+    io::printline(where_is(0, 8));
+    io::printline(where_is(1, 101));
+    io::printline(where_is(3, 1));
+    io::printline(where_is(9, 1));
+    mut p: Pair = Pair::default();
+    p.a.y = 7;
+    io::printline(first_on_axis(p));
+    p.a.x = 8;
+    p.a.y = 0;
+    io::printline(first_on_axis(p));
+    p.a.y = 1;
+    io::printline(first_on_axis(p));
+    mut paint: Paint = Paint::default();
+    paint.name = "b";
+    io::printline(warm(paint));
+    paint.color = Color::Blue;
+    io::printline(warm(paint));
+    io::printline(report(2, "y"));
+    io::printline(report(10, "four"));
+    io::printline(report(3, "y"));
+    return 0;
+}

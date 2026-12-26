@@ -54,6 +54,7 @@
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h" // -disable-lsr, issue #399
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/TargetSelect.h"
@@ -1317,6 +1318,29 @@ static void runOptimizationPipeline(Module &M, OptLevelKind Level,
   }
 }
 
+// Issue #399 (turf-fuzz#53): loop strength reduction must not run on Turf
+// code. It replaces `base + i * size` in a loop with a pointer that walks by
+// itself, and once the base is dead that walking pointer is the only
+// reference the GC object has left. It can point past the end of the block:
+// in `w1[c1 % w1.length()]` over a 5-element array it ran 8 to 56 bytes from
+// the start of a 40-byte block, so at `-O2` with `TURF_GC_STRESS=1` the
+// collector (which keeps a block for a word inside it, never one past it)
+// freed the array mid-loop and the program printed 519 instead of 487. A
+// conservative collector cannot tell such a word from an unrelated integer,
+// so the pass is turned off and every array access keeps its base pointer
+// live. `-disable-lsr` is the only switch LLVM offers for it (a command-line
+// option of TargetPassConfig, read when the codegen passes are added).
+static void disableLoopStrengthReduction() {
+  auto &Opts = llvm::cl::getRegisteredOptions();
+  auto It = Opts.find("disable-lsr");
+  if (It == Opts.end()) {
+    std::cerr << "Internal compiler error: LLVM has no -disable-lsr option, so "
+                 "optimized code could hide a live GC pointer from the collector.\n";
+    std::exit(1);
+  }
+  static_cast<llvm::cl::opt<bool> *>(It->second)->setValue(true);
+}
+
 // Emit native object file via the shared TargetMachine (createTurfTargetMachine()).
 static int emitObjectFile(Module &M, TargetMachine &TM,
                           const std::string &ObjFilename) {
@@ -1350,6 +1374,7 @@ static int emitObjectFile(Module &M, TargetMachine &TM,
     return 1;
   }
 
+  disableLoopStrengthReduction();
   legacy::PassManager pass;
   auto FileType = CodeGenFileType::ObjectFile;
   if (TM.addPassesToEmitFile(pass, dest, nullptr, FileType)) {

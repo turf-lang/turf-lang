@@ -1,0 +1,19 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// `at` returns the address of an element of the array it views, and that array
+// is the caller's local.
+struct N { val: int }
+
+fn at(xs: N[], i: int): &N {
+    return &xs[i];
+}
+
+fn make(): &N {
+    mut a: N[3];
+    return at(a, 1);
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return r.val;
+}

@@ -1,0 +1,177 @@
+// A function that stores a reference it was given is followed at its calls: a
+// reference to a local, stored in an object that outlives the caller, is E086
+// as if the caller had stored it itself.
+import list::List;
+
+struct Item { v: int }
+struct Holder { item: &?Item, other: &?Item }
+struct Outer { h: Holder }
+struct Pair { left: &?Item, right: &?Item }
+struct Node { v: int, next: &?Node }
+struct Shelf { items: List<&Item> }
+
+fn store(h: &Holder, r: &Item): void { h.item = r; }
+fn store_twice_removed(h: &Holder, r: &Item): void { store(h, r); }
+fn store_if(h: &Holder, r: &Item, on: bool): void {
+    if on {
+        h.item = r;
+    }
+}
+fn store_alias(h: &Holder, r: &Item): void {
+    mut dest: &Holder = h;
+    mut what: &Item = r;
+    dest.item = what;
+}
+fn store_and_leave(h: &Holder, r: &Item, early: bool): void {
+    h.item = r;
+    if early {
+        return;
+    }
+    h.item = null;
+}
+fn Holder.keep(r: &Item): void { self.item = r; }
+fn copy_pair(h: &Holder, p: Pair): void { h.item = p.left; }
+fn Shelf.add(r: &Item): void { self.items.push(r); }
+fn append(head: &Node, n: &Node): void {
+    mut cur: &Node = head;
+    while cur.next != null {
+        mut next: &?Node = cur.next;
+        if next != null {
+            cur = next;
+        }
+    }
+    cur.next = n;
+}
+fn<T> store_any(h: &Holder, r: &Item, extra: T): void { h.item = r; }
+
+// `store` writes the field itself.
+@test(compile_error, E086, "stored by `store`")
+fn rejects_function(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store(h, &a);
+    };
+}
+
+// `store_twice_removed` hands both on to `store`.
+@test(compile_error, E086, "stored by `store_twice_removed`")
+fn rejects_nested_call(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store_twice_removed(h, &a);
+    };
+}
+
+// One path stores it.
+@test(compile_error, E086, "stored by `store_if`")
+fn rejects_conditional_store(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store_if(h, &a, h.item == null);
+    };
+}
+
+// The callee copies both references into variables first.
+@test(compile_error, E086, "stored by `store_alias`")
+fn rejects_store_through_locals(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store_alias(h, &a);
+    };
+}
+
+// The callee clears the field, but not on every path.
+@test(compile_error, E086, "stored by `store_and_leave`")
+fn rejects_store_kept_by_early_return(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store_and_leave(h, &a, true);
+    };
+}
+
+// A method stores into its receiver.
+@test(compile_error, E086, "stored by `keep`")
+fn rejects_method(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        h.keep(&a);
+    };
+}
+
+// The object is a part of the one the caller has.
+@test(compile_error, E086, "stored by `store`")
+fn rejects_field_of_parameter(): void {
+    immut f = fn(o: &Outer): void {
+        mut a: Item = Item::default();
+        store(&o.h, &a);
+    };
+}
+
+// The reference arrives inside a struct passed by value.
+@test(compile_error, E086, "stored by `copy_pair`")
+fn rejects_struct_argument(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        mut p: Pair = Pair::default();
+        p.left = &a;
+        copy_pair(h, p);
+    };
+}
+
+// The callee pushes it into a list the caller has.
+@test(compile_error, E086, "stored by `add`")
+fn rejects_collection(): void {
+    immut f = fn(s: &Shelf): void {
+        mut a: Item = Item::default();
+        s.add(&a);
+    };
+}
+
+// A generic callee is followed per instance.
+@test(compile_error, E086, "stored by `store_any`")
+fn rejects_generic_function(): void {
+    immut f = fn(h: &Holder): void {
+        mut a: Item = Item::default();
+        store_any(h, &a, 1);
+    };
+}
+
+// The end of the list is reached through a loop.
+@test(compile_error, E086, "stored by `append`")
+fn rejects_append_to_callers_list(): void {
+    immut f = fn(head: &Node): void {
+        mut n: Node = Node::default();
+        append(head, &n);
+    };
+}
+
+// Stored in a local first: the escape is the `return`.
+@test(compile_error, E086, "returned")
+fn rejects_returned_local_struct(): void {
+    immut f = fn(): Holder {
+        mut a: Item = Item::default();
+        mut h: Holder = Holder::default();
+        store(&h, &a);
+        return h;
+    };
+}
+
+@test(compile_error, E086, "returned inside an object it was stored in")
+fn rejects_returned_heap_object(): void {
+    immut f = fn(): &Holder {
+        mut a: Item = Item::default();
+        mut h: &Holder = heap(Holder::default());
+        h.keep(&a);
+        return h;
+    };
+}
+
+@test(compile_error, E086, "returned")
+fn rejects_returned_local_shelf(): void {
+    immut f = fn(): Shelf {
+        mut a: Item = Item::default();
+        mut s: Shelf = Shelf::default();
+        s.add(&a);
+        return s;
+    };
+}

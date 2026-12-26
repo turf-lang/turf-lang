@@ -80,6 +80,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Forward-declared; the full definition is not needed here.
@@ -320,6 +321,11 @@ public:
   void visitDoWhile(DoWhileExprAST &Node) override;
   void visitFor(ForExprAST &Node) override;
   void visitForEach(ForEachExprAST &Node) override;
+  /// F-2: types the hidden calls of a loop over a struct and gives the
+  /// element type, or null once it has reported why the struct cannot be walked.
+  TurfTypePtr typeCollectionLoop(ForEachExprAST &Node, TurfTypePtr IterableTy);
+  /// The struct type behind @p T: a `&T` is followed, a name looked up.
+  const TurfStructType *structBehind(TurfTypePtr T) const;
   void visitBreak(BreakExprAST &Node) override;
   void visitContinue(ContinueExprAST &Node) override;
   void visitReturn(ReturnExprAST &Node) override;
@@ -384,6 +390,9 @@ public:
   // ── Structs & field access ────────────────────────────────────────────────
   void visitFieldAccess(FieldAccessExprAST &Node) override;
   void visitEnumDecl(EnumDeclExprAST &Node) override;
+  void checkEnumPayloads(EnumDeclExprAST &Node);
+  void checkPayloadFields(ExprAST &Node, const std::string &TypeName,
+                          const std::vector<ErrorVariantInfo> &Variants, const SourceLocation &Loc);
   void visitMachineDecl(MachineDeclExprAST &Node) override;
   void visitErrorDecl(ErrorDeclExprAST &Node) override;
   void visitRecoverExpr(RecoverExprAST &Node) override;
@@ -514,6 +523,9 @@ private:
   /// Raises a "raw pointer used outside unsafe" diagnostic if @p T is a raw
   /// pointer type and its use at @p Loc isn't gate-exempt. Returns true if
   /// it raised (so callers that want to bail out early can check).
+  /// Whether @p Fn assigns the variable @p Sym anything but another
+  /// `.copy()` or a part of itself (TypeCheckerSlice.cpp).
+  static bool reassignedToBorrowedView(const FuncDefExprAST *Fn, const VariableSymbol *Sym);
   bool checkUnsafeGate(const TurfType *T, SourceLocation Loc,
                        const ExprAST *Node = nullptr);
 
@@ -681,7 +693,7 @@ private:
    *                message instead of a generic "no such method" one.
    */
   bool tryUFCSFallback(MethodCallExprAST &Node, const TurfTypePtr &BaseTy,
-                       const std::vector<TurfTypePtr> &ArgTypes,
+                       std::vector<TurfTypePtr> ArgTypes,
                        std::vector<const ResolverFunctionSymbol *> *OutNamedCandidates = nullptr);
 
   /**
@@ -949,6 +961,9 @@ private:
   /// (typeGenericFunctionValue()); anywhere else it has none to take.
   const ExprAST *ExpectedFnSite_ = nullptr;
   TurfTypePtr ExpectedFnType_;
+  /// The same for the elements of an array literal of functions.
+  const ExprAST *ExpectedElemSite_ = nullptr;
+  TurfTypePtr ExpectedElemType_;
   /// The same for a call: the type its result is stored into. A generic
   /// function's size parameter that no argument binds takes its value from
   /// it (`mut a: int[8] = fill(0);`).
@@ -963,6 +978,47 @@ private:
   /// from the expected function type, and records that instantiation so the
   /// reference names the concrete clone.
   void typeGenericFunctionValue(VariableExprAST &Node);
+
+  // ── LG-5: a lambda's types from where it is written (TypeCheckerLambda.cpp)
+  /// One `return` of a lambda whose return type is being read from its body.
+  struct InferredReturn {
+    TurfTypePtr Type; ///< null for a bare `return;` or a value of unknown type
+    const ExprAST *Val;
+    SourceLocation Loc;
+  };
+  /// The returns of the innermost such lambda, filled by visitReturn().
+  std::vector<InferredReturn> *LambdaReturns_ = nullptr;
+  /// Lambdas whose body is checked, or is not to be: visitFuncDef() passes
+  /// over them when it reaches the hoisted declaration.
+  std::unordered_set<const FuncDefExprAST *> SettledLambdas_;
+
+  /// Fills in the types @p Node's lambda leaves out from ExpectedFnType_ (a
+  /// return type the callee leaves open is `guess` there, and is read from
+  /// the body) and gives the reference the lambda's settled signature. False
+  /// once the types cannot be told, which has been reported.
+  bool inferLambdaSignature(VariableExprAST &Node);
+  /// Checks @p Lambda's body and returns the one type its `return`s give,
+  /// or null once reported.
+  TurfTypePtr inferLambdaReturn(FuncDefExprAST &Lambda);
+  /// Visits each argument that is a lambda with types left out, once the
+  /// other arguments have chosen the callee: its expected type is the
+  /// parameter's, with @p Subst and what the other arguments bind filled in.
+  bool settleLambdaArguments(const std::vector<std::unique_ptr<ExprAST>> &Args,
+                             const std::vector<FunctionParam> &Params, size_t ParamOffset,
+                             TypeWalk::SubstMap Subst, std::vector<TurfTypePtr> &ArgTypes,
+                             const std::string &CalleeName);
+  /// The candidate a call with such an argument uses: the only one, or the
+  /// only one the other arguments match exactly. -1 once reported (E125),
+  /// since a lambda's body never picks an overload.
+  int chooseForLambdaArguments(
+      size_t Count, const std::vector<TurfTypePtr> &ArgTypes,
+      const std::function<TurfTypePtr(size_t Candidate, size_t Arg)> &ParamType,
+      const std::function<const ResolverFunctionSymbol *(size_t)> &Symbol,
+      const std::string &CalleeName, SourceLocation Loc);
+  /// E129 for a lambda argument no callee gave types to.
+  void rejectUnsettledLambdas(const std::vector<std::unique_ptr<ExprAST>> &Args);
+  /// The checks a return type gets where it is declared or inferred.
+  void checkReturnTypePlacement(FuncDefExprAST &Node);
 
   /// One frame per enclosing `compare` arm that narrows a TurfMachineType-
   /// typed, plain-variable subject to exactly one specific state -- pushed
@@ -1122,6 +1178,9 @@ private:
   bool checkPattern(ExprAST *Pat, const TurfTypePtr &Ty, SourceLocation Where,
                     std::unordered_map<std::string, TurfTypePtr> &ArmBindingTypes,
                     bool SelfSubject = false);
+  void checkRangePattern(RangePatternExprAST &R, const TurfTypePtr &Ty);
+  /// The type of a `compare` used as a value: the one its arms share.
+  TurfTypePtr compareValueType(const CompareExprAST &Node);
 
   /// Whether we had at least one error during this pass.
   bool HadError_ = false;

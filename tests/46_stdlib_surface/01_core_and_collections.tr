@@ -109,18 +109,25 @@ fn main(): int {
     test::assert(l.length() == 3 && l.get(0) == 3, "List.push / length / get / set");
     l.sort(cmp_int);
     test::assert(l.get(0) == 1 && l.binary_search(2, cmp_int) == 1 && l.find(is_three) == 2, "List.sort / binary_search / find");
+    test::assert(l.map(fn(x) { return x * 2; }).get(2) == 6 && l.filter(fn(x) { return x > 1; }).length() == 2, "List.map / filter");
     test::assert(l.pop() == 3, "List.pop");
     mut lc: List<int> = l.copy();
     lc.push(9);
     test::assert(lc.length() == 3 && l.length() == 2, "List.copy");
+    test::assert(l.slice(1, 2)[0] == l.get(1), "List.slice");
     immut lf = List::from([4, 5]);
     test::assert(lf.length() == 2 && lf.get(1) == 5, "List.from");
+
+    // ── range ──────────────────────────────────────────────────────────────
+    immut rg: array::Range = array::range(1, 4);
+    test::assert(rg.length() == 3 && rg.get(2) == 3, "array::range / Range.length / get");
 
     // ── stack ──────────────────────────────────────────────────────────────
     mut s: Stack<int> = Stack::default();
     s.push(1);
     s.push(2);
     test::assert(s.peek() == 2 && s.length() == 2 && s.pop() == 2, "Stack.push / peek / length / pop");
+    test::assert(s.get(0) == 1, "Stack.get");
     mut sc: Stack<int> = s.copy();
     test::assert(sc.pop() == 1 && s.length() == 1, "Stack.copy");
 
@@ -129,6 +136,7 @@ fn main(): int {
     q.enqueue(1);
     q.enqueue(2);
     test::assert(q.peek() == 1 && q.length() == 2 && q.dequeue() == 1, "Queue.enqueue / peek / length / dequeue");
+    test::assert(q.get(0) == 2, "Queue.get counts from the front after a dequeue");
     mut qc: Queue<int> = q.copy();
     test::assert(qc.dequeue() == 2 && q.length() == 1, "Queue.copy");
 
@@ -142,6 +150,7 @@ fn main(): int {
     test::assert(stc.length() == 2 && st.length() == 1, "Set.copy");
     immut sf = Set::from([3, 1, 3]);
     test::assert(sf.length() == 2 && sf[0] == 3, "Set.from");
+    test::assert(sf.get(0) == 3 && sf.get(1) == 1, "Set.get");
 
     // ── map ────────────────────────────────────────────────────────────────
     mut m: Map<string, int> = Map::default();

@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E064
+// EXPECT-DIAG: I cannot return an `int[]` from a function that returns a `Slice<int>`.
+// Not a `Slice<T>`, or not one that may leave: part of a local array.
+fn escapes(): Slice<int> {
+    mut a: int[3] = [1, 2, 3];
+    return a[0..2];
+}
+
+fn main(): int { return 0; }

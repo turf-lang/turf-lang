@@ -379,40 +379,89 @@ fn wrap(): Holder {
 }
 ```
 
-In each case the fix is to put the value on the GC heap first (`head.next = heap(tmp)`,
-`into.push(heap(it))`, `h.item = heap(it)`), or to use a reference that was passed in.
+A function or method that returns a reference **into its parameter** gives back
+something that lives as long as the argument does. Called on a local, its result
+is a reference to that local:
 
-### What this does not catch
+<!-- doc-example: fails E086 -->
+```turflang
+struct Item { v: int }
+struct Box { item: Item }
 
-This is a check on each function by itself, not a borrow checker. There are no
-lifetime annotations. It never rejects a program that was safe, and it does not
-find every dangling reference. A reference to a local that is passed **into
-another function** and stored there is not followed:
+fn Box.first(): &Item {
+    return &self.item;  // fine: the caller's box outlives this call
+}
 
+fn make(): &Item {
+    mut b: Box = Box::default();
+    return b.first();   // E086: `b` is gone when make() returns
+}
+```
+
+`b.first()` is fine to use inside `make`, and fine to return when `b` is a
+`&Box` that was passed in or came from `heap()`. The variable of a `for` over a
+collection whose `get` returns such a reference follows the same rule.
+
+A function or method that **stores** a reference it is given is followed too. The
+call is checked as if the caller had written the store itself:
+
+<!-- doc-example: fails E086 -->
 ```turflang
 struct Item { v: int }
 struct Holder { item: &Item }
 
 fn store(h: &Holder, r: &Item): void {
-    h.item = r;
+    h.item = r;         // fine: both belong to the caller
 }
 
 fn remember(h: &Holder): void {
     mut local: Item = Item::default();
-    store(h, &local);   // accepted: h.item now dangles once remember() returns
+    store(h, &local);   // E086: `h.item` would dangle once remember() returns
+}
+```
+
+This holds when `store` passes both on to another function, stores on one path
+only, or pushes into a collection inside `h`. If the object is the function's own,
+a local or one it made with `heap()`, the store is fine and the error comes when
+that object is returned or stored in one the caller has, still holding the
+reference.
+
+In each case the fix is to put the value on the GC heap first (`head.next = heap(tmp)`,
+`into.push(heap(it))`, `store(h, heap(local))`), or to use a reference that was passed in.
+
+### What this does not catch
+
+This is not a borrow checker, and there are no lifetime annotations. A store is
+judged where it is made: storing `&local` in the caller's object is an error even
+if a later line takes it out again. In the other direction, not every dangling
+reference is found. A call through a function value is not followed, because the
+compiler does not know which function runs:
+
+```turflang
+struct Item { v: int }
+struct Holder { item: &?Item }
+
+fn store(h: &Holder, r: &Item): void {
+    h.item = r;
+}
+
+fn remember(h: &Holder, save: fn(&Holder, &Item): void): void {
+    mut local: Item = Item::default();
+    save(h, &local);    // accepted: h.item dangles once remember() returns
 }
 
 fn main(): int {
     mut shared: &Holder = heap(Holder::default());
-    remember(shared);
+    remember(shared, store);
     return 0;
 }
 ```
 
 The compiler also does not see through a function that returns one of two
-reference parameters (`pick(&x, &y, true)`), or through a reference whose
-origin it cannot classify. If you pass `&local` to a function that keeps its
-argument, you are responsible for what that function does.
+reference parameters (`pick(&x, &y, true)`), one that puts its parameter into a
+new struct and returns or stores that, or a reference whose origin it cannot
+classify. If you pass `&local` to such a function, you are responsible for what it
+does with it.
 
 ---
 
@@ -612,8 +661,8 @@ heap allocation. Standard-library functions that are documented as unchecked
 
 **2. A reference cannot outlive its stack frame, in the cases section 4
 classifies.** Returning, storing, pushing and boxing a reference to a local are
-`E086`. A reference handed to another function and kept there is not followed
-(section 4).
+`E086`, and so is passing one to a function that stores it in an object that
+outlives the caller. Section 4 lists what is not followed.
 
 **3. A GC object cannot be used after it is collected.** The collector keeps
 every object reachable from the stack, registers, other GC objects and

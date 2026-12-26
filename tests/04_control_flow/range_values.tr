@@ -1,0 +1,84 @@
+// #402: `a..b` as a value is an `array::Range`, two ints; `int[] = a..b` is an
+// array filled from it.
+import test;
+
+fn sum(r: array::Range): int {
+    mut total: int = 0;
+    for i in r {
+        total = total + i;
+    }
+    return total;
+}
+
+fn first(n: int): array::Range {
+    return 0..n;
+}
+
+@test
+fn a_range_is_a_value(): void {
+    immut r = 1..100;
+    test::assert(r.length() == 99 && r.get(0) == 1 && r.get(98) == 99, "1 to 99");
+    test::assert(sum(r) == 4950, "walked by for");
+    test::assert(sum(1..5) == 10, "an argument");
+    test::assert(sum(first(4)) == 6, "a returned value, with a bound known at run time");
+    test::assert((2..6).length() == 4, "in parentheses");
+    mut again = 0..3;
+    again = 10..12;
+    test::assert(sum(again) == 21, "assigned");
+}
+
+@test
+fn bounds_are_whole_expressions(): void {
+    immut n: int = 3;
+    immut r = n - 1..n * 2 + 1;
+    test::assert(r.get(0) == 2 && r.length() == 5, "2..7");
+    mut seen: int = 0;
+    for (i, x) in (10..13) {
+        seen = seen + i * x;
+    }
+    test::assert(seen == 35, "pairs");
+}
+
+@test
+fn a_range_never_counts_down(): void {
+    immut down = 5..1;
+    immut none = 3..3;
+    test::assert(down.length() == 0 && none.length() == 0, "empty");
+    for i in down {
+        test::assert(false, "the body never runs");
+    }
+}
+
+@test
+fn an_array_from_a_range(): void {
+    mut a: int[] = 1..100;
+    test::assert(a.length() == 99 && a[0] == 1 && a[98] == 99, "int[99], 1 to 99");
+    a[0] = 7;
+    test::assert(a[0] == 7 && a[1] == 2, "an array of its own");
+    immut b: int[5] = -2..3;
+    test::assert(b[0] == -2 && b[2] == 0 && b[4] == 2, "a written size and a negative start");
+    mut total: int = 0;
+    for x in b {
+        total = total + x;
+    }
+    test::assert(total == 0, "walked as any array");
+}
+
+@test
+fn the_loop_and_the_slice_keep_their_meaning(): void {
+    mut a: int[] = 0..10;
+    mut out: string = "";
+    for i in 5..1 step i-- {
+        out = out + (i to string);
+    }
+    for x in a[7..9] {
+        out = out + (x to string);
+    }
+    test::assert(out == "543278", "for a..b step, and arr[a..b]");
+}
+
+@test(panic, "Range.get: index out of bounds")
+fn get_past_the_end(): void {
+    immut r = 1..4;
+    immut x: int = r.get(3);
+}

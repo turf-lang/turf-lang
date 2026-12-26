@@ -103,6 +103,10 @@ struct ParserState {
   // LEC-004: set by ParsePattern() just before it reads a header, taken (and
   // cleared) by the first ParsePostfixExpression() call. See there.
   bool PatternHeadCallPending = false;
+  // F-14: set by ParsePattern() just before it reads one alternative of an
+  // or-pattern, taken (and cleared) by the next ParseExpression(), which then
+  // stops at a `|` instead of reading a bitwise or.
+  bool PatternBarPending = false;
   // LEC-004: true while the innermost function body being parsed has had a
   // `try` in it. ParseUnary() sets it; FuncBodyTryScope (ParserInternal.h)
   // saves, clears and restores it around each function body, so a `try` in
@@ -249,6 +253,12 @@ std::unique_ptr<ExprAST> ParseFile(const std::string &Path,
                                    const std::string &ModuleName = "",
                                    SourceLocation ImportLoc = SourceLocation{});
 std::unique_ptr<ExprAST> ParseExpression();
+/// An expression where a range is a value too: an initializer, an argument, a
+/// returned or assigned value, or `(a..b)`. ParseExpression() itself stops in
+/// front of `..`, which `for` and `arr[a..b]` give their own meaning.
+std::unique_ptr<ExprAST> ParseValue();
+/// @p Start with a `..` after it as a range; @p Start itself without one.
+std::unique_ptr<ExprAST> ParseRangeAfter(std::unique_ptr<ExprAST> Start);
 /// Parses one `import ...` declaration, and nothing after it. A top-level
 /// `import` must not go through ParseExpression(): that would let a binary
 /// operator typed after the module name (`import test %`) swallow the next

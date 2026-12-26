@@ -1,0 +1,100 @@
+// `compare` as an expression: the first arm that matches gives the value.
+import io;
+
+enum Color { Red, Green, Blue }
+struct Point { x: int, y: int }
+struct Count { n: int }
+error Failure { At(line: int), Other }
+
+fn label(score: int): string {
+    immut l = compare score {
+        ..0 => "negative",
+        0 => "none",
+        1..10 => "few",
+        10.. => "many",
+    };
+    return l;
+}
+
+fn mixed(c: Color): int {
+    return compare c { Color::Red | Color::Blue => 1, Color::Green => 2 };
+}
+
+fn vowel(c: char): bool {
+    return compare c {
+        'a' | 'e' | 'i' | 'o' | 'u' => true,
+        _ => false,
+    };
+}
+
+fn place(p: Point): int {
+    return compare p {
+        Point { x: 0 | 1, y } if y > 5 => y,
+        Point { x, y } if x == y => x * 100,
+        Point { x, .. } => compare x { 3 => -3, _ => x } + 1,
+    };
+}
+
+fn greet(name: string): string {
+    return "hi " + compare name { "ada" => "Ada", "" => "you", _ => name };
+}
+
+fn subject(calls: &Count): int {
+    calls.n += 1;
+    return 7;
+}
+
+fn show(n: int): void {
+    compare n {
+        0 => io::printline("zero"),
+        _ => io::printline("not zero"),
+    }
+}
+
+fn fails(n: int): !int { return Failure::At(n); }
+
+fn line(n: int): int {
+    return fails(n) recover as err run {
+        return compare err {
+            Failure::At(0..10) => 1,
+            Failure::At(l) => l,
+            _ => -1,
+        };
+    };
+}
+
+fn main(): int {
+    for n in [-4, 0, 9, 10] {
+        io::print(label(n) + " ");
+    }
+    io::printline("");
+    io::printline(mixed(Color::Blue) * 10 + mixed(Color::Green));
+    io::printline(vowel('e'));
+    io::printline(vowel('x'));
+    mut p: Point = Point::default();
+    p.x = 1;
+    p.y = 9;
+    io::printline(place(p));
+    p.y = 1;
+    io::printline(place(p));
+    p.x = 3;
+    io::printline(place(p));
+    io::printline(greet("ada") + ", " + greet("bo") + ", " + greet(""));
+    immut limit: int = 7;
+    mut calls: Count = Count::default();
+    io::printline(compare subject(&calls) { limit => "at the limit", _ => "elsewhere" });
+    io::printline(calls.n);
+    show(0);
+    show(1);
+    io::printline(line(4) + line(20));
+    mut total: int = 0;
+    for i in 0..6 {
+        total += compare i { 0..3 => i, 3 | 4 => 10, _ => compare total { 23 => 1000, _ => 0 } };
+    }
+    io::printline(total);
+    immut f = compare total { 0 => fn(x: int): int { return x; }, _ => fn(x: int): int { return x + 1; } };
+    io::printline(f(1));
+    immut half: double = compare total { 0 => 0.0, _ => 0.5 };
+    io::printline(half);
+    return 0;
+}

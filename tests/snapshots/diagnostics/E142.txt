@@ -6,7 +6,7 @@ tests/48_unsized_array_params/fail_slice_of_list.tr (1 error)
   9 │     immut t = l[0..1];
     │                ━ this is not an array
 
-  Hint: Copy the elements you need in a loop: only a built-in array, such as an `int[5]` or an `int[]` parameter, has slices.
+  Hint: Use the list's own method: `slice(start, end)` gives a `Slice` of its elements.
 
   More: turf explain E142
 

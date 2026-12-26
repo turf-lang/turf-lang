@@ -18,6 +18,7 @@
 
 #include "sema/TypeChecker.h"
 #include "sema/Decisions.h"
+#include "sema/PatternCoverage.h"
 #include "sema/SpanLabels.h"
 
 #include "frontend/AST.h"
@@ -96,6 +97,51 @@ TurfTypePtr resolveNamed(const TurfTypePtr &T) {
 }
 
 } // namespace
+
+// Both bounds are integer literals, or both `char` ones, of the type of the
+// value matched, and at least one value lies between them.
+void TypeChecker::checkRangePattern(RangePatternExprAST &R, const TurfTypePtr &Ty) {
+  const SourceLocation At = SpanLabels::spanOf(&R, R.getLoc());
+  for (ExprAST *Bound : {R.getLow(), R.getHigh()}) {
+    if (!Bound)
+      continue;
+    if (!isIntegerLiteralPattern(Bound) && !dynamic_cast<const CharExprAST *>(Bound)) {
+      InvalidPatternError(SpanLabels::spanOf(Bound, At),
+                          "The bounds of a range pattern are integer or `char` literals.",
+                          "Write the numbers themselves, as in `1..10`, or test the value in a "
+                          "guard: `matches _ if low <= n && n < high:`.")
+          .raise();
+      return;
+    }
+    check(Bound);
+    const TurfTypePtr BoundTy = getType(Bound);
+    const bool IntSubject = Ty && (Ty->isNamed("int") || Ty->isNamed("int32"));
+    const bool CharSubject = Ty && Ty->isNamed("char");
+    const bool CharBound = dynamic_cast<const CharExprAST *>(Bound) != nullptr;
+    if (!(CharBound ? CharSubject : IntSubject)) {
+      InvalidPatternError(
+          At,
+          "This is a range of " + std::string(CharBound ? "`char`" : "integer") +
+              " values, and what it matches is " +
+              (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) + ".",
+          CharSubject ? "Write the bounds as characters: `'a'..'f'`."
+          : IntSubject ? "Write the bounds as numbers: `1..10`."
+                       : "A range matches an `int`, an `int32` or a `char`.")
+          .raise();
+      return;
+    }
+  }
+  const auto Low = PatternCoverage::literalValue(R.getLow());
+  const auto High = PatternCoverage::literalValue(R.getHigh());
+  if (Low && High && *High <= *Low)
+    InvalidPatternError(At, "This range is empty, so it matches nothing.",
+                        *High == *Low
+                            ? "A range stops before its second bound. To match one value, "
+                              "write it alone."
+                            : "Put the smaller bound first: a range counts up, and stops "
+                              "before its second bound.")
+        .raise();
+}
 
 bool TypeChecker::checkPattern(
     ExprAST *Pat, const TurfTypePtr &Ty, SourceLocation Where,
@@ -300,7 +346,24 @@ bool TypeChecker::checkPattern(
   // ── An error-variant pattern: `E::V(sub, ..)` (LEC-004) ───────────────────
   if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(Pat)) {
     TurfTypePtr Subject = resolveNamed(Ty);
-    if (!Subject || !(Subject->isAnyError() || Subject->isUserError())) {
+    const auto *Named = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
+    const TurfTypePtr HeadTy =
+        Named && Symbols() ? Symbols()->LookupType(sem::leftName(*Named)) : nullptr;
+    if (HeadTy && HeadTy->isPayloadEnum() &&
+        (!Subject || Subject->getName() != HeadTy->getName())) {
+      const std::string Enum = TypeIdentity::bareName(HeadTy->getName());
+      InvalidPatternError(
+          patternAt(EV),
+          "This is a pattern for the enum `" + Enum + "`, and what it matches is " +
+              (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) + ".",
+          Ty && (Ty->isReference() || Ty->isNullableReference())
+              ? "Match the value the reference is to: `compare r to " + Enum + " { ... }`."
+              : "Match a value of type `" + Enum + "`.")
+          .raise();
+      return false;
+    }
+    if (!Subject || !(Subject->isAnyError() || Subject->isUserError() ||
+                      Subject->isPayloadEnum())) {
       InvalidPatternError(
           patternAt(EV),
           "This is an error-variant pattern, and what it matches is " +
@@ -315,10 +378,7 @@ bool TypeChecker::checkPattern(
     }
 
     const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
-    const TurfUserErrorType *ET = nullptr;
-    if (Head && Symbols())
-      if (auto T = Symbols()->LookupType(sem::leftName(*Head)))
-        ET = dynamic_cast<const TurfUserErrorType *>(T.get());
+    const auto *ET = dynamic_cast<const TurfVariantType *>(HeadTy.get());
     const ErrorVariantInfo *Info = ET ? ET->getVariantInfo(Head->getRightName()) : nullptr;
     if (!Info) // The Resolver already reported an unknown type or variant.
       return false;
@@ -329,13 +389,13 @@ bool TypeChecker::checkPattern(
     // A subject of a declared error type can only ever hold that type's
     // variants; a pattern over another type's is a pattern that can never
     // match. (An open `AnyErrorType` subject can hold anything.)
-    if (Subject->isUserError() && Subject->getName() != ET->getName()) {
+    if (!Subject->isAnyError() && Subject->getName() != ET->getName()) {
       InvalidPatternError(
           patternAt(EV),
           "This pattern is over `" + Full + "`, and what it matches is " +
               SpanLabels::aType(Subject) + ".",
           "Name one of the variants of `" + Subject->getName() +
-              "`: an error of that type is only ever one of its own.")
+              "`: a value of that type is only ever one of its own.")
           .raise();
       return false;
     }
@@ -414,6 +474,20 @@ bool TypeChecker::checkPattern(
     return false;
   }
 
+  // ── `a | b`: matches anything when one alternative does ───────────────────
+  if (auto *Or = dynamic_cast<OrPatternExprAST *>(Pat)) {
+    bool Irrefutable = false;
+    for (auto &A : Or->getAlternativesMut())
+      Irrefutable |= checkPattern(A.get(), Ty, Where, ArmBindingTypes, SelfSubject);
+    return Irrefutable;
+  }
+
+  // ── A range: `1..10`, `10..`, `'a'..'f'` ──────────────────────────────────
+  if (auto *R = dynamic_cast<RangePatternExprAST *>(Pat)) {
+    checkRangePattern(*R, resolveNamed(Ty));
+    return false;
+  }
+
   // ── A value sub-pattern: a literal or an enum variant ─────────────────────
   //
   // (A value pattern at the top of a header never reaches here; it is the
@@ -427,7 +501,7 @@ bool TypeChecker::checkPattern(
         Where,
         IsDouble ? "A `double` literal cannot be a pattern: exact equality on "
                    "a `double` is almost never what you mean."
-                 : "A field's pattern is a literal, an enum variant, `_`, a "
+                 : "A field's pattern is a literal, a range, an enum variant, `_`, a "
                    "name to bind or a nested struct pattern.",
         IsDouble
             ? "Bind the field and test it in a guard: "

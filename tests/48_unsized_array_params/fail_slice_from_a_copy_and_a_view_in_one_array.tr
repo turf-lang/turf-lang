@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E004
+// EXPECT-DIAG: Array literal type mismatch: expected Slice<int>, got int[]
+// Not a `Slice<T>`, or not one that may leave: a copy and a view in one array.
+import list::List;
+
+fn escapes(): List<Slice<int>> {
+    mut a: int[2] = [1, 2];
+    return List::from([a.copy(), a[..]]);
+}
+
+fn main(): int { return 0; }

@@ -1524,8 +1524,40 @@ public:
     if (Node.getInitExpr())
       sub(Node.getInitExpr().get());
   }
+  // The CFG holds a `compare` statement's arms on edges of their own. One used
+  // as a value is inside a statement, so its arms are walked here: each starts
+  // from what holds when the headers above it did not match, and its value from
+  // what its guards proved.
   void visitCompare(CompareExprAST &Node) override {
     sub(Node.getSubject());
+    if (!Node.isValue())
+      return;
+    NonNullSet Next = OnTrue;
+    std::optional<NonNullSet> After;
+    for (const auto &Arm : Node.getArms()) {
+      std::optional<NonNullSet> Matched;
+      for (size_t K = 0; K < Arm.Values.size(); ++K) {
+        NarrowingVisitor Pattern(Next, Tracked, DoReport);
+        if (!dynamic_cast<const StructPatternExprAST *>(Arm.Values[K].get()))
+          Arm.Values[K]->accept(Pattern);
+        NonNullSet Here = meetNonNull(Pattern.OnTrue, Pattern.OnFalse);
+        if (K < Arm.Guards.size() && Arm.Guards[K]) {
+          NarrowingVisitor Guard(Here, Tracked, DoReport);
+          Arm.Guards[K]->accept(Guard);
+          Next = meetNonNull(Next, Guard.OnFalse);
+          Here = Guard.OnTrue;
+        }
+        Matched = Matched ? meetNonNull(*Matched, Here) : Here;
+      }
+      NarrowingVisitor Body(Matched ? *Matched : Next, Tracked, DoReport);
+      Arm.Body->accept(Body);
+      const NonNullSet Out = meetNonNull(Body.OnTrue, Body.OnFalse);
+      After = After ? meetNonNull(*After, Out) : Out;
+    }
+    if (After) {
+      OnTrue.takePaths(*After);
+      OnFalse.takePaths(*After);
+    }
   }
 
   // `g() recover run { return p.val; }`: the CFG holds the whole statement
@@ -1752,7 +1784,22 @@ bool isUnsizedArrayParam(const VariableSymbol *Sym) {
   if (!Sym || !Sym->IsParameter)
     return false;
   const auto *AT = dynamic_cast<const ArrayType *>(Sym->Type.get());
-  return AT && AT->getSize() < 0;
+  return AT && AT->isBorrowedView();
+}
+
+void collectRefPaths(const TurfType *T, const std::string &Prefix,
+                     std::vector<std::string> &Out, int Depth);
+
+// A `Slice<T>` whose elements are, or hold, references. The view itself never
+// dangles, but its elements can refer into this frame, so it is followed as a
+// handle: Stack when it may hold such an element.
+bool isStoredViewOfRefs(const TurfType *T) {
+  const auto *AT = dynamic_cast<const ArrayType *>(T);
+  if (!AT || !AT->isStoredView())
+    return false;
+  std::vector<std::string> Refs;
+  collectRefPaths(AT->getElementType(), "", Refs, 0);
+  return !Refs.empty() || isStoredViewOfRefs(AT->getElementType());
 }
 
 bool isTrackableHandle(const VariableSymbol *Sym) {
@@ -1760,7 +1807,7 @@ bool isTrackableHandle(const VariableSymbol *Sym) {
     return false;
   if (Sym->Type->isPointer())
     return true; // &T, &?T, self, raw T*
-  return isUnsizedArrayParam(Sym);
+  return isUnsizedArrayParam(Sym) || isStoredViewOfRefs(Sym->Type.get());
 }
 
 // A cast destination that "loses" the type system's memory of where a
@@ -1988,9 +2035,19 @@ bool typeHoldsNoAddress(const TurfType *T, bool ExceptRefs = false, int Depth = 
     return false;
   if (dynamic_cast<const TurfEnumType *>(T))
     return true;
-  if (dynamic_cast<const NamedType *>(T) && Symbols())
-    if (dynamic_cast<const TurfEnumType *>(Symbols()->LookupType(T->getName()).get()))
+  if ((dynamic_cast<const NamedType *>(T) || T->isPayloadEnum()) && Symbols()) {
+    const TurfTypePtr Registered = Symbols()->LookupType(T->getName());
+    if (dynamic_cast<const TurfEnumType *>(Registered.get()))
       return true;
+    if (const auto *PE = dynamic_cast<const TurfPayloadEnumType *>(Registered.get())) {
+      for (const auto &V : PE->getVariantInfos())
+        for (const auto &F : V.Fields)
+          if (F.Type->getName() != T->getName() && // a tree of itself adds none
+              !typeHoldsNoAddress(F.Type.get(), ExceptRefs, Depth + 1))
+            return false;
+      return true;
+    }
+  }
   if (const auto *AT = dynamic_cast<const ArrayType *>(T))
     return AT->getSize() >= 0 &&
            typeHoldsNoAddress(AT->getElementType(), ExceptRefs, Depth + 1);
@@ -2052,6 +2109,587 @@ bool callOutlivesFrame(const ResolverFunctionSymbol *T, const ExprAST *Receiver,
       return false;
   }
   return true;
+}
+
+std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
+                                                          const ProvMap &Map);
+
+// Where the object a callee's reference parameter refers to lives, for the
+// argument Arg: what a pointer argument points to, and for a value (a method's
+// receiver, a `T[N]` passed as `T[]`) the value's own storage. A value that is
+// no place at all, like a call's result, is a temporary of this frame.
+std::optional<RefProvenance> referentProvenance(const ExprAST *Arg, const ProvMap &Map) {
+  if (const auto *SE = dynamic_cast<const SliceExprAST *>(Arg))
+    return referentProvenance(SE->getBase(), Map);
+  const TurfTypePtr Ty = Arg ? ReadModel().typeOf(Arg->getNodeID()) : nullptr;
+  if (!Ty || Ty->isPointer())
+    return classifyProvenance(Arg, Map);
+  // A `Slice<T>` handed on as a `T[]` refers to elements on the GC heap.
+  if (const auto *AT = dynamic_cast<const ArrayType *>(Ty.get()); AT && AT->isStoredView())
+    return RefProvenance::Heap;
+  const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Arg);
+  if (dynamic_cast<const VariableExprAST *>(Arg) ||
+      dynamic_cast<const FieldAccessExprAST *>(Arg) ||
+      (AA && !sem::indexGetTarget(*AA)))
+    return classifyAddressOfProvenance(Arg, Map);
+  if ((dynamic_cast<const FuncCallExprAST *>(Arg) ||
+       dynamic_cast<const MethodCallExprAST *>(Arg)) &&
+      isValueAggregate(Ty.get()))
+    return RefProvenance::Stack;
+  return std::nullopt;
+}
+
+// ── What a callee returns ───────────────────────────────────────────────────
+// The definitions a function's `return`s are read through: its return values,
+// and the one value of each handle variable that is given one only once.
+class ReturnScan : public ASTChildWalker {
+public:
+  std::vector<const ExprAST *> Returns;
+  std::unordered_map<const VariableSymbol *, const ExprAST *> OneValue;
+  std::unordered_set<const VariableSymbol *> Assigned;
+  // Every value a variable is given, for a question about any of them.
+  std::unordered_map<const VariableSymbol *, std::vector<const ExprAST *>> Values;
+  bool BareReturn = false;
+
+  void define(const VariableSymbol *Sym, const ExprAST *Value) {
+    if (Sym && Value)
+      Values[Sym].push_back(Value);
+    if (Sym && Value && !OneValue.emplace(Sym, Value).second)
+      Assigned.insert(Sym);
+  }
+  // A function declared inside this one has its own returns.
+  void visitFuncDef(FuncDefExprAST &) override {}
+  void visitReturn(ReturnExprAST &Node) override {
+    if (Node.getVal())
+      Returns.push_back(Node.getVal());
+    else
+      BareReturn = true;
+    ASTChildWalker::visitReturn(Node);
+  }
+  void visitVarDecl(VarDeclExprAST &Node) override {
+    define(sem::getResolvedSymbol(Node), Node.getInitializer());
+    ASTChildWalker::visitVarDecl(Node);
+  }
+  void visitArrayDecl(ArrayDeclExprAST &Node) override {
+    define(sem::resolvedSymbol(Node).get(), Node.getInitExpr().get());
+    ASTChildWalker::visitArrayDecl(Node);
+  }
+  void visitAssignment(AssignmentExprAST &Node) override {
+    if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
+      Assigned.insert(sem::getResolvedSymbol(*VE));
+      Values[sem::getResolvedSymbol(*VE)].push_back(Node.getRHS());
+    } else if (auto Place = valuePlaceOf(Node.getLHS())) {
+      Assigned.insert(Place->Sym);
+    }
+    ASTChildWalker::visitAssignment(Node);
+  }
+  // `for p in b` binds `p` to `seq.get(i)`, and `seq` to `b` (F-2).
+  void visitForEach(ForEachExprAST &Node) override {
+    const auto *Get = dynamic_cast<const MethodCallExprAST *>(Node.GetCall.get());
+    const auto *Keys = dynamic_cast<const MethodCallExprAST *>(Node.KeysCall.get());
+    if (Get && sem::getResolvedCallTarget(*Get) &&
+        !(Keys && sem::getResolvedCallTarget(*Keys))) {
+      define(sem::getResolvedValueVar(Node), Get);
+      if (const auto *Seq = dynamic_cast<const VariableExprAST *>(Get->getBase()))
+        define(sem::getResolvedSymbol(*Seq), Node.getIterable());
+    }
+    ASTChildWalker::visitForEach(Node);
+  }
+};
+
+const ReturnedFrom &returnedFrom(const FuncDefExprAST *Decl);
+
+// The parameter E's value refers into, and where, reading E in the function
+// Scan describes: `p`, `&p.f`, a value place `p.f` handed on as a receiver, a
+// variable or a call that comes down to one of these. False for anything else.
+bool originOf(const ExprAST *E, const ReturnScan &Scan, ReturnedFrom &Out, int Depth = 0) {
+  if (!E || Depth > 32)
+    return false;
+  std::string Path;
+  while (true) {
+    if (const auto *AO = dynamic_cast<const AddressOfExprAST *>(E)) {
+      E = AO->getOperand();
+      if (dynamic_cast<const VariableExprAST *>(E))
+        return false; // the variable's own slot
+    } else if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
+      if (!isRefType(sem::destType(*CE).get()))
+        return false;
+      E = CE->getOperand();
+    } else if (const auto *FA = dynamic_cast<const FieldAccessExprAST *>(E)) {
+      Path = "." + FA->getFieldName() + Path;
+      E = FA->getBase();
+    } else if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
+      if (sem::indexGetTarget(*AA) || sem::indexSetTarget(*AA))
+        return false;
+      Path = "[*]" + Path;
+      E = AA->getBase();
+    } else if (const auto *SE = dynamic_cast<const SliceExprAST *>(E)) {
+      E = SE->getBase(); // a view of the same elements
+    } else {
+      break;
+    }
+  }
+  ReturnedFrom Base;
+  if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
+    const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
+    if (!Sym || Scan.Assigned.count(Sym) || !isTrackableHandle(Sym))
+      return false;
+    if (Sym->IsParameter) {
+      Base.Param = VE->getName();
+      Base.Paths.insert("");
+    } else {
+      auto It = Scan.OneValue.find(Sym);
+      if (It == Scan.OneValue.end() || !originOf(It->second, Scan, Base, Depth + 1))
+        return false;
+    }
+  } else {
+    // A call: what the callee returns, below the argument it comes from.
+    const ResolverFunctionSymbol *T = nullptr;
+    const ExprAST *Receiver = nullptr;
+    const std::vector<std::unique_ptr<ExprAST>> *Args = nullptr;
+    if (const auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
+      T = sem::getResolvedCallTarget(*FC);
+      Args = &FC->getArgs();
+    } else if (const auto *MC = dynamic_cast<const MethodCallExprAST *>(E)) {
+      T = sem::getResolvedCallTarget(*MC);
+      Receiver = MC->getBase();
+      Args = &MC->getArgs();
+    }
+    if (!T || !T->Decl || !isRefType(T->ReturnType.get()))
+      return false;
+    const ReturnedFrom Callee = returnedFrom(T->Decl);
+    size_t I = 0;
+    while (I < T->Params.size() && T->Params[I].Name != Callee.Param)
+      ++I;
+    if (Callee.Param.empty() || I == T->Params.size())
+      return false;
+    const size_t First = Receiver ? 1 : 0;
+    const ExprAST *Arg = I < First                        ? Receiver
+                         : I - First < Args->size() ? (*Args)[I - First].get()
+                                                          : nullptr;
+    ReturnedFrom At;
+    if (!originOf(Arg, Scan, At, Depth + 1))
+      return false;
+    Base.Param = At.Param;
+    for (const auto &P : At.Paths)
+      for (const auto &Q : Callee.Paths)
+        Base.Paths.insert(P + Q);
+  }
+  if (!Out.Param.empty() && Out.Param != Base.Param)
+    return false;
+  Out.Param = Base.Param;
+  for (const auto &P : Base.Paths)
+    Out.Paths.insert(P + Path);
+  return Out.Paths.size() <= 64;
+}
+
+// A function that calls itself has no fact while it is being looked at, so a
+// recursive `return` gives none.
+const ReturnedFrom &returnedFrom(const FuncDefExprAST *Decl) {
+  static const ReturnedFrom None;
+  AnalysisFacts *F = Facts();
+  if (!F || !Decl || !Decl->getBody())
+    return None;
+  auto [It, New] = F->Returned.emplace(Decl, ReturnedFrom());
+  if (!New)
+    return It->second;
+  ReturnScan Scan;
+  Scan.visitChild(const_cast<ExprAST *>(static_cast<const ExprAST *>(Decl->getBody())));
+  ReturnedFrom R;
+  bool Known = !Scan.BareReturn;
+  for (const ExprAST *V : Scan.Returns)
+    // `null` points nowhere: the other returns decide.
+    Known = Known && (dynamic_cast<const NullExprAST *>(V) || originOf(V, Scan, R));
+  if (!Known)
+    R = ReturnedFrom();
+  return F->Returned[Decl] = std::move(R);
+}
+
+// Whether every path of R, below a parameter of type ParamTy, is an address
+// inside the object that parameter refers to. Every path has to step through
+// value storage only: one across a reference (`&p.next.val`) leaves the object,
+// and one whose types are not known is not trusted. A raw pointer parameter
+// other than `self` is `unsafe` code's own.
+bool staysInObject(const TurfType *ParamTy, const ReturnedFrom &R) {
+  const auto *View = dynamic_cast<const ArrayType *>(ParamTy);
+  const auto *Ptr = dynamic_cast<const TurfPointerType *>(ParamTy);
+  if (!isRefType(ParamTy) && !(Ptr && R.Param == "self") && !(View && View->isBorrowedView()))
+    return false;
+  for (const std::string &Path : R.Paths) {
+    if (Path.empty())
+      continue;
+    std::vector<std::string> Segs = pathSegments(Path);
+    size_t I = 0;
+    const TurfType *Ty = Ptr ? Ptr->getPointee().get() : nullptr;
+    if (View && Segs[0][0] == '[') {
+      Ty = View->getElementType();
+      I = 1;
+    }
+    for (; Ty && I < Segs.size(); ++I)
+      Ty = stepType(Ty, Segs[I]);
+    // A reference read out of the object points wherever it was set to.
+    if (!Ty || Ty->isPointer())
+      return false;
+  }
+  return true;
+}
+
+// The parameter of T a call's result points into, or nullopt: the callee
+// returns it, or an address inside the object it refers to (staysInObject()).
+// A callee whose result is a value (`return self.v;` of an `int`) returns a
+// copy, which points nowhere.
+std::optional<size_t> returnsIntoParam(const ResolverFunctionSymbol &T) {
+  if (!isRefType(T.ReturnType.get()))
+    return std::nullopt;
+  const ReturnedFrom &R = returnedFrom(T.Decl);
+  size_t Index = 0;
+  while (Index < T.Params.size() && T.Params[Index].Name != R.Param)
+    ++Index;
+  if (R.Param.empty() || Index == T.Params.size() ||
+      !staysInObject(T.Params[Index].Type.get(), R))
+    return std::nullopt;
+  return Index;
+}
+
+// ── What a callee stores ────────────────────────────────────────────────────
+const char *const KeptPath = ".(kept)"; // inside a collection
+const char *const SomewherePath = ".?"; // an unknown number of steps further
+
+const StoredFrom &storedFrom(const ResolverFunctionSymbol &T);
+bool isCollectionMutatorCall(const MethodCallExprAST &Node);
+
+// A call's target and operands, a method's receiver being its parameter 0.
+struct CallParts {
+  const ResolverFunctionSymbol *Target = nullptr;
+  std::string Name; // as written at the call
+  const ExprAST *Receiver = nullptr;
+  const std::vector<std::unique_ptr<ExprAST>> *Args = nullptr;
+
+  explicit CallParts(const FuncCallExprAST &C)
+      : Target(sem::getResolvedCallTarget(C)), Args(&C.getArgs()) {
+    if (Target)
+      Name = Target->Decl ? Target->Decl->getSourceName() : Target->BaseName;
+  }
+  explicit CallParts(const MethodCallExprAST &C)
+      : Target(sem::getResolvedCallTarget(C)), Name(C.getMethod()),
+        Receiver(C.getBase()), Args(&C.getArgs()) {}
+
+  // The operand passed for the parameter called Param, and its type.
+  const ExprAST *operand(const std::string &Param, const TurfType **Ty = nullptr) const {
+    const size_t First = Receiver ? 1 : 0;
+    for (size_t I = 0; I < Target->Params.size(); ++I)
+      if (Target->Params[I].Name == Param) {
+        if (Ty)
+          *Ty = Target->Params[I].Type.get();
+        return I < First                    ? Receiver
+               : I - First < Args->size() ? (*Args)[I - First].get()
+                                            : nullptr;
+      }
+    return nullptr;
+  }
+};
+
+// Finds what a function stores of its parameters into its parameters. The
+// question is about any path through it: a store under an `if` counts, as one
+// does at a merge in the caller (MayStack). A place whose origin is not known
+// for certain gives no fact, so a miss is possible and an invented store is not.
+class StoreScan : public ASTChildWalker {
+  using Origins = std::set<std::pair<std::string, std::string>>;
+  // Where an enum's payload is: a heap block no parameter leads to, which goes
+  // wherever the program sends the value.
+  const std::pair<std::string, std::string> InPayload{"", ""};
+  struct Source {
+    std::string Param, Path;
+    bool ByValue;
+  };
+  const ReturnScan &Scan;
+  const std::vector<FunctionParam> &Params;
+  std::unordered_set<const ExprAST *> TopLevel;
+  std::vector<int> ExitsAt; // for each store, how many exits came before it
+  int Exits = 0;
+
+  const TurfType *paramType(const std::string &Name) const {
+    for (const auto &P : Params)
+      if (P.Name == Name)
+        return P.Type.get();
+    return nullptr;
+  }
+
+  // The places reached from parameters that E names, across any references.
+  // False when E may also be, or lead to, something else.
+  bool reach(const ExprAST *E, Origins &Out, std::set<const VariableSymbol *> &Busy,
+             int Depth = 0) {
+    std::string Path;
+    while (true) {
+      if (!E || Depth > 32 || Out.size() > 32)
+        return false;
+      if (const auto *AO = dynamic_cast<const AddressOfExprAST *>(E)) {
+        E = AO->getOperand();
+      } else if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
+        if (!isRefType(sem::destType(*CE).get()))
+          return false;
+        E = CE->getOperand();
+      } else if (const auto *FA = dynamic_cast<const FieldAccessExprAST *>(E)) {
+        Path = "." + FA->getFieldName() + Path;
+        E = FA->getBase();
+      } else if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
+        const bool Overloaded = sem::indexGetTarget(*AA) || sem::indexSetTarget(*AA);
+        if (Overloaded && !isCollectionCall(sem::indexGetTarget(*AA).get()))
+          return false;
+        Path = (Overloaded ? SomewherePath : "[*]") + Path;
+        E = AA->getBase();
+      } else if (const auto *SE = dynamic_cast<const SliceExprAST *>(E)) {
+        E = SE->getBase();
+      } else {
+        break;
+      }
+    }
+    Origins Found;
+    if (dynamic_cast<const NullExprAST *>(E))
+      return true;
+    if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
+      const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
+      if (!Sym || !isTrackableHandle(Sym))
+        return false;
+      auto It = Scan.Values.find(Sym);
+      const size_t Given = It == Scan.Values.end() ? 0 : It->second.size();
+      if (Sym->IsParameter) {
+        const TurfType *Ty = Sym->Type.get();
+        if (!isRefType(Ty) && VE->getName() != "self" && !isUnsizedArrayParam(Sym))
+          return false;
+        Found.insert({VE->getName(), ""});
+      } else if (Given == 0) {
+        return false;
+      }
+      if (Given && Busy.insert(Sym).second) {
+        Origins Each;
+        for (const ExprAST *V : It->second)
+          if (!reach(V, Each, Busy, Depth + 1))
+            return false;
+        Busy.erase(Sym);
+        // Given more than one value, it may have walked on from any of them.
+        const bool Walks = Given + (Sym->IsParameter ? 1 : 0) > 1;
+        for (const auto &O : Each) {
+          Found.insert(O);
+          if (Walks)
+            Found.insert({O.first, O.second + SomewherePath});
+        }
+      }
+    } else if (const auto *IE = dynamic_cast<const IfExprAST *>(E)) {
+      if (IE->getBranches().size() != 1 || !IE->getElse() ||
+          !reach(IE->getThen(), Found, Busy, Depth + 1) ||
+          !reach(IE->getElse(), Found, Busy, Depth + 1))
+        return false;
+    } else if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+      if (!Cmp->isValue())
+        return false;
+      for (const auto &Arm : Cmp->getArms())
+        if (!reach(Arm.Body.get(), Found, Busy, Depth + 1))
+          return false;
+    } else if (dynamic_cast<const FuncCallExprAST *>(E) ||
+               dynamic_cast<const MethodCallExprAST *>(E)) {
+      const auto *FC = dynamic_cast<const FuncCallExprAST *>(E);
+      const CallParts C =
+          FC ? CallParts(*FC) : CallParts(*static_cast<const MethodCallExprAST *>(E));
+      if (!C.Target)
+        return false;
+      if (C.Receiver && isCollectionCall(C.Target)) {
+        Origins At;
+        if (!reach(C.Receiver, At, Busy, Depth + 1))
+          return false;
+        for (const auto &O : At)
+          Found.insert({O.first, O.second + SomewherePath});
+      } else {
+        const ReturnedFrom R = returnedFrom(C.Target->Decl);
+        Origins At;
+        if (R.Param.empty() || !isRefType(C.Target->ReturnType.get()) ||
+            !reach(C.operand(R.Param), At, Busy, Depth + 1))
+          return false;
+        for (const auto &O : At)
+          for (const auto &P : R.Paths)
+            Found.insert({O.first, O.second + P});
+      }
+    } else {
+      return false;
+    }
+    for (const auto &O : Found)
+      Out.insert({O.first, O.second + Path});
+    return true;
+  }
+  Origins reached(const ExprAST *E) {
+    Origins Out;
+    std::set<const VariableSymbol *> Busy;
+    if (!reach(E, Out, Busy))
+      Out.clear();
+    return Out;
+  }
+
+  // The parameter whose object the operand E is, or is an address inside; the
+  // address asked about is Below that.
+  void objectSource(const ExprAST *E, const std::string &Below, std::vector<Source> &Out) {
+    ReturnedFrom R, At;
+    if (!originOf(E, Scan, R))
+      return;
+    At.Param = R.Param;
+    for (const auto &P : R.Paths)
+      At.Paths.insert(P + Below);
+    if (staysInObject(paramType(At.Param), At))
+      for (const auto &P : At.Paths)
+        Out.push_back({At.Param, P, false});
+  }
+  // The references a by-value parameter brings in, at Below in the place E.
+  void valueSource(const ExprAST *E, const std::string &Below, std::vector<Source> &Out) {
+    const auto Place = valuePlaceOf(E);
+    if (!Place || !Place->Exact || !Place->Sym->IsParameter ||
+        Scan.Assigned.count(Place->Sym))
+      return;
+    std::vector<std::string> Refs;
+    collectRefPaths(Place->Type, "", Refs);
+    if (!Refs.empty())
+      Out.push_back({Place->Sym->Name, Place->Path + Below, true});
+  }
+  // The parameters whose reference the value E is, or holds.
+  void sources(const ExprAST *E, std::vector<Source> &Out) {
+    if (const auto *IE = dynamic_cast<const IfExprAST *>(E)) {
+      if (IE->getBranches().size() == 1 && IE->getElse()) {
+        sources(IE->getThen(), Out);
+        sources(IE->getElse(), Out);
+      }
+      return;
+    }
+    if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+      if (Cmp->isValue())
+        for (const auto &Arm : Cmp->getArms())
+          sources(Arm.Body.get(), Out);
+      return;
+    }
+    if (!E)
+      return;
+    if (valuePlaceOf(E))
+      valueSource(E, "", Out);
+    else if (isRefType(ReadModel().typeOf(E->getNodeID()).get()))
+      objectSource(E, "", Out);
+  }
+
+  void record(const Origins &Into, const std::string &Below, const std::vector<Source> &From,
+              const SourceLocation &Loc) {
+    for (const auto &D : Into)
+      for (const auto &S : From)
+        if (Result.Stores.size() < 64) {
+          Result.Stores.push_back(
+              {S.Param, S.Path, S.ByValue, D.first, D.second + Below, Loc});
+          ExitsAt.push_back(Exits);
+        }
+  }
+
+  void call(const CallParts &C, const SourceLocation &Loc) {
+    if (!C.Target || !C.Target->Decl || isCollectionCall(C.Target))
+      return;
+    const StoredFrom Callee = storedFrom(*C.Target);
+    for (const auto &S : Callee.Stores) {
+      const ExprAST *Into = C.operand(S.Into), *From = C.operand(S.From);
+      if (!From || (!Into && !S.Into.empty()))
+        continue;
+      std::vector<Source> Src;
+      if (S.ByValue)
+        valueSource(From, S.FromPath, Src);
+      else
+        objectSource(From, S.FromPath, Src);
+      if (!Src.empty())
+        record(Into ? reached(Into) : Origins{InPayload}, S.IntoPath, Src, Loc);
+    }
+  }
+
+public:
+  StoredFrom Result;
+
+  StoreScan(const ReturnScan &Scan, const std::vector<FunctionParam> &Params,
+            const ExprAST *Body)
+      : Scan(Scan), Params(Params) {
+    if (const auto *B = dynamic_cast<const BlockExprAST *>(Body))
+      for (const auto &S : B->getExpressions())
+        TopLevel.insert(S.get());
+  }
+  void visitFuncDef(FuncDefExprAST &) override {}
+  void visitReturn(ReturnExprAST &Node) override {
+    ASTChildWalker::visitReturn(Node);
+    ++Exits;
+  }
+  void visitTry(TryExprAST &Node) override {
+    ASTChildWalker::visitTry(Node);
+    ++Exits;
+  }
+  void visitAssignment(AssignmentExprAST &Node) override {
+    ASTChildWalker::visitAssignment(Node);
+    const ExprAST *LHS = Node.getLHS();
+    const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(LHS);
+    if (!AA && !dynamic_cast<const FieldAccessExprAST *>(LHS))
+      return;
+    const bool Overloaded = AA && sem::indexSetTarget(*AA);
+    if (Overloaded && !isCollectionCall(sem::indexSetTarget(*AA).get()))
+      return;
+    const Origins Into = reached(Overloaded ? AA->getBase() : LHS);
+    // A store every call makes last undoes the ones before it, unless the
+    // function may already have left.
+    if (!Overloaded && TopLevel.count(&Node) && Into.size() == 1 &&
+        Into.begin()->second.find_first_of("?[(") == std::string::npos) {
+      const auto &Place = *Into.begin();
+      for (size_t I = Result.Stores.size(); I-- > 0;)
+        if (ExitsAt[I] == Exits && Result.Stores[I].Into == Place.first &&
+            Result.Stores[I].IntoPath == Place.second) {
+          Result.Stores.erase(Result.Stores.begin() + I);
+          ExitsAt.erase(ExitsAt.begin() + I);
+        }
+      if (Exits == 0)
+        Result.Cleared.insert(Place);
+    }
+    std::vector<Source> From;
+    sources(Node.getRHS(), From);
+    record(Into, Overloaded ? KeptPath : "", From, Node.getLoc());
+  }
+  void visitFuncCall(FuncCallExprAST &Node) override {
+    ASTChildWalker::visitFuncCall(Node);
+    const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
+    if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct) {
+      std::vector<Source> From;
+      for (const auto &A : Node.getArgs())
+        sources(A.get(), From);
+      record({InPayload}, "", From, Node.getLoc());
+      return;
+    }
+    call(CallParts(Node), Node.getLoc());
+  }
+  void visitMethodCall(MethodCallExprAST &Node) override {
+    ASTChildWalker::visitMethodCall(Node);
+    if (!isCollectionMutatorCall(Node)) {
+      call(CallParts(Node), Node.getLoc());
+      return;
+    }
+    std::vector<Source> From;
+    for (const auto &A : Node.getArgs())
+      sources(A.get(), From);
+    if (!From.empty())
+      record(reached(Node.getBase()), KeptPath, From, Node.getLoc());
+  }
+};
+
+// A function that calls itself has no fact while it is being looked at: the
+// recursive call adds nothing, and the stores it makes itself still count.
+const StoredFrom &storedFrom(const ResolverFunctionSymbol &T) {
+  static const StoredFrom None;
+  const FuncDefExprAST *Decl = T.Decl;
+  AnalysisFacts *F = Facts();
+  if (!F || !Decl || !Decl->getBody())
+    return None;
+  auto [It, New] = F->Stored.emplace(Decl, StoredFrom());
+  if (!New)
+    return It->second;
+  auto *Body = const_cast<ExprAST *>(static_cast<const ExprAST *>(Decl->getBody()));
+  ReturnScan Scan;
+  Scan.visitChild(Body);
+  StoreScan Stores(Scan, T.Params, Body);
+  Stores.visitChild(Body);
+  return F->Stored[Decl] = std::move(Stores.Result);
 }
 
 // The operand of `&expr`, where `expr` is a (possibly nested) field access
@@ -2124,6 +2762,36 @@ std::optional<RefProvenance> classifyAddressOfProvenance(const ExprAST *E,
   return std::nullopt;
 }
 
+const TurfType *typeOfExpr(const ExprAST *E) {
+  return E ? ReadModel().typeOf(E->getNodeID()).get() : nullptr;
+}
+
+// Whether an element of the array E (a variable or field, or part of one) is
+// known to be, or to hold, a reference into this frame.
+bool arrayHoldsStack(const ExprAST *E, const ProvMap &Map) {
+  while (const auto *SE = dynamic_cast<const SliceExprAST *>(E))
+    E = SE->getBase();
+  if (const auto *AL = dynamic_cast<const ArrayLiteralExprAST *>(E)) {
+    for (const auto &El : AL->getElements())
+      if (isStackish(classifyProvenance(El.get(), Map)) || arrayHoldsStack(El.get(), Map))
+        return true;
+    return false;
+  }
+  const auto Place = valuePlaceOf(E);
+  if (!Place)
+    return isStoredViewOfRefs(typeOfExpr(E)) &&
+           isStackish(classifyProvenance(E, Map));
+  if (!Place->Exact)
+    return false;
+  for (auto It = Map.lower_bound({Place->Sym, Place->Path});
+       It != Map.end() && It->first.Sym == Place->Sym &&
+       It->first.Path.compare(0, Place->Path.size(), Place->Path) == 0;
+       ++It)
+    if (isStackish(It->second))
+      return true;
+  return false;
+}
+
 // Classifies the provenance of an arbitrary expression's VALUE, when that
 // value is itself reference-shaped (an &T/&?T/raw-pointer result, or an
 // unsized-array-to-ptr cast). Deliberately a small, closed set of shapes --
@@ -2144,14 +2812,14 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
   if (const auto *FC = dynamic_cast<const FuncCallExprAST *>(E)) {
     if (sem::isIntrinsic(*FC, BareIntrinsic::Heap))
       return RefProvenance::Heap; // FDN-001: always a fresh GC-heap block
-    // A function that returns one of its reference parameters unchanged
-    // (ResolverFunctionSymbol::ReturnsParam): the result is that argument.
-    // Otherwise it is long-lived when no argument reaches this frame
+    // A function that returns one of its reference parameters, or an address
+    // inside what it refers to (returnsIntoParam()): the result lives where
+    // that argument's object does. Otherwise it is long-lived when no argument reaches this frame
     // (callOutlivesFrame()), else Unknown.
     const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*FC);
-    if (T && T->ReturnsParam >= 0 &&
-        static_cast<size_t>(T->ReturnsParam) < FC->getArgs().size())
-      return classifyProvenance(FC->getArgs()[T->ReturnsParam].get(), Map);
+    if (const auto P = T ? returnsIntoParam(*T) : std::nullopt;
+        P && *P < FC->getArgs().size())
+      return referentProvenance(FC->getArgs()[*P].get(), Map);
     if (callOutlivesFrame(T, nullptr, FC->getArgs(), Map))
       return RefProvenance::Heap;
     return std::nullopt;
@@ -2162,13 +2830,15 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
     // UFCS function's first parameter), the call's arguments the rest.
     const ResolverFunctionSymbol *T = sem::getResolvedCallTarget(*MC);
     if (!T)
-      return std::nullopt;
-    if (T->ReturnsParam == 0)
-      return classifyProvenance(MC->getBase(), Map);
-    if (T->ReturnsParam > 0) {
-      size_t I = static_cast<size_t>(T->ReturnsParam) - 1;
-      if (I < MC->getArgs().size())
-        return classifyProvenance(MC->getArgs()[I].get(), Map);
+      // `arr.copy()` is a new array on the GC heap, holding what `arr` holds.
+      return MC->getMethod() == "copy" && arrayHoldsStack(MC->getBase(), Map)
+                 ? std::optional<RefProvenance>(RefProvenance::Stack)
+                 : std::nullopt;
+    if (const auto P = returnsIntoParam(*T)) {
+      if (*P == 0)
+        return referentProvenance(MC->getBase(), Map);
+      if (*P - 1 < MC->getArgs().size())
+        return referentProvenance(MC->getArgs()[*P - 1].get(), Map);
       return std::nullopt;
     }
     // A stdlib collection returns an element, which lives in its heap
@@ -2207,6 +2877,12 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
       return BaseProv;
     return std::nullopt;
   }
+
+  // Part of a `Slice<&T>` holds the elements the whole one does.
+  if (const auto *SE = dynamic_cast<const SliceExprAST *>(E))
+    return isStoredViewOfRefs(typeOfExpr(SE->getBase()))
+               ? classifyProvenance(SE->getBase(), Map)
+               : std::nullopt;
 
   if (const auto *CE = dynamic_cast<const CastExprAST *>(E)) {
     std::optional<RefProvenance> Inner = classifyProvenance(CE->getOperand(), Map);
@@ -2253,6 +2929,18 @@ std::optional<RefProvenance> classifyProvenance(const ExprAST *E,
                              B.value_or(RefProvenance::Unknown)));
     }
     return std::nullopt;
+  }
+  // `compare x { 0 => &a, _ => &b }`: its value is one of the arms' values.
+  if (const auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+    if (!Cmp->isValue() || Cmp->getArms().empty())
+      return std::nullopt;
+    std::optional<RefProvenance> All;
+    for (const auto &Arm : Cmp->getArms()) {
+      const RefProvenance P =
+          classifyProvenance(Arm.Body.get(), Map).value_or(RefProvenance::Unknown);
+      All = All ? mergeProv(*All, P) : P;
+    }
+    return known(*All);
   }
 
   return std::nullopt;
@@ -2376,6 +3064,16 @@ class EscapeCheckVisitor : public ASTChildWalker {
           Loc, SinkDescription + " inside a struct or array").raise();
   }
 
+  // A reference to a longer-lived object in which a call stored one into this
+  // frame, leaving by a `return` or into an object the caller has.
+  void flagIfObjectHoldsStack(const ExprAST *E, SourceLocation Loc,
+                              const std::string &SinkDescription) {
+    if (DoReport && objectHoldsStack(E))
+      DanglingReferenceEscapeError(E->hasSpan() ? E->getSpan() : Loc,
+                                   SinkDescription + " inside an object it was stored in")
+          .raise();
+  }
+
   // What a value of type T, computed by RHS, stores at each reference path
   // below it: {"", P} for a reference itself, {".head", P} for a struct...
   // Empty when nothing is known (a call's result, a default).
@@ -2431,11 +3129,169 @@ class EscapeCheckVisitor : public ASTChildWalker {
   }
 
   void setHandle(const VariableSymbol *Sym, const ExprAST *RHS) {
-    Map[{Sym, ""}] = classifyProvenance(RHS, Map).value_or(RefProvenance::Unknown);
+    const RefProvenance P = classifyProvenance(RHS, Map).value_or(RefProvenance::Unknown);
+    // What calls stored in the object goes with the reference to it.
+    std::vector<std::pair<std::string, RefProvenance>> Held;
+    if (const VariableSymbol *From = handleOf(RHS))
+      for (auto It = Map.upper_bound({From, ""}); It != Map.end() && It->first.Sym == From; ++It)
+        Held.push_back({It->first.Path, It->second});
+    forget(Sym, ".");
+    forget(Sym, "[");
+    Map[{Sym, ""}] = P;
+    for (const auto &H : Held)
+      Map[{Sym, H.first}] = H.second;
+  }
+
+  // ── What a call stores (StoredFrom) ──
+  // A callee's store into an object of this frame, or into one on the heap
+  // that only this frame may know, is not an escape yet. It is kept as a place
+  // of the variable, below a handle as well as inside a value, and is one when
+  // that variable leaves.
+  static const VariableSymbol *handleOf(const ExprAST *E) {
+    while (const auto *CE = dynamic_cast<const CastExprAST *>(E))
+      E = CE->getOperand();
+    const auto *VE = dynamic_cast<const VariableExprAST *>(E);
+    const VariableSymbol *Sym = VE ? sem::getResolvedSymbol(*VE) : nullptr;
+    return isTrackableHandle(Sym) && isRefType(Sym->Type.get()) ? Sym : nullptr;
+  }
+  void forget(const VariableSymbol *Sym, const std::string &Path) {
+    for (auto It = Map.lower_bound({Sym, Path});
+         It != Map.end() && It->first.Sym == Sym &&
+         It->first.Path.compare(0, Path.size(), Path) == 0;)
+      It = Map.erase(It);
+  }
+  bool objectHoldsStack(const ExprAST *E) {
+    if (const VariableSymbol *Sym = handleOf(E))
+      for (auto It = Map.upper_bound({Sym, ""}); It != Map.end() && It->first.Sym == Sym; ++It)
+        if (isStackish(It->second))
+          return true;
+    return false;
+  }
+
+  // Where Path below the object the operand E refers to is: a place of the
+  // variable E names, as exactly as the types allow. Across is set when the
+  // path goes on through a reference stored at that place.
+  std::optional<PlaceKey> placeBelow(const ExprAST *E, const std::string &Path, bool &Across) {
+    Across = false;
+    if (const auto *AO = dynamic_cast<const AddressOfExprAST *>(E))
+      E = AO->getOperand();
+    PlaceKey K{nullptr, ""};
+    const TurfType *T = nullptr;
+    if (auto Place = valuePlaceOf(E)) {
+      if (!Place->Exact)
+        return std::nullopt;
+      K = {Place->Sym, Place->Path};
+      T = Place->Type;
+    } else if (const VariableSymbol *Sym = handleOf(E)) {
+      K.Sym = Sym;
+      T = static_cast<const TurfPointerType *>(Sym->Type.get())->getPointee().get();
+    } else {
+      return std::nullopt;
+    }
+    for (const auto &Seg : pathSegments(Path)) {
+      if (isRefType(T)) {
+        Across = true;
+        return K;
+      }
+      T = stepType(T, Seg);
+      if (!T || Seg == "[*]") {
+        K.Path += KeptPath;
+        return K;
+      }
+      K.Path += Seg;
+    }
+    return K;
+  }
+
+  void applyStores(const CallParts &C, SourceLocation Loc) {
+    if (!C.Target || !C.Target->Decl || isCollectionCall(C.Target))
+      return;
+    const StoredFrom Callee = storedFrom(*C.Target);
+    bool Across = false;
+    // Read before anything changes: the arguments are what the call was given.
+    std::vector<const StoredParam *> Local;
+    for (const auto &S : Callee.Stores) {
+      const ExprAST *From = C.operand(S.From);
+      if (!From)
+        continue;
+      bool Stack = false;
+      if (S.ByValue) {
+        if (auto Place = valuePlaceOf(From); Place && Place->Exact)
+          for (auto It = Map.lower_bound({Place->Sym, Place->Path + S.FromPath});
+               It != Map.end() && It->first.Sym == Place->Sym &&
+               It->first.Path.compare(0, Place->Path.size() + S.FromPath.size(),
+                                      Place->Path + S.FromPath) == 0;
+               ++It)
+            Stack = Stack || isStackish(It->second);
+      } else {
+        Stack = isStackish(referentProvenance(From, Map));
+      }
+      if (Stack)
+        Local.push_back(&S);
+    }
+    for (const auto &Place : Callee.Cleared)
+      if (auto K = placeBelow(C.operand(Place.first), Place.second, Across); K && !Across)
+        forget(K->Sym, K->Path);
+    for (const StoredParam *S : Local) {
+      if (S->Into.empty()) {
+        const ExprAST *From = C.operand(S->From);
+        if (DoReport)
+          DanglingReferenceEscapeError(From->hasSpan() ? From->getSpan() : Loc,
+                                       "stored by `" + C.Name + "` in an enum's payload")
+              .withRelated(S->Loc, "stored here")
+              .raise();
+        continue;
+      }
+      const ExprAST *Into = C.operand(S->Into);
+      auto Where = referentProvenance(Into, Map);
+      auto K = placeBelow(Into, S->IntoPath, Across);
+      if (Where != RefProvenance::Param && K && Across) {
+        // Stored in what a reference inside a value of this frame refers to.
+        if (isStackish(Where))
+          Where = getPlace(Map, *K);
+        K->Path += KeptPath;
+        if (Where != RefProvenance::Param && Where != RefProvenance::Heap)
+          continue;
+      }
+      if (Where == RefProvenance::Param) {
+        if (!DoReport)
+          continue;
+        const ExprAST *From = C.operand(S->From);
+        DanglingReferenceEscapeError(From->hasSpan() ? From->getSpan() : Loc,
+                                     "stored by `" + C.Name +
+                                         "` in an object that outlives this function")
+            .withRelated(S->Loc, "stored here")
+            .raise();
+      } else if (K && (Where == RefProvenance::Heap || isStackish(Where))) {
+        Map[*K] = RefProvenance::MayStack;
+      }
+    }
   }
 
 public:
   EscapeCheckVisitor(ProvMap &Map, bool DoReport) : Map(Map), DoReport(DoReport) {}
+
+  // A loop over a collection reads it through a hidden reference, taken once
+  // on the way in (`seq`, F-2): it refers to the iterable, or to a temporary
+  // of this frame when the loop walks a call's result or a map's `keys()`.
+  void enterForEach(const ForEachExprAST &Node) {
+    const auto *Get = dynamic_cast<const MethodCallExprAST *>(Node.GetCall.get());
+    if (!Get || !sem::getResolvedCallTarget(*Get))
+      return; // an array or a string
+    const auto *Seq = dynamic_cast<const VariableExprAST *>(Get->getBase());
+    const auto *Keys = dynamic_cast<const MethodCallExprAST *>(Node.KeysCall.get());
+    const bool ByKey = Keys && sem::getResolvedCallTarget(*Keys);
+    if (const VariableSymbol *Sym = Seq ? sem::getResolvedSymbol(*Seq) : nullptr)
+      Map[{Sym, ""}] = referentProvenance(ByKey ? Keys : Node.getIterable(), Map)
+                           .value_or(RefProvenance::Unknown);
+  }
+  // Each pass starts with `value = seq.get(i)`.
+  void bindForEach(const ForEachExprAST &Node) {
+    const auto *Get = dynamic_cast<const MethodCallExprAST *>(Node.GetCall.get());
+    const VariableSymbol *Sym = sem::resolvedValueVar(Node).get();
+    if (Get && sem::getResolvedCallTarget(*Get) && isTrackableHandle(Sym))
+      setHandle(Sym, Get);
+  }
 
   void visitVarDecl(VarDeclExprAST &Node) override {
     recurse(Node.getInitializer());
@@ -2488,6 +3344,16 @@ public:
       if (BaseProv == RefProvenance::Param || BaseProv == RefProvenance::Heap)
         flagIfStack(Node.getRHS(), Node.getLoc(),
                     "stored into a field that outlives this function");
+      if (BaseProv == RefProvenance::Param)
+        flagIfObjectHoldsStack(Node.getRHS(), Node.getLoc(),
+                               "stored into a field that outlives this function");
+      // The field no longer holds what a call stored there.
+      std::string Path;
+      const ExprAST *Root = FA;
+      for (; const auto *F = dynamic_cast<const FieldAccessExprAST *>(Root); Root = F->getBase())
+        Path = "." + F->getFieldName() + Path;
+      if (const VariableSymbol *Sym = handleOf(Root))
+        forget(Sym, Path);
       return;
     }
     if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(Node.getLHS())) {
@@ -2511,6 +3377,12 @@ public:
       if (BaseProv == RefProvenance::Param || BaseProv == RefProvenance::Heap)
         flagIfStack(Node.getRHS(), Node.getLoc(),
                     "stored into an array that outlives this function");
+      // A local `Slice<&T>` given a reference into this frame holds one from
+      // here on: returning or storing the slice is then the escape.
+      else if (const auto *VE = dynamic_cast<const VariableExprAST *>(AA->getBase()))
+        if (const VariableSymbol *Sym = sem::getResolvedSymbol(*VE);
+            Sym && isStoredViewOfRefs(Sym->Type.get()) && holdsStack(Node.getRHS()))
+          Map[{Sym, ""}] = RefProvenance::Stack;
       return;
     }
     if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
@@ -2527,13 +3399,16 @@ public:
   }
   void visitReturn(ReturnExprAST &Node) override {
     recurse(Node.getVal());
-    if (Node.getVal())
+    if (Node.getVal()) {
       flagIfStack(Node.getVal(), Node.getLoc(), "returned");
+      flagIfObjectHoldsStack(Node.getVal(), Node.getLoc(), "returned");
+    }
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
     recurse(Node.getCallee());
     for (const auto &A : Node.getArgs())
       recurse(A.get());
+    applyStores(CallParts(Node), Node.getLoc());
     // Sink: heap()'s own operand -- a Stack reference (heap(&local)), or a
     // struct or array value holding one at a tracked path (`heap(m)` after
     // `m.next = &n`; flagIfStack() looks inside, 2026-10-12).
@@ -2550,6 +3425,11 @@ public:
       if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::ErrorVariantConstruct)
         for (const auto &A : Node.getArgs())
           flagIfStack(A.get(), Node.getLoc(), "stored in an error payload");
+      // An enum's payload is a heap block too, and the value goes wherever
+      // the program sends it (F-14b).
+      if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct)
+        for (const auto &A : Node.getArgs())
+          flagIfStack(A.get(), Node.getLoc(), "stored in an enum's payload");
     }
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
@@ -2560,6 +3440,7 @@ public:
       for (const auto &A : Node.getArgs())
         flagIfStack(A.get(), Node.getLoc(), "pushed into a collection");
     }
+    applyStores(CallParts(Node), Node.getLoc());
   }
   // A `defer` nested inside one CFG statement (a `recover run { }` block's
   // own): the CFG does not split that statement, so where the deferred
@@ -2689,12 +3570,16 @@ void EscapePass::runOnCFG(CFG &Cfg) {
   // where it is written, does nothing yet.
   auto computeOut = [&](size_t b, bool DoReport) {
     ProvMap Cur = IN[b];
+    if (const ForEachExprAST *Loop = Blocks[b]->ForEachBound)
+      EscapeCheckVisitor(Cur, DoReport).bindForEach(*Loop);
     for (ExprAST *Stmt : Blocks[b]->getStatementsWithDeferredRuns()) {
       if (!Stmt || dynamic_cast<DeferExprAST *>(Stmt))
         continue;
       EscapeCheckVisitor V(Cur, DoReport);
       const_cast<ExprAST *>(static_cast<const ExprAST *>(Stmt))->accept(V);
     }
+    if (const ForEachExprAST *Loop = Blocks[b]->ForEachEntered)
+      EscapeCheckVisitor(Cur, DoReport).enterForEach(*Loop);
     OUT[b] = std::move(Cur);
   };
 

@@ -119,12 +119,17 @@ Value *CodegenSliceArgument(ExprAST *Arg) {
 // already refused the ranges it can prove wrong (E143). The result is
 // `{ data + start, end - start }`: no element is copied.
 Value *SliceExprAST::codegen() {
-  Value *BaseSlice = CodegenSliceArgument(Base.get());
+  // A raw `T*` has no length: both bounds are written, and only
+  // 0 <= start <= end is checked (TypeChecker::visitSlice()).
+  const TurfType *BaseTy = getExprType(Base.get());
+  const auto *RawPtr = dynamic_cast<const TurfPointerType *>(BaseTy);
+  Value *BaseSlice = RawPtr ? Base->codegen() : CodegenSliceArgument(Base.get());
   if (!BaseSlice)
     return nullptr;
   Type *I64 = Type::getInt64Ty(*TheContext);
-  Value *Data = Builder->CreateExtractValue(BaseSlice, 0, "slice.base");
-  Value *Len = Builder->CreateExtractValue(BaseSlice, 1, "slice.baselen");
+  Value *Data = RawPtr ? BaseSlice : Builder->CreateExtractValue(BaseSlice, 0, "slice.base");
+  Value *Len = RawPtr ? ConstantInt::get(I64, INT64_MAX)
+                      : Builder->CreateExtractValue(BaseSlice, 1, "slice.baselen");
   Value *Zero = ConstantInt::get(I64, 0);
 
   auto Bound = [&](ExprAST *E, Value *Default, const char *Name) -> Value * {
@@ -134,6 +139,8 @@ Value *SliceExprAST::codegen() {
     if (!V)
       return nullptr;
     V = CastToType(V, TurfInt(), Name, Loc);
+    if (RawPtr)
+      return V;
     Value *IsNeg = Builder->CreateICmpSLT(V, Zero, "slice.isneg");
     return Builder->CreateSelect(IsNeg, Builder->CreateAdd(V, Len), V, Name);
   };
@@ -164,8 +171,8 @@ Value *SliceExprAST::codegen() {
   TheFunction->insert(TheFunction->end(), OkBB);
   Builder->SetInsertPoint(OkBB);
 
-  const auto *ArrTy = dynamic_cast<const ::ArrayType *>(getExprType(Base.get()));
-  Type *ElemTy = getLLVMType(ArrTy->getElementType());
+  const auto *ArrTy = dynamic_cast<const ::ArrayType *>(BaseTy);
+  Type *ElemTy = getLLVMType(RawPtr ? RawPtr->getPointee().get() : ArrTy->getElementType());
   Value *NewData = Builder->CreateInBoundsGEP(ElemTy, Data, StartV, "slice.data");
   Value *Result = Builder->CreateInsertValue(PoisonValue::get(getSliceLLVMType()),
                                              NewData, 0);
@@ -187,9 +194,21 @@ static bool typeHoldsString(const TurfType *T, int Depth = 0) {
     return true;
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(T))
     return AT->getSize() > 0 && typeHoldsString(AT->getElementType(), Depth + 1);
+  TurfTypePtr Registered;
+  if (Symbols() && dynamic_cast<const NamedType *>(T)) {
+    Registered = Symbols()->LookupType(T->getName());
+    if (Registered)
+      T = Registered.get();
+  }
+  // An enum with payloads stored inline is its first variant when zero.
+  if (T->isPayloadEnum()) {
+    if (!getLLVMType(T)->isPointerTy())
+      for (const auto &F : static_cast<const TurfVariantType *>(T)->getVariantInfos().front().Fields)
+        if (typeHoldsString(F.Type.get(), Depth + 1))
+          return true;
+    return false;
+  }
   const auto *ST = dynamic_cast<const TurfStructType *>(T);
-  if (!ST && Symbols() && dynamic_cast<const NamedType *>(T))
-    ST = dynamic_cast<const TurfStructType *>(Symbols()->LookupType(T->getName()).get());
   if (!ST)
     return false;
   for (const auto &F : ST->getFields())
@@ -269,8 +288,24 @@ Value *ArrayDeclExprAST::codegen() {
     Builder->SetInsertPoint(DoneBB);
   }
 
-  // If we have an initializer list, store each element
-  if (InitExpr) {
+  if (RangeStart) {
+    // `= 1..100`: a loop, so a big range costs no code size.
+    Type *I64 = Type::getInt64Ty(*TheContext);
+    BasicBlock *PreBB = Builder->GetInsertBlock();
+    BasicBlock *LoopBB = BasicBlock::Create(*TheContext, "arrrange", TheFunction);
+    BasicBlock *DoneBB = BasicBlock::Create(*TheContext, "arrrange.done", TheFunction);
+    Builder->CreateBr(LoopBB);
+    Builder->SetInsertPoint(LoopBB);
+    PHINode *I = Builder->CreatePHI(I64, 2, "arrrange.i");
+    I->addIncoming(ConstantInt::get(I64, 0), PreBB);
+    Value *Indices[] = {ConstantInt::get(I64, 0), I};
+    Builder->CreateStore(Builder->CreateAdd(I, ConstantInt::getSigned(I64, *RangeStart), "arrrange.val"),
+                         Builder->CreateInBoundsGEP(ArrTy, Alloca, Indices, "arrrange.elem"));
+    Value *Next = Builder->CreateAdd(I, ConstantInt::get(I64, 1), "arrrange.next");
+    I->addIncoming(Next, LoopBB);
+    Builder->CreateCondBr(Builder->CreateICmpULT(Next, ConstantInt::get(I64, Size)), LoopBB, DoneBB);
+    Builder->SetInsertPoint(DoneBB);
+  } else if (InitExpr) { // otherwise a list's elements are stored one by one
     Value *RHSVal = InitExpr->codegen();
     if (!RHSVal)
       return nullptr;

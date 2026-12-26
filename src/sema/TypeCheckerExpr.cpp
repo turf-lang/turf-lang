@@ -13,6 +13,7 @@
 #include "frontend/Parser.h" // IsLibStdWarningLocation
 #include "sema/Monomorphize.h"
 #include "sema/Decisions.h"
+#include "sema/PatternCoverage.h"
 #include "sema/NullablePlace.h"
 #include "sema/TypeChecker.h"
 #include "analysis/AnalysisFacts.h"
@@ -288,6 +289,10 @@ void TypeChecker::visitVariable(VariableExprAST &Node) {
   //     function's own signature.
   if (sem::resolvedFunctionRef(Node)) {
     typeCaptureReads(Node);
+    if (!inferLambdaSignature(Node)) {
+      setType(&Node, nullptr);
+      return;
+    }
     if (!sem::resolvedFunctionRef(Node)->TypeParams.empty()) {
       typeGenericFunctionValue(Node);
       return;
@@ -327,7 +332,7 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
     Read->accept(*this);
 #ifndef TYPECHECKER_NO_ERRORS
     const TurfTypePtr T = getType(Read.get());
-    if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->getSize() < 0)
+    if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->isBorrowedView())
       StackReferenceCaptureError(SpanLabels::spanOf(&Node, Node.getLoc()), Read->getName(),
                                  /*IsView=*/true)
           .withRelated(toSourceLocation(sem::resolvedSymbol(*Read)->DeclLoc), "declared here")
@@ -1781,6 +1786,40 @@ void TypeChecker::visitCast(CastExprAST &Node) {
 
 // ─── Compare / Matches / Done ─────────────────────────────────────────────────
 
+TurfTypePtr TypeChecker::compareValueType(const CompareExprAST &Node) {
+  TurfTypePtr Ty;
+  const ExprAST *First = nullptr;
+  for (const auto &Arm : Node.getArms()) {
+    const TurfTypePtr ArmTy = getType(Arm.Body.get());
+    if (!ArmTy)
+      return TurfVoid(); // already reported
+    if (!Ty) {
+      Ty = ArmTy;
+      First = Arm.Body.get();
+      continue;
+    }
+    if (Ty->getName() == ArmTy->getName())
+      continue;
+    const auto *A = dynamic_cast<const ArrayType *>(Ty.get());
+    const auto *B = dynamic_cast<const ArrayType *>(ArmTy.get());
+    if (A && B && A->getSize() < 0 && B->getSize() < 0 &&
+        A->getElementType()->isEquivalent(B->getElementType())) {
+      // A `Slice<T>` in one arm and a `T[]` in another: a `T[]`, as `give` has it.
+      if (!A->isBorrowedView())
+        Ty = ArmTy;
+      continue;
+    }
+    reportError(SpanLabels::spanOf(Arm.Body.get(), Arm.Loc), ErrCode::TypeMismatch,
+                "The arms of this `compare` have different types: the first is " +
+                    SpanLabels::aType(Ty.get()) + " and this one is " +
+                    SpanLabels::aType(ArmTy.get()) + ".",
+                {{SpanLabels::spanOf(First, Node.getLoc()), "the first arm's value"}},
+                "Give every arm the same type, converting one with `to` where they differ.");
+    return TurfVoid();
+  }
+  return Ty ? Ty : TurfVoid();
+}
+
 void TypeChecker::visitCompare(CompareExprAST &Node) {
   // 1. Type-check the subject expression
   check(Node.getSubjectMut());
@@ -1857,6 +1896,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   // of a declared error type (LEC-004) it also holds the variants covered by
   // a variant pattern whose every field pattern is irrefutable.
   std::set<std::string> CoveredValues;
+  PatternCoverage Coverage(SubjectTy);
 
   // The one raw pointer a pattern may look through is `self` (never null;
   // field access exempts it the same way).
@@ -1896,7 +1936,10 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
       const bool IsDestructuring =
           dynamic_cast<WildcardPatternExprAST *>(PatExpr.get()) ||
           dynamic_cast<StructPatternExprAST *>(PatExpr.get()) ||
-          dynamic_cast<ErrorVariantPatternExprAST *>(PatExpr.get());
+          dynamic_cast<ErrorVariantPatternExprAST *>(PatExpr.get()) ||
+          dynamic_cast<RangePatternExprAST *>(PatExpr.get()) ||
+          dynamic_cast<OrPatternExprAST *>(PatExpr.get());
+      bool ReportedDuplicate = false;
 
       if (IsDestructuring) {
         const bool Irrefutable =
@@ -1904,6 +1947,8 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
         if (Irrefutable && !Guard && !ArmCatchAllLoc) {
           if (auto *W = dynamic_cast<WildcardPatternExprAST *>(PatExpr.get()))
             ArmCatchAllLoc = W->getLoc();
+          else if (auto *Or = dynamic_cast<OrPatternExprAST *>(PatExpr.get()))
+            ArmCatchAllLoc = Or->getLoc();
           else
             ArmCatchAllLoc = static_cast<StructPatternExprAST *>(PatExpr.get())->getLoc();
         }
@@ -1914,6 +1959,14 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
             EV && !Guard && sem::fact(*EV, SemanticModel::Fact::FieldsIrrefutable))
           if (const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead()))
             CoveredValues.insert(Head->getRightName());
+      } else if (SubjectTy && SubjectTy->isPayloadEnum()) {
+        check(PatExpr.get());
+        InvalidPatternError(SpanLabels::spanOf(PatExpr.get(), Arm.Loc),
+                            "I cannot match `" + TypeIdentity::bareName(SubjectTypeName) +
+                                "` against a value, because its variants carry fields.",
+                            "Name a variant and what to do with its fields, e.g. `" +
+                                TypeIdentity::bareName(SubjectTypeName) + "::V(..)`.")
+            .raise();
       } else {
       check(PatExpr.get());
       TurfTypePtr PatTy = getType(PatExpr.get());
@@ -1955,6 +2008,7 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
       // unguarded one is a duplicate -- and only an unguarded one is
       // remembered for the next header to collide with.
       if (PatternKey && !Guard && !SeenPatternKeys.insert(*PatternKey).second) {
+        ReportedDuplicate = true;
         reportError(Arm.Loc, ErrCode::DuplicateMatchArm,
                     "An earlier arm of this `compare` already matches this "
                     "pattern, so this arm never runs.",
@@ -1972,6 +2026,17 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
           CoveredValues.insert(BL->getVal() ? "true" : "false");
       }
       } // original equality pattern
+
+      // A header the ones above it cover between them (`1..10` and then `5`).
+      // One behind a catch-all, or equal to an earlier one, is reported as that.
+      if (!CatchAllLoc && !ArmCatchAllLoc && !ReportedDuplicate &&
+          Coverage.covers(PatExpr.get())) {
+        const SourceLocation At = SpanLabels::spanOf(PatExpr.get(), Arm.Loc);
+        if (FirstWarningAt("unreachable-arm", At))
+          UnreachableArmWarning(At, "This pattern").emit();
+      }
+      if (!Guard)
+        Coverage.add(PatExpr.get());
 
       // A guard is a plain condition, evaluated with the header's bindings in
       // scope. Checked after the pattern so those bindings have their types.
@@ -2055,8 +2120,26 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
 
   bool Covered = false;
   if (!Node.getOtherBody()) {
-    if (CatchAllLoc) {
+    if (CatchAllLoc || Coverage.missing().empty()) {
       Covered = true;
+    } else if (Node.isValue()) {
+      const std::vector<std::string> Missing = Coverage.missing();
+      NonExhaustiveCompareError(
+          Node.getLoc(), SubjectTypeName, Missing,
+          Missing[0] == "_"
+              ? "End it with `_ => value` for every value the other arms leave."
+              : "Add an arm for each, such as `" + Missing[0] +
+                    " => value`, or `_ => value` for the rest. An arm with a guard does "
+                    "not count: its guard may be false.")
+          .raise();
+    } else if (SubjectTy && SubjectTy->isPayloadEnum()) {
+      NonExhaustiveCompareError(
+          Node.getLoc(), "enum comparison", TypeIdentity::bareName(SubjectTy->getName()),
+          "Missing variants:", Coverage.missing(),
+          "Add an arm for each missing variant, or `otherwise:` (or `matches _:`) for the "
+          "rest. `V(..)` covers a variant whatever its fields hold; a guarded arm does not "
+          "count, and neither does one whose field pattern can fail to match.")
+          .raise();
     } else if (ET) {
       std::vector<std::string> Missing;
       for (const auto &V : ET->getVariants())
@@ -2118,5 +2201,5 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   sem::setFact(Node, SemanticModel::Fact::Exhaustive, Covered);
 
   // 5. Empty compare{} warning was already emitted by the Parser
-  setType(&Node, TurfVoid());
+  setType(&Node, Node.isValue() ? compareValueType(Node) : TurfVoid());
 }

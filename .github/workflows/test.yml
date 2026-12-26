@@ -317,6 +317,11 @@ jobs:
       # a block that now compiles fails here too.
       - name: "Reference-doc examples compile (REL-004 / REL-006)"
         run: python3 scripts/check/doc_examples.py -v
+      # #277: every `#anchor` in a docs/ link must name a heading (or an
+      # explicit <a id>) that exists. check_doc_links.sh only checks the file,
+      # so a renamed heading left links jumping to the top of the page.
+      - name: "Doc link anchors resolve (#277)"
+        run: python3 scripts/check/doc_anchors.py
 
       # OPT-001 (docs/development/changes/OPT-001.md, INV-OPT-1): optimization
       # levels must never change a program's observable behaviour. The default

@@ -1,25 +1,23 @@
-You tried to for-each over something that isn't an array
+`for` cannot walk over this
 
-Turf's `for value in something { ... }` loop only knows how to walk over one kind of thing: a real, built-in array (`int[3]`, `string[10]`, and so on). If `something` is a plain number, a struct, a `List<T>`, or anything else, the compiler stops you here instead of trying to guess what you meant.
+`for x in something { ... }` goes through the items of something that has items: an array, a string, a collection such as `List`, `Set`, `Stack`, `Queue` or `Map`, or a range.
 
-    mut nums: int[3] = [1, 2, 3];
-    for value in nums {
-        io::printline(value to string);
+    immut scores: int[3] = [90, 72, 85];
+    for score in scores {
+        printline(score);
     }
 
-If you try it on something that isn't an array:
+Here there is nothing to go through:
 
-    mut n: int = 5;
-    for value in n {
-        io::printline(value to string);
+    immut n: int = 5;
+    for x in n {
+        printline(x);
     }
 
-`n` is just a single number -- there's nothing to loop "over". Turf tells you exactly what type it found where an array was expected.
+`n` is one number. If you meant to count, write a range. This prints 0, 1, 2, 3, 4:
 
-If what you actually have is a `List<T>` (or another collection type) rather than a fixed-size array, for-each doesn't support it directly yet -- drive a regular counting loop off the list's own `.length()` instead, and access elements through the list's own methods:
-
-    for i in 0..my_list.length() step i += 1 {
-        // work with my_list here using its own methods
+    for i in 0..n {
+        printline(i);
     }
 
-Once the thing after `in` is a genuine array, the for-each loop works exactly as expected. This is a quick fix once you know the rule: for-each is specifically for Turf's fixed-size arrays.
+A struct of your own works too, once it has the two methods `for` calls: `length(): int`, and `get(i: int)` returning the item at position `i`.

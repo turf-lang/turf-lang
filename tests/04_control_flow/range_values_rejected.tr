@@ -1,0 +1,16 @@
+// #402: what a range used as a value cannot hold.
+
+@test(compile_error, E066, "A range used as a value counts in `int`s, and this one goes from `double` to `double`.")
+fn no_double_ranges(): void {
+    immut r = 0.0..1.0;
+}
+
+@test(compile_error, E066, "A range used as a value counts in `int`s")
+fn no_bool_ranges(): void {
+    immut r = false..true;
+}
+
+@test(compile_error, E004, "from a range: a range holds `int`s.")
+fn no_double_array_from_a_range(): void {
+    immut a: double[] = 1..4;
+}

@@ -863,6 +863,16 @@ private:
   /// that hold the TurfUserErrorType (this Resolver's and Symbols()).
   void registerResolvedPayloads(const ErrorDeclExprAST &Decl,
                                 std::vector<ErrorVariantInfo> Variants);
+  void registerResolvedPayloads(const EnumDeclExprAST &Decl,
+                                std::vector<ErrorVariantInfo> Variants);
+  /// Registers an enum as the kind it is, one with payloads or one without.
+  std::optional<ResolverSourceLocation> registerEnum(const EnumDeclExprAST &Enum,
+                                                     const std::string &Module);
+  /// The variants of @p TypeName with each field's type resolved and checked
+  /// (visitErrorDecl(), visitEnumDecl()).
+  std::vector<ErrorVariantInfo> checkPayloads(const std::string &TypeName,
+                                              const std::vector<WrittenErrorVariant> &Written,
+                                              bool Registered, bool IsPublic, bool IsError);
 
   /// `Left` of a `[Q::]Left::Right` expression, as a TypeIdentity, if it
   /// names a type -- rewriting the node's LeftName to that identity in

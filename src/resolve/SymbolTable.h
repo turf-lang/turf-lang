@@ -288,7 +288,6 @@ public:
 SymbolTable *Symbols();
 
 class StructDeclExprAST;
-class ErrorDeclExprAST;
 // A struct declaration's fields with their types resolved: its registered
 // TurfStructType's, the one copy of them (F-S3), which the Resolver builds
 // with every spelling resolved and a generic struct's own type parameters as
@@ -298,10 +297,6 @@ class ErrorDeclExprAST;
 // registered), the types the SemanticModel records for it, field by field;
 // with none of those either, the syntax lowered unresolved (lowerSyntax()).
 std::vector<StructField> resolvedFieldsOf(const StructDeclExprAST &Decl);
-// An error declaration's variants with their payload types resolved, the
-// same way: the registered TurfUserErrorType's
-// (Resolver::registerResolvedPayloads()).
-std::vector<ErrorVariantInfo> resolvedVariantsOf(const ErrorDeclExprAST &Decl);
 
 // Makes `Table` the current symbol table (Symbols()) for this scope's
 // lifetime and puts the previous one back after, the way ParserScope does for

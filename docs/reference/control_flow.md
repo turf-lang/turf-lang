@@ -3,7 +3,7 @@
 Reference for TurfLang's control-flow constructs:
 
 - choosing: [`if` / `elseif` / `else`](#if--elseif--else), the [`give` / `otherwise` ternary](#the-give--otherwise-ternary), and [`compare` / `matches`](#compare--matches) with its [pattern language](#patterns);
-- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form) or an [array](#for-each-form);
+- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form), or an [array, a string or a collection](#for-for-each-form);
 - leaving early: [`break` / `continue`](#break-and-continue) and [`defer`](#defer);
 - and how all of these meet [error values](#control-flow-and-error-values).
 
@@ -287,7 +287,7 @@ fn main(): int {
 }
 ```
 
-The `(index, value)` pair form belongs to [for-each](#for-each-form); on a range it is error E120 (`` I cannot use the `(index, value)` form in a range-based `for` loop ``).
+The `(index, value)` pair form belongs to [for-each](#for-for-each-form); on a range it is error E120 (`` I cannot use the `(index, value)` form in a range-based `for` loop ``).
 
 <!-- doc-example: fails E120 -->
 ```turflang
@@ -420,41 +420,130 @@ fn main(): int {
 - Each iteration reads the byte as it is then, so a byte the body changes before the loop reaches it is seen changed. If the body writes a `'\0'` that the loop then reaches, the string has become shorter than the loop's position, and the read panics with `String index out of bounds`, as `s[i]` would.
 - The bytes are bytes: a string holding UTF-8 text gives one `char` per byte, not per character, exactly like `s[i]` and `s.length()`.
 
-Arrays and strings are the only things for-each takes. A scalar, a struct, and the collection types `List`, `Map` and `Set` are rejected with error E005 (`` I cannot use for-each on the type `int`, which is not an array or a string. ``). To walk a collection, loop over its indices:
+### Collections, and types of your own
+
+`List`, `Set`, `Stack`, `Queue` and `Map` are walked the same way. Items come in the order they were added (for a `Stack`, the top is last), and walking removes nothing. A `Map` gives its keys:
 
 ```turflang
 import io;
 import list::List;
+import map::Map;
 
 fn main(): int {
-    mut l: List<int> = List::default();
-    l.push(4);
-    l.push(5);
-    l.push(6);
-    mut total: int = 0;
-    for i in 0..l.length() {
-        total = total + l.get(i);
+    immut scores: List<int> = List::from([90, 72, 85]);
+    for score in scores {
+        io::printline(score);
     }
-    io::printline(total);
+
+    mut ages: Map<string, int> = Map::default();
+    ages.put("ada", 36);
+    ages.put("alan", 41);
+    for name in ages {
+        io::printline(name + " " + (ages.get(name) to string));
+    }
     return 0;
 }
 ```
 
 ```text
-15
+90
+72
+85
+ada 36
+alan 41
 ```
 
-<!-- doc-example: fails E005 -->
+`for` knows none of these types by name. It walks any struct with two methods, `length(): int` and `get(i: int)`, and `for x in c` does what this loop does:
+
+```text
+for i in 0..c.length() {
+    x = c.get(i);
+    ...
+}
+```
+
+- `length()` is called once, before the first pass. An item added by the body is not visited. If the body removes items, `get` is asked for a position that is gone and panics, as in the loop above.
+- `get` checks its index as in any other call.
+- A type that also has `keys()` is walked through what `keys()` returns. `Map.keys()` returns a copy, so the body may change the map.
+- The two methods must not change the value they are called on.
+
 ```turflang
-import list::List;
+import io;
+
+struct Countdown {
+    from: int
+}
+
+fn Countdown.length(): int {
+    return self.from;
+}
+
+fn Countdown.get(i: int): int {
+    return self.from - i;
+}
 
 fn main(): int {
-    mut l: List<int> = List::default();
-    for value in l {
+    mut c: Countdown = Countdown::default();
+    c.from = 3;
+    for n in c {
+        io::printline(n);
     }
     return 0;
 }
 ```
+
+```text
+3
+2
+1
+```
+
+A struct with only one of the two methods, or with one of the wrong shape, is error E209, which names the method. Anything else is error E005:
+
+<!-- doc-example: fails E005 -->
+```turflang
+fn main(): int {
+    for x in 5 {
+    }
+    return 0;
+}
+```
+
+## Ranges as values
+
+Outside a `for` or a slice, `a..b` is a value of type `array::Range`. It holds the two numbers and not the ones between them, so a range of any length is made without allocating:
+
+```turflang
+import io;
+
+fn sum(r: array::Range): int {
+    mut total: int = 0;
+    for i in r {
+        total = total + i;
+    }
+    return total;
+}
+
+fn main(): int {
+    immut r = 1..100;
+    io::printline(r.length());
+    io::printline(sum(r));
+    io::printline(sum(1..4));
+    return 0;
+}
+```
+
+```text
+99
+4950
+6
+```
+
+- The bounds are `int`s. A range of `double`s is error E066; only the `for` range form counts in `double`s.
+- The end is not included, as in the `for` range form.
+- A range value counts up. When the end is not above the start it is empty: `(5..1).length()` is 0. Counting down is the `for` range form with a `step`.
+- `r.get(i)` is the number at position `i`, and panics outside the range.
+- To fill an array, write its type: `mut a: int[] = 1..100;` is an `int[99]`. See [Arrays](arrays.md#filling-an-array-from-a-range).
 
 ---
 
@@ -514,7 +603,7 @@ fn main(): int {
 
 ## `defer`
 
-`defer <statement>;` schedules a statement to run when the **enclosing block** exits, not when the function does. It runs on every way out of that block: reaching the closing brace, `return`, `break`, `continue`, and an error returned by [`try`](error_handling.md#try-passing-an-error-on) or a [`recover`](error_handling.md#recover--resolving-a-fallible-value) block.
+`defer <statement>;` schedules a statement to run when the **enclosing block** exits, not when the function does. It runs on every way out of that block: reaching the closing brace, `return`, `break`, `continue`, and an error returned by [`try`](error_handling.md#try-passing-an-error-on) or a [`recover`](error_handling.md#recover-resolving-a-fallible-value) block.
 
 It is the language's mechanism for deterministic cleanup (closing a file, releasing a lock, freeing a manual allocation) because there are no finalizers.
 
@@ -744,7 +833,7 @@ pipeline: cleanup
 
 ## `compare` / `matches`
 
-`compare` selects one of several arms by matching a **subject** against patterns. It is a statement, not an expression. Each `matches` arm ends in `done`; the optional `otherwise` arm comes last and needs no `done`.
+`compare` selects one of several arms by matching a **subject** against patterns. This form runs statements; the one that [gives a value](#compare-as-a-value) writes its arms with `=>`. Each `matches` arm ends in `done`; the optional `otherwise` arm comes last and needs no `done`.
 
 ```turflang
 import io;
@@ -858,6 +947,45 @@ other
 3
 ```
 
+### `compare` as a value
+
+Written with `=>`, a `compare` is an expression: the first arm that matches gives its value.
+
+```turflang
+import io;
+
+fn label(score: int): string {
+    return compare score {
+        ..0 => "invalid",
+        0 => "none",
+        1 | 2 => "a couple",
+        3..10 => "few",
+        _ if score > 1000 => "very many",
+        _ => "many",
+    };
+}
+
+fn main(): int {
+    io::printline(label(0));
+    io::printline(label(2));
+    io::printline(label(50));
+    return 0;
+}
+```
+
+```text
+none
+a couple
+many
+```
+
+- An arm is `pattern => value,`. The last comma is optional, and there is no `matches`, `done` or `otherwise`: `_ => value` stands for every value the other arms leave.
+- `|` between patterns lists alternatives, and `if` after them is a guard for the whole arm.
+- Every arm has the same type, or it is error E066. Convert one with `to` where they differ.
+- The arms cover every value of the subject, whatever its type; error E093 names what is missing (`Color::Blue`, `10..20`).
+- An arm's value is one expression, and only the chosen arm's is evaluated. For statements, use the `matches` form.
+- One `compare` uses one of the two forms, and patterns mean the same in both: a bare name at the top is a variable to compare with, not a new name.
+
 ### Patterns
 
 A `matches` header is a **value** (the subject is compared with it by equality) or one of the forms that look inside the subject. A bare identifier at the top of a header is an ordinary variable to compare against; it never binds.
@@ -867,12 +995,55 @@ A `matches` header is a **value** (the subject is compared with it by equality) 
 | `matches 3:`, `matches "x":`, `matches 'c':`, `matches true:` | equals this literal |
 | `matches Color::Red:` | equals this enum or machine variant |
 | `matches limit:` | equals the value of the variable or expression `limit` |
+| `matches 1..10:`, `matches 10..:`, `matches 'a'..'f':` | in this [range](#range-patterns) |
 | `matches _:` | matches anything, binds nothing |
 | `matches Point { x: 0, y }:` | destructures a struct (see below) |
 | `matches IOError::Denied(path, ..):` | destructures an error variant's payload |
 | `matches <pattern> if <condition>:` | the pattern matches **and** the condition holds |
 
 `_` is the wildcard and is reserved: it cannot be a variable, parameter or function name (error E092). `_name` (an underscore followed by anything) is an ordinary identifier, and, like any name that starts with `_`, is never reported as unused.
+
+#### Range patterns
+
+`a..b` matches a value from `a` up to, not including, `b`, the same values `for i in a..b` counts. Leave a bound out and that side is open: `10..` is 10 and up, `..0` is everything below 0.
+
+```turflang
+import io;
+
+fn size(n: int): string {
+    compare n {
+        matches ..0:
+            return "negative";
+        done
+        matches 0:
+            return "none";
+        done
+        matches 1..10:
+            return "few";
+        done
+        matches 10..:
+            return "many";
+        done
+    }
+}
+
+fn main(): int {
+    io::printline(size(-3));
+    io::printline(size(9));
+    io::printline(size(10));
+    return 0;
+}
+```
+
+```text
+negative
+few
+many
+```
+
+- A range matches an `int`, an `int32` or a `char`. Its bounds are literals of that type (`-5..5`, `'a'..'f'`); for a bound that is a variable, use a guard: `matches _ if low <= n && n < high:`.
+- A range that holds no value (`5..5`, `9..1`) and a `..` with no bound at all are error E092.
+- To include the last value, write the one after it: `'0'..':'` is every digit, because `:` follows `9`.
 
 #### Struct patterns
 
@@ -954,9 +1125,11 @@ What goes in a field's position:
 |---|---|
 | an integer literal (`5`, `-5`), a `char`, `string` or `bool` literal | the field equals it |
 | an enum or machine variant (`Color::Red`) | the field equals it |
+| a range (`1..10`, `10..`) | the field is in the [range](#range-patterns) |
 | `_` | any value, not bound |
 | a name (`y`, or `field: name`) | **binds** the field's value to that name |
 | another struct pattern | destructures a nested struct, to any depth |
+| several of these with <code>&#124;</code> between them | the field matches [any one of them](#alternatives) |
 
 Rules for struct patterns:
 
@@ -1040,6 +1213,50 @@ fn main(): int {
 70
 ```
 
+Inside a pattern, `|` separates alternatives for one position, so a choice does not need the whole header again:
+
+```turflang
+import io;
+
+struct Point {
+    x: int,
+    y: int,
+}
+
+fn place(p: Point): string {
+    compare p {
+        matches Point { x: 0 | 1, y: 0 | 5..8 }:
+            return "corner";
+        done
+        matches Point { x: 9.., .. }:
+            return "far";
+        done
+        matches _:
+            return "off";
+        done
+    }
+}
+
+fn main(): int {
+    mut p: Point = Point::default();
+    p.x = 1;
+    p.y = 7;
+    io::printline(place(p));
+    p.x = 20;
+    io::printline(place(p));
+    return 0;
+}
+```
+
+```text
+corner
+far
+```
+
+Alternatives that bind names all bind the same ones, with the same types: `Pair { a: Point { x: 0, y: n } | Point { x: n, y: 0 }, .. }` binds `n` whichever matches. They are tried left to right.
+
+At the top of a `matches` header `|` is not a separator: it is the bitwise or operator there, and `matches 1 | 2:` compares with 3.
+
 ### Exhaustiveness
 
 Without an `otherwise`:
@@ -1051,6 +1268,8 @@ Without an `otherwise`:
 | a declared `error` type | every variant has an unguarded variant pattern whose fields all match anything | error E093 (`` This `compare` on `E` does not cover every case ``) |
 | an error value from `recover as err run` | cannot be covered by variants; always needs `otherwise` or an unguarded `_` | error E093 |
 | `int`, `char`, `string`, or a struct with a refutable pattern | not required; if nothing matches, the `compare` does nothing | none |
+
+Headers are counted together: `..0`, `0` and `1..` cover every `int` between them, and `P { on: true }` and `P { on: false }` cover every `P` whose only field is `on`.
 
 A **guarded** arm never counts toward exhaustiveness, because its guard may be false. `matches _:` (unguarded) covers everything and is the way to say "and everything else" without `otherwise`.
 
@@ -1108,6 +1327,8 @@ blue
 
 An arm, or the `otherwise`, that follows an unguarded header which already matches everything (`_`, or a struct pattern whose fields all bind or ignore) can never run. This is the warning E094 (`` This arm can never run, because an earlier arm without a guard already matches every case. ``, or the same with `` The `otherwise` arm `` first). The program still compiles; delete the arm or move it above the catch-all. A duplicate *value* pattern is the error E133 described above.
 
+The same warning is given for a header whose every value the ones above it already match between them, such as `matches 5:` after `matches 0..10:` (`` This pattern can never match, because the arms above it already cover every value it names. ``). Ranges may overlap in part; the first header that matches runs.
+
 ```turflang
 import io;
 
@@ -1133,7 +1354,7 @@ Error values take part in control flow in three ways. The full treatment is in [
 
 **Propagating.** `try e` returns `e`'s error unchanged from the enclosing `!V` function, exactly as a `return` would: the pending [`defer`s](#defers-and-failures) of the blocks it leaves run first. See [`try`](error_handling.md#try-passing-an-error-on).
 
-**Resolving.** [`recover`](error_handling.md#recover--resolving-a-fallible-value) turns a `!T` into a `T`. Inside a `recover run` or `recover as err run` block, `return`, `break` and `continue` act on the **enclosing function or loop**, not on the `recover` expression. A `break` in a recover block therefore ends the surrounding loop.
+**Resolving.** [`recover`](error_handling.md#recover-resolving-a-fallible-value) turns a `!T` into a `T`. Inside a `recover run` or `recover as err run` block, `return`, `break` and `continue` act on the **enclosing function or loop**, not on the `recover` expression. A `break` in a recover block therefore ends the surrounding loop.
 
 **Matching.** `err` in `recover as err run` can be any error a callee returns, so a `compare` on it needs an `otherwise` (or an unguarded `_`). Variant patterns (`Type::Variant`, with `(...)` when the variant has fields) pick out one error, positionally destructure its payload with the same sub-patterns as a struct pattern, and accept guards. A variant pattern never counts as a catch-all.
 

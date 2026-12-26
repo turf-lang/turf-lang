@@ -443,6 +443,34 @@ request, not a session's own initiative. Full account:
   p = heap(n); return p;` is an error. A `defer` nested inside one CFG
   statement (a `recover run { }` block's) counts as maybe-run from its
   position on.
+- **Amended 2026-12-26 (#413).** The one interprocedural fact covers a
+  reference INTO a parameter as well as the parameter itself. A function whose
+  every `return` is one parameter (a reference, `self` or a `T[]`), or the
+  address of a field or element inside what it refers to (`&p.f`,
+  `&self.a[i]`, `&xs[i]`), gives its call the provenance of that argument's
+  object: `return b.first();` and `return first(&b);` of a local `b` are
+  errors. The path must stay in value storage; one that crosses a reference
+  field (`&p.next.val`) leaves the object and gives no fact, so the result is
+  classified as any other call's. A value argument (a method's receiver, a
+  `T[N]` passed as `T[]`, a call's struct result) is this frame's storage. The
+  variable of a `for` over a collection is its `get(i)` (§6.34) and is
+  classified as that call. Programs these rules reject read a dead frame; the
+  2.0 corpus holds. A `return null;` in the callee is no return for this fact.
+  A returned variable that is given one value only, a loop variable, and a
+  returned call are read through to the parameter they come from, at any depth;
+  a recursive call gives no fact. (#404.)
+- **Amended 2026-12-26 (owner decision, with #405).** A second interprocedural
+  fact: the parameters a function stores into what another parameter refers to,
+  directly, through its locals and loops, by a collection mutator, or through
+  the functions it calls. On some path is enough, as at a merge; a store every
+  call undoes before it can return is none. `store(h, &local)` with `h` a
+  parameter is an error like `h.item = &local`. With `h` a local, or a local
+  reference to a `heap()` object, it is one only where that object is returned
+  or stored in a parameter's, so a program that keeps both in one frame holds.
+  A call through a function value, and a parameter put into a new struct that
+  is then returned or stored, give no fact.
+  A caller that takes the reference out of its parameter's object again before
+  returning is rejected, as it is when it writes the store itself.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 
@@ -828,8 +856,8 @@ confirmation; each is settled below.
   `self`. A `&?T` (may be null) and a raw `T*` are refused with a hint.
 - **Guards:** `matches <pattern> if <bool expression>:`. A guard belongs to its
   header; bindings of that header are visible in it.
-- **Alternatives:** existing header stacking only (no nested `|` in 2.0). Every
-  stacked header of an arm must bind exactly the same names at the same types
+- **Alternatives:** header stacking, and `|` between patterns nested inside
+  another (F-PAT-2 below). Every stacked header of an arm must bind exactly the same names at the same types
   (the shared body reads one symbol per name), else E092. Each header keeps its
   own guard.
 - **Bindings** are immutable copies of the matched value, scoped to the arm's
@@ -851,10 +879,23 @@ confirmation; each is settled below.
   are warnings (E094), once per site. The pre-existing hard error for a
   duplicate unguarded value pattern is kept (not relaxed to a warning: every
   existing test depends on it, and relaxing it would buy nothing).
-- **`compare` stays a statement.** An expression form is FUTURE (F-14).
-- **Excluded from 2.0:** range patterns, `double` literal patterns, nested
-  or-patterns, enum payloads (plain enums stay ordinal-only), and error-variant
-  destructuring, which arrives with LEC-004 on top of the same machinery.
+- **F-PAT-3 (F-14, 2026-12-26): `compare` as an expression.**
+  `compare s { p => value, a | b if g => value, _ => value }`. The arms of one
+  `compare` are all `matches` or all `=>`. Arms have exactly one type, with no
+  conversion (E066), and are exhaustive for every subject type (E093 lists what
+  is missing). An arm is one expression, not a block. A top-level `|` lists
+  alternatives here, since no 2.0 program has this form; a bare name at the top
+  is a value to equal, as in a `matches` header.
+- **Excluded from 2.0:** `double` literal patterns, enum payloads (added by
+  F-ENUM-1, §6.18), and error-variant destructuring, which arrives with LEC-004 on top of the same machinery.
+- **F-PAT-2 (F-14, 2026-12-26): range patterns and nested alternatives.**
+  `a..b`, `a..` and `..b` match an `int`, `int32` or `char` in the half-open
+  range `for` counts; bounds are literals, and an empty range is E092. `|`
+  joins alternatives inside another pattern, each binding the same names at the
+  same types. At the top of a `matches` header `|` stays the bitwise operator,
+  because `matches A | B:` compiled in 2.0 with that meaning. Coverage counts
+  all unguarded headers together; a header that adds nothing to the ones above
+  it is E094.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed errors
   with codes (E092 invalid pattern, E093 non-exhaustive compare, E094
   unreachable arm) and a hint that names the concrete fix. No new
@@ -927,13 +968,29 @@ footing §6.17 was frozen on. Full account:
   tag equality stays `strcmp` on tag strings.
 - **Excluded from 2.0:** closed error sets in signatures (`!IOError int`),
   error-type conversion, stack traces (FUTURE F-15), payloads on plain `enum`s
-  (F-14b), binding the message in a pattern, and `try` as a statement-position
+  (F-ENUM-1 below), binding the message in a pattern, and `try` as a statement-position
   shorthand with a custom handler.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed, coded
   errors with a hint naming the concrete fix: E095 misplaced or ill-typed
   `try`, E096 an error-variant payload declared or constructed wrongly; variant
   patterns reuse E092/E093. No new `SLM::ErrorCategory` and no `docs/slm/`
   files (§6.9).
+
+- **F-ENUM-1 (F-14b, 2026-12-26): enum payloads.** `enum Shape { Circle(radius:
+  double), Empty }`: a variant declares, builds and matches fields exactly as an
+  error variant does, without the trailing message. The field types an error
+  payload refuses, an enum's does too. An enum with a payload on any variant is
+  its own kind of type: no ordinal, so no casts, ordering, `COUNT`, `VALUES` or
+  `NAMES`, and `==` needs a declared operator (E124). An enum with none keeps
+  the integer layout and all of those. A value is immutable and
+  stored inline as `{ i64 variant, slots... }`: variants share the slots, but a
+  pointer never shares one with a number, so one `TurfTypeDesc` bitmap is exact
+  for every variant. An enum that contains itself by value, directly or through a
+  struct, a sized array or another enum, is instead a pointer to a GC block
+  `{ i64 variant, fields... }`; the declaration alone decides which. Zero-filled
+  storage is the first variant with zero-filled fields, so the first variant may
+  not hold a `&T` (E096). The layout is not a promise: `sizeof` may change. `hash_of` reads the variant and its fields. Building one with a reference to a local is
+  E086.
 
 ### 6.19 Generic operators — FROZEN (LEC-006, 2026-10-01)
 
@@ -1505,7 +1562,7 @@ values an environment. Account: `docs/planning/FUTURE.md` F-1.
 
 - **A lambda is an unnamed function (F-FN-1).** `fn(x: int): int { return x
   + 1; }` in an expression is a function value: parameters and return type
-  written as in a declaration, a block body, no arrow form and no implicit
+  written as in a declaration (or left out where F-FN-7 allows), a block body, no arrow form and no implicit
   return. It cannot name itself; recursion uses a named function. It has no
   type parameters of its own (`fn<T>(...)` is E108); one written inside a
   generic function has that function's, so each instantiation of the function
@@ -1567,6 +1624,73 @@ closure; how one is spelled in a message). Account:
   known only when the program runs (a variable, a parameter) is checked then:
   one with an environment panics before C is called. It is never converted.
 
+### 6.33 Lambda types from context — FROZEN (LG-5, TDP-2-009 phase 3, #401, 2026-12-25)
+
+Relaxes F-GUESS-3 for lambdas only, as D-18 (`ROADMAP_v3.0.0.md`) decides: a
+lambda is an expression with a known context, not a declaration with a public
+signature. A named function's signature stays written in full.
+
+- **A lambda may leave types out where a function type is expected
+  (F-FN-7).** `fn(x) { ... }`, `fn(a, b: int): int { ... }`: any parameter's
+  type and the return type, each on its own. The place supplies them: a
+  declaration, an assignment, a `return`, an array element or a parameter
+  whose type is a function type. Where none is expected (`immut f = fn(x) {
+  ... };`, and `fn(x: int) { ... }` with only the return type left out) it is
+  E129. A type that is written must be exactly the expected one.
+- **The callee comes first (F-FN-8).** In a call, the other arguments choose
+  the overload and bind the type parameters; the lambda is typed after that.
+  More than one overload left is E125: neither a lambda's shape nor its body
+  picks one.
+- **An open return type comes from the body (F-FN-9).** Only when the callee
+  leaves it open (`U` in `fn<T, U> List.map(f: fn(T): U)`). Every `return`
+  must give exactly the same type, literals at their defaults: `1` on one path
+  and `2.5` on another is E064, never a widening or a first-one-wins. `!T`,
+  `null` and a generic value without type arguments are not inferred.
+
+### 6.34 Iteration and range values — FROZEN (F-2, TDP-2-011, #402, 2026-12-26)
+
+- **The protocol is structural (F-ITER-1).** `for x in c` over a struct calls
+  its methods `length(): int`, once before the first pass, and `get(i: int)`,
+  once a pass with `get`'s own bounds check. No type is known by name and
+  nothing is declared. `next(): !E` was not chosen because every pass would
+  handle an error to learn that the loop is over, and `each(f)` because `break`,
+  `continue` and `return` do not work inside a lambda.
+- **`keys()` comes first (F-ITER-2).** A struct with `keys()` is walked through
+  the collection it returns: a `Map`'s `get` takes a key, and for an `int` key
+  would be mistaken for a position.
+- **Neither method may change its receiver (F-ITER-3)**, and one that is missing
+  or has the wrong shape is E209, which names it. A type with neither is E005.
+- **`a..b` as a value is an `array::Range` (F-RANGE-1)**: two `int`s, half-open,
+  no allocation, empty when the end is not above the start. `for i in a..b`
+  stays the counted loop, with its `step` and its `double` bounds, and `arr[a..b]`
+  stays a slice.
+- **`T[] = a..b` fills an array (F-RANGE-2).** The written array type asks for
+  the elements; a range alone never allocates or becomes an array. The bounds are
+  literals, as an array's size is.
+
+### 6.35 Stored slices — FROZEN (F-3, TDP-2-011, #404, 2026-12-26)
+
+- **Two types (F-SLICE-1).** `T[]` is a view borrowed for one call; `Slice<T>`
+  is one that may be stored, returned and collected. A `Slice<T>` comes from
+  `arr.copy()`, `List.slice`, or part of another `Slice<T>`, all on the GC heap,
+  so it cannot dangle. An array or a `T[]` where a `Slice<T>` is wanted is an
+  ordinary type mismatch (owner decision: the rule references follow, which
+  allows a store through a called function, is not enough here). A `Slice<T>` is
+  a `T[]` argument as it stands. In `unsafe` code `p[a..b]` of a raw `T*` gives a
+  `Slice<T>`, and that the memory is GC memory is the author's promise.
+- **`.copy()` keeps its spelling.** `typeof(arr.copy())` is `T[]`. It becomes a
+  `Slice<T>` where one is wanted, inside another type, or bound to a type
+  parameter. A variable inferred from it can too, unless the function also
+  assigns it another view.
+- **A growing list (F-SLICE-2).** A `push` that moves a sliced list to larger
+  storage leaves the old block to its slices. They stay valid and stop seeing
+  the list's writes. Rejecting them would need to know which calls can grow a
+  list.
+- **References inside.** A `Slice<&T>` that may hold a reference into the current
+  frame is `Stack` provenance (E086 where it would escape).
+- **Not a keyword.** A program's own type named `Slice` is found first.
+- **Deferred.** A byte view of a `string` needs a type of its own (F-STD-3).
+
 ## Appendix — frozen-decision IDs
 
 A change record's *Frozen decisions relied on* row cites these IDs
@@ -1588,7 +1712,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-NUM-6** | Language semantics never vary with optimization level. | §10, §17 |
 | **F-GUESS-1** | `guess` is **Model A**: initializer-only inference, type permanently fixed at the declaration. | §11 |
 | **F-GUESS-2** | Model B (declare-then-infer-from-first-assignment) is **rejected and must not be added**. | §11 |
-| **F-GUESS-3** | Inference is **local and one-directional**. Never for parameters, return types, or struct fields. | §11 |
+| **F-GUESS-3** | Inference is **local and one-directional**. Never for parameters, return types, or struct fields, except a lambda's own (F-FN-7). | §11; §6.33 above |
 | **F-INIT-1** | **One** initialization mechanism: definite assignment, for every type. The eager auto-default (Mechanism B) is removed. | §12 |
 | **F-INIT-2** | Storage is still always zero-filled. Definite assignment is a static net over already-zeroed memory. | §12 |
 | **F-INIT-3** | A struct may not contain itself by value, transitively. Checked in the Resolver. | §12 |
@@ -1622,7 +1746,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-TRACK-1** | Every implementation session updates a change record under `docs/development/`. | §18 |
 | **F-TYPE-1** | A named type's identity is (owning module, name); the main file's module is `main`, never spelled. Bare-spelling ambiguity is an error, not "local wins". | §6.11 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-003, not `ARCHITECTURE_OVERHAUL.md` §4) |
 | **F-HEAP-1** | `heap(expr): &T` is the closed-list intrinsic for safe heap allocation — no `new T` keyword, no grammar change. Always allocates with `T`'s real `TurfTypeDesc`, never `NULL`. | §6.12 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-001) |
-| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a reference parameter unchanged), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12) |
+| **F-MEM-5** | A `Stack`-provenance reference (points into the current frame, on any path) can never flow into a `return`, a field of a `Param`/`Heap`-owned object, a collection mutator/`operator[]=`, `heap()`'s own operand, or an error payload, nor be carried there inside a struct or array value — enforced by `EscapePass`, with per-field tracking and one call summary (a function returning a parameter, or an address inside what it refers to), no lifetime syntax. | §6.13 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-002; amended 2026-10-12, 2026-12-26) |
 | **F-MEM-6** | The mutator is single: at most one thread runs Turf code at a time. A library may be entered from different OS threads one at a time behind an entry lock; the collector scans only the stack of the thread inside Turf, up to its outermost entry. Parallel entry waits for the thread-aware runtime. | §6.5 above (owner decision 2026-10-25, TDP-2-030) |
 | **F-STR-1** | `s[i]` on a `string` is `char`; a negative `i` counts from the end (`s[-1]` is the last byte). A read panics outside `-strlen(s) <= i < strlen(s)`; a write wraps a negative index the same way and panics only if it is still below zero, by design — no upper bound, since a `string` under construction has no recoverable capacity to check against. | §6.14 above (post-Overhaul: `ROADMAP_v2.0.0.md` FDN-004; amended 2026-10-12 for #256) |
 | **F-VIS-1** | A top-level declaration and a struct field are private to their module unless prefixed `pub`/`public` (synonyms, one token); enum/error variants and machine states follow their type; operators are visible wherever their operand types are; `export immut` is its own `pub`; a `pub` signature may not mention a private type; UFCS and monomorphized clones never bypass or leak visibility; every visibility diagnostic carries a fix-naming hint. | §6.15 above (post-Overhaul: `ROADMAP_v2.0.0.md` LEC-002) |
@@ -1636,7 +1760,10 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PKG-3** | Dependencies are `path` or `git` (`tag`/`rev`/`branch`) only; the root's `turf.lock` pins commit + SHA-256, verified on every build; one version per package name; `--offline`, `--locked`. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 5) |
 | **F-PKG-4** | A dependency's `unsafe module;` is honored only if the root manifest's `[unsafe] allow` names it (not transitive); the root package's own modules need no listing; the compiler enforces, the CLI only passes the bit. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 6) |
 | **F-PAT-1** | A top-level `matches <expr>:` keeps its meaning (equality; a bare identifier is a variable); destructuring forms (`_`, `Name { field: pattern, .. }`, guards `if`) are new syntax where a bare identifier BINDS. Arms are tried in source order, first matching header wins, the subject is evaluated once. `_` alone is reserved; `_name` is an identifier. A struct pattern lists every field or ends in `..`, and reads fields as `.field` does (visibility included). Bindings are immutable and arm-scoped. A guarded arm never counts toward exhaustiveness; enum/machine/`bool` subjects and open error unions are checked. | §6.17 above (`ROADMAP_v2.0.0.md` LEC-003, DEC-10) |
+| **F-PAT-2** | A pattern may be a half-open range (`a..b`, `a..`, `..b`) of `int`, `int32` or `char` literals. Patterns nested inside another may be alternatives joined by a bar, each binding the same names at the same types. A bar at the top of a `matches` header is the bitwise operator, as in 2.0. | §6.17 above (FUTURE F-14) |
+| **F-PAT-3** | `compare` with `pattern => value` arms is an expression: arms of exactly one type, exhaustive for every subject type, one expression per arm. The form with `matches` stays a statement. | §6.17 above (FUTURE F-14) |
 | **F-ERR-1** | An error variant may declare typed fields (`NotFound(path: string)`), constructed positionally with N arguments (or N+1 with a trailing `string` message) and read back only by patterns (`matches E::V(path, ..):`), never as a field. A bare `E::V` with fields is not a value, only an `==`/`!=` operand or a pattern head. A variant pattern never makes an arm a catch-all; an open error union still needs `otherwise`/`_`. `try <expr>` (prefix keyword, reserved) returns the error unchanged from the enclosing `!V` function, running pending `defer`s, and is an error in `main`, a non-fallible function, a `defer` or on a non-fallible operand. `return f();` of a `!T` from a `!T` function passes the value through. An error value is `{ tag, message, payload }`, the payload a GC-allocated per-variant struct with its own descriptor. | §6.18 above (`ROADMAP_v2.0.0.md` LEC-004, DEC-11, DEC-12) |
+| **F-ENUM-1** | An `enum` variant may declare typed fields, built positionally with exactly N arguments and read back only by patterns. An enum with a payload has no ordinal, casts, `COUNT`/`VALUES`/`NAMES` or built-in `==`; one without keeps its integer layout. | §6.18 above (FUTURE F-14b) |
 | **F-API-1** | The public items of `lib/std/**` are the 2.x compatibility surface: not removed, renamed, or re-signatured before 3.0; additions allowed in a minor. Locked by `tests/46_stdlib_surface/` + `scripts/check/stdlib_surface_check.sh`. | §6.20 above (`ROADMAP_v2.0.0.md` LEC-007) |
 | **F-API-2** | Public stdlib functions, methods and fields are `snake_case`; no aliases are kept for a renamed name. | §6.20 above |
 | **F-API-3** | Stdlib failure shapes: input/environment failure → `!T` carrying what failed; violated precondition → panic naming the caller's `file:line:`; a question → `bool` or sentinel. A panicking lookup has a predicate to ask first and, where useful, a `try_` twin. | §6.20 above |
@@ -1668,6 +1795,16 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-FN-4** | A Turf function value is `{code, env}`: env is null for a named function, an instantiation and a capture-free lambda, whose code is then a plain C function; a capturing lambda's env is a new GC block with a type descriptor per evaluation, passed to its code as a hidden last argument. | §6.32 above (#368, 2026-11-29) |
 | **F-FN-5** | A lambda captures the enclosing locals and parameters (`self` included, through nested lambdas) its body names, by the value assignment copies, when its expression is evaluated; assigning to a capture or into a captured value is E198; a capture of a Stack-provenance reference or of a `T[]` is E199. | §6.32 above |
 | **F-FN-6** | `==`/`!=` and `hash_of` on function values use both words; a closure's type is its function type in every message and `typeof`. | §6.32 above |
+| **F-FN-7** | A lambda may leave out parameter types and its return type where a function type is expected, which supplies them; with none expected it is E129, and a written type must be the expected one exactly. | §6.33 above (LG-5, D-18) |
+| **F-FN-8** | A call's other arguments choose the overload and bind the type parameters before a lambda with types left out is typed; several overloads left is E125. | §6.33 above |
+| **F-FN-9** | A return type the callee leaves open is read from the lambda's `return`s, which must all give exactly one type; `!T`, `null` and an uninstantiated generic are not inferred. | §6.33 above |
+| **F-ITER-1** | `for` over a struct calls `length(): int` once and `get(i: int)` once a pass; structural, no type known by name. | §6.34 above (#402) |
+| **F-ITER-2** | A struct with `keys()` is walked through what it returns, before `length`/`get` are considered. | §6.34 above |
+| **F-ITER-3** | `length`, `get` and `keys` may not change their receiver; a missing or misshapen one is E209, neither is E005. | §6.34 above |
+| **F-RANGE-1** | `a..b` as a value is `array::Range`: two `int`s, half-open, never allocates, empty when it would count down. | §6.34 above |
+| **F-SLICE-1** | `Slice<T>` is the view that may be stored and returned; it is only made from GC memory, and no array or `T[]` converts to one. | §6.35 above (#404) |
+| **F-SLICE-2** | A `List` that grows leaves its slices the old elements and stops sharing with them. | §6.35 above |
+| **F-RANGE-2** | `T[] = a..b` with literal bounds is a filled `int[N]`; a range without a written array type stays a range. | §6.34 above |
 
 ---
 

@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E064
+// EXPECT-DIAG: I cannot return an `int[]` from a function that returns a `Slice<int>`.
+// Not a `Slice<T>`, or not one that may leave: a lambda returning a view.
+fn escapes(): Slice<int> {
+    mut a: int[2] = [1, 2];
+    mut g: fn(bool): Slice<int> = fn(c: bool) { if c { return a.copy(); } return a[..]; };
+    return g(true);
+}
+
+fn main(): int { return 0; }

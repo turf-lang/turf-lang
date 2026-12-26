@@ -441,6 +441,8 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
   // Each function body gets its own scope; parameters are visible inside it.
   SymTable_.enterScope();
 
+  if (Node.IsLambda)
+    sem::lambdaParams(Node).clear();
   for (const auto &Param : sem::params(Node)) {
     try {
       // ParamDecl::Loc is now populated with the parameter name's real
@@ -451,6 +453,8 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
       ResolverSourceLocation ParamLoc{Param.Loc.Line, Param.Loc.Col};
       auto Sym = SymTable_.declareVariable(Param.Name, Param.Type, ParamLoc,
                                            /*IsImmutable=*/false, /*IsParameter=*/true);
+      if (Node.IsLambda)
+        sem::lambdaParams(Node).push_back(Sym);
       if (Sym && Param.TypeLoc.EndCol > Param.TypeLoc.Col &&
           Param.TypeLoc.EndLine == Param.TypeLoc.Line) {
         Sym->TypeLoc = {Param.TypeLoc.Line, Param.TypeLoc.Col};
@@ -593,6 +597,12 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
 void Resolver::visitEnumDecl(EnumDeclExprAST &Node) {
   rejectLocalVisibility(Node, FunctionNestingDepth_);
   registerLocalTypeDecl(Node, Node.getLoc());
+  if (Node.hasPayloads())
+    registerResolvedPayloads(
+        Node, checkPayloads(Node.getName(), Node.Payloads,
+                            SymTable_.isEnumDeclaredAt(Node.getName(),
+                                                       {Node.getLoc().Line, Node.getLoc().Col}),
+                            Node.isPublic(), /*IsError=*/false));
 }
 
 
@@ -618,11 +628,21 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
   // below); the declaration keeps its syntax. A second declaration of the
   // name (E034) is checked against the registered one, which it never
   // replaces.
-  const bool Registered = SymTable_.isErrorTypeDeclaredAt(
-      Node.getName(), {Node.getLoc().Line, Node.getLoc().Col});
+  registerResolvedPayloads(
+      Node, checkPayloads(Node.getName(), Node.getVariantInfos(),
+                          SymTable_.isErrorTypeDeclaredAt(
+                              Node.getName(), {Node.getLoc().Line, Node.getLoc().Col}),
+                          Node.isPublic(), /*IsError=*/true));
+}
+
+
+std::vector<ErrorVariantInfo>
+Resolver::checkPayloads(const std::string &TypeName,
+                        const std::vector<WrittenErrorVariant> &AsWritten, bool Registered,
+                        bool IsPublic, bool IsError) {
   std::vector<ErrorVariantInfo> Variants;
   if (Registered) {
-    for (const auto &Written : Node.getVariantInfos()) {
+    for (const auto &Written : AsWritten) {
       ErrorVariantInfo Info{Written.Name, {}, Written.Loc};
       for (const auto &Field : Written.Fields)
         Info.Fields.push_back(
@@ -633,16 +653,16 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
       Variants.push_back(std::move(Info));
     }
   } else {
-    Variants = resolvedVariantsOf(Node);
+    Variants = resolvedVariantsOf(TypeName, AsWritten);
     for (const auto &Variant : Variants)
       for (const auto &Field : Variant.Fields)
         checkResolvedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc);
   }
   for (auto &Variant : Variants) {
     const std::string Where =
-        TypeIdentity::bareName(Node.getName()) + "::" + Variant.Name;
+        TypeIdentity::bareName(TypeName) + "::" + Variant.Name;
     for (auto &Field : Variant.Fields) {
-      if (Node.isPublic())
+      if (IsPublic)
         checkNoPrivateInPublic(Field.Loc, "payload field", Where + "." + Field.Name,
                                {Field.Type.get()});
 
@@ -662,13 +682,16 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
             T->isVoid()
                 ? "Give the field a type that holds a value, such as `string` or `int`, "
                   "or remove it."
-                : "Give the field the information itself, such as a `string`, an `int` "
+            : IsError
+                ? "Give the field the information itself, such as a `string`, an `int` "
                   "or a struct: an error value describes what went wrong, and does not "
-                  "hold another failure.")
+                  "hold another failure."
+                : "Give the field a value, such as a `string`, an `int`, a struct or "
+                  "another enum: a failure travels as an error, through `try` or `recover`.")
             .raise();
     }
   }
-  registerResolvedPayloads(Node, std::move(Variants));
+  return Variants;
 }
 
 
@@ -704,6 +727,10 @@ TurfTypePtr arrayLike(const ArrayTypeRepr &A, TurfTypePtr Element) {
   if (!A.sizeParam().empty())
     return TypeTable::arrayOfSizeParam(std::move(Element), A.sizeParam());
   return makeArrayType(std::move(Element), A.size());
+}
+// `Slice<T>` is built in, and gives way to a type of that name in scope.
+bool namesBuiltinSlice(const NamedTypeRepr &N) {
+  return N.module().empty() && N.name() == "Slice" && N.args().size() == 1;
 }
 } // namespace
 
@@ -749,6 +776,8 @@ TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Cont
           (*Record)[R] = *Id;
         return Build(*Id);
       }
+    if (namesBuiltinSlice(*N))
+      return makeArrayType(std::move(Args[0]), ArrayType::kStoredView);
     // A spelling that does not resolve here keeps its name; Pass 2 reports
     // it (resolveWritten()), or a later silent resolution resolves it.
     return Build(N->name());
@@ -964,8 +993,25 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
   // before, never "unknown type"), its argument count, and each argument
   // (`List<NoSuchType>` slipped through validation and surfaced as a
   // misattributed overload error).
+  // `Slice` is built in: a wrong number of arguments is that, not an unknown
+  // name.
+  if (N->name() == "Slice" && N->module().empty() && !OwnTypeParam && !ResolvedBefore(N) &&
+      N->args().size() != 1 && SymTable_.identitiesWithBareName("Slice").empty()) {
+    const size_t Given = N->args().size();
+    TypeError(Loc, Given ? ErrCode::WrongTypeArgumentCount : ErrCode::MissingTypeArguments,
+              Given ? "`Slice` takes 1 type argument (T), but I found " +
+                          std::to_string(Given) + "."
+                    : "`Slice` is generic, so I need type arguments here.",
+              "Write its element type, as in `Slice<int>`.")
+        .raise();
+    return Rewrap(Silent(N));
+  }
   if (N->isGeneric()) {
     std::optional<std::string> Id = ResolvedBefore(N);
+    if (!Id && !OwnTypeParam && namesBuiltinSlice(*N) &&
+        !tryResolveTypeSpelling("", N->name(), currentModuleName()))
+      return Rewrap(makeArrayType(resolveWritten(N->args()[0].get(), Loc, TypeParams, false, Already),
+                                  ArrayType::kStoredView));
     if (!Id && !OwnTypeParam) {
       // Candidates are exactly what can be a generic base: a struct or enum.
       std::vector<std::string> Candidates;

@@ -98,8 +98,9 @@ public:
   /// through and Codegen reported it as an internal compiler error (E121),
   /// after retrying each link of a chain two ways: `s.a.a...a` took time
   /// doubling with every `.a` (turf-fuzz tier 0 found a 60-second compile).
-  struct NotAStruct {};
-  UnknownStructFieldError(SourceLocation Loc, NotAStruct, const std::string &TypeName,
+  /// An enum whose variants carry fields is pointed at `compare`.
+  struct NotAStruct { bool PayloadEnum = false; };
+  UnknownStructFieldError(SourceLocation Loc, NotAStruct Base, const std::string &TypeName,
                           const std::string &FieldName)
       : TurfError(Loc, Colors::BRIGHT_RED + "The type `" + Colors::CYAN +
                            TypeName + Colors::BRIGHT_RED +
@@ -107,8 +108,11 @@ public:
                            Colors::CYAN + FieldName + Colors::BRIGHT_RED +
                            "`." + Colors::RESET) {
     Category_ = SLM::ErrorCategory::UNDECLARED_VAR;
-    Hint_ = "Use a struct, the only type with fields. To call a method "
-            "instead, write it with parentheses: `." + FieldName + "()`.";
+    Hint_ = Base.PayloadEnum
+                ? "Read a variant's fields by matching it: `compare s { " + TypeName +
+                      "::V(x) => x, ... }`, where `V` is the variant that has them."
+                : "Use a struct, the only type with fields. To call a method "
+                  "instead, write it with parentheses: `." + FieldName + "()`.";
   }
 };
 // `StructName::new(...)` was called but `StructName` has no `.new`

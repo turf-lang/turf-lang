@@ -50,9 +50,10 @@
 // the value). Path is set to the field that does, spelled from Name
 // (`H.own`, `H.inner.own`). Structs are resolved through the registry, a
 // generic instance by its instantiated name; one that can't be resolved
-// answers false (nothing to require).
+// answers false (nothing to require), unless ReadTemplate finds the fields in
+// the generic struct's own declaration.
 static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
-                                std::string &Path, int Depth = 0) {
+                                std::string &Path, bool ReadTemplate = false, int Depth = 0) {
   if (!Ty || Depth > 16)
     return false;
   if (Ty->isReference()) {
@@ -61,7 +62,8 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
   }
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(Ty))
     return AT->getSize() >= 0 &&
-           nonNullRefFieldPath(AT->getElementType(), Name + "[i]", Path, Depth + 1);
+           nonNullRefFieldPath(AT->getElementType(), Name + "[i]", Path, ReadTemplate,
+                               Depth + 1);
   const TurfStructType *ST = dynamic_cast<const TurfStructType *>(Ty);
   if (!ST && Symbols()) {
     TurfTypePtr Registered;
@@ -72,10 +74,22 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
           Monomorphize::instantiatedDeclName(GT->getBaseName(), GT->getTypeArgs()));
     ST = dynamic_cast<const TurfStructType *>(Registered.get());
   }
+  const auto *GT = dynamic_cast<const GenericType *>(Ty);
+  if (!ST && ReadTemplate && GT && Symbols()) {
+    const TurfTypePtr Template = Symbols()->LookupType(GT->getBaseName());
+    if (const auto *TT = dynamic_cast<const TurfStructType *>(Template.get()))
+      for (const auto &F : TT->getFields())
+        if (nonNullRefFieldPath(
+                TypeWalk::substitute(
+                    F.Type, TypeWalk::structTypeArgSubst(*TT, GT->getTypeArgs()))
+                    .get(),
+                                Name + "." + F.Name, Path, ReadTemplate, Depth + 1))
+          return true;
+  }
   if (!ST)
     return false;
   for (const auto &F : ST->getFields())
-    if (nonNullRefFieldPath(F.Type.get(), Name + "." + F.Name, Path, Depth + 1))
+    if (nonNullRefFieldPath(F.Type.get(), Name + "." + F.Name, Path, ReadTemplate, Depth + 1))
       return true;
   return false;
 }
@@ -440,6 +454,12 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
     // the ordinary mismatch/checkLiteralRepresentable() block below (they
     // now trivially agree) performs the representability check in exactly
     // that order for free.
+    // `mut v = a.copy();` may become a `Slice<T>`, unless the function later points `v`
+    // at something else, which may be an array on the stack: then a `T[]`.
+    if (const auto *AT = dynamic_cast<const ArrayType *>(InitTy.get());
+        AT && AT->isStoredView() && !Node.isImmutable() && !FuncStack_.empty() &&
+        reassignedToBorrowedView(FuncStack_.back(), sem::getResolvedSymbol(Node)))
+      InitTy = makeArrayType(AT->getElementTypePtr(), -1);
     DeclTy = InitTy;
     sem::setResolvedType(Node, InitTy);
     if (sem::resolvedSymbol(Node)) {
@@ -614,6 +634,10 @@ void TypeChecker::visitVarDecl(VarDeclExprAST &Node) {
 void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   if (sem::fact(Node, SemanticModel::Fact::TestBodyFailed))
     return;
+  // LG-5: a lambda whose return type came from its body is checked already;
+  // one still without a type is in a statement that was reported.
+  if (Node.IsLambda && (SettledLambdas_.count(&Node) || hasOmittedTypes(Node)))
+    return;
   if (!TestAnnotation::isCompileErrorTest(Node)) {
     checkFuncDef(Node);
     return;
@@ -654,6 +678,21 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   RecoverStatements_ = SavedRecoverStatements;
 }
 
+void TypeChecker::checkReturnTypePlacement(FuncDefExprAST &Node) {
+  if (sem::returnType(Node) && sem::returnType(Node)->isGuess())
+    return; // checked once the body has given it (inferLambdaReturn())
+  checkUnsizedArrayPlacement(
+      sem::returnType(Node), /*AllowAtTop=*/false,
+      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+      "The return type of `" + sem::functionName(Node) + "`",
+      "Return a `Slice<{E}>`, which `.copy()` makes from any array, or a sized "
+      "array, e.g. `{E}[5]`: a returned `{E}[]` would view storage that no "
+      "longer exists.");
+  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
+                                   Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
+                                   &Node, MonoCollector_);
+}
+
 void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
   // Unconditional (issue #238, "disallow outright" -- see
   // checkNoRawPointersInSignature()'s own doc comment): a plain function's
@@ -671,12 +710,6 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
         Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
         "The parameter `" + Param.Name + "` of `" + sem::functionName(Node) + "`", "");
   }
-  checkUnsizedArrayPlacement(
-      sem::returnType(Node), /*AllowAtTop=*/false,
-      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
-      "The return type of `" + sem::functionName(Node) + "`",
-      "Return a sized array, e.g. `{E}[5]`, or a `List<{E}>` instead: a "
-      "returned slice would view storage that no longer exists.");
 
   // A generic type named only by this signature (`fn f(p: Box<int>)` with no
   // other `Box<int>` in the program) still needs its layout: the function's
@@ -689,9 +722,7 @@ void TypeChecker::checkFuncDef(FuncDefExprAST &Node) {
       recordGenericFieldInstantiations(Param.Type,
                                        Param.TypeLoc.Line > 0 ? Param.TypeLoc : Node.getNameLoc(),
                                        &Node, MonoCollector_);
-  recordGenericFieldInstantiations(sem::returnTypePtr(Node),
-                                   Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : Node.getNameLoc(),
-                                   &Node, MonoCollector_);
+  checkReturnTypePlacement(Node);
 
   // F-1 phase 2 (#368): a lambda's own copy of each local it captures has
   // the type of the value read where the lambda is written (checked first:
@@ -768,7 +799,52 @@ void TypeChecker::visitCallerLocation(CallerLocationExprAST &Node) {
 }
 
 
+void TypeChecker::checkEnumPayloads(EnumDeclExprAST &Node) {
+  const std::vector<ErrorVariantInfo> Variants =
+      resolvedVariantsOf(Node.getName(), Node.Payloads);
+  checkPayloadFields(Node, Node.getName(), Variants, Node.getLoc());
+  // Zero-filled storage holds the first variant with zero-filled fields, and a
+  // `&T` has no zero value.
+  for (const auto &F : Variants.front().Fields) {
+    std::string Path;
+    if (!nonNullRefFieldPath(F.Type.get(), F.Name, Path, /*ReadTemplate=*/true))
+      continue;
+    const std::string Full =
+        TypeIdentity::bareName(Node.getName()) + "::" + Variants.front().Name;
+    ErrorPayloadError(F.TypeLoc.Line > 0 ? F.TypeLoc : F.Loc,
+                      "The first variant, `" + Full + "`, holds a reference that is never null (`" +
+                          Path + "`), so this enum has no default value.",
+                      "Put a variant without one first, such as a `None`, or make it a `&?T`.")
+        .raise();
+    return;
+  }
+}
+
+// The fields of an error type's or an enum's variants.
+void TypeChecker::checkPayloadFields(ExprAST &Node, const std::string &TypeName,
+                                     const std::vector<ErrorVariantInfo> &Variants,
+                                     const SourceLocation &Loc) {
+  bool Gated = false;
+  // The payloads as resolved (F-S3b): the declaration's own are as written.
+  for (const auto &Variant : Variants) {
+    for (const auto &Field : Variant.Fields) {
+      checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
+                                 Loc,
+                                 "The payload field `" + Field.Name + "` of `" +
+                                     TypeName + "::" + Variant.Name + "`",
+                                 ""); // E140
+      if (!Gated && isRawPointer(Field.Type.get())) {
+        checkUnsafeGate(Field.Type.get(), Loc, &Node);
+        Gated = true;
+      }
+      recordGenericFieldInstantiations(Field.Type, Loc, &Node, MonoCollector_);
+    }
+  }
+}
+
 void TypeChecker::visitEnumDecl(EnumDeclExprAST &Node) {
+  if (Node.hasPayloads())
+    checkEnumPayloads(Node);
   setType(&Node, TurfVoid());
 }
 
@@ -789,22 +865,7 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
   // field -- `List<string>` -- would otherwise never be recorded as an
   // instantiation request, so its layout would never be built (TYPE-002 S15/D2;
   // see recordGenericFieldInstantiations()).
-  bool Gated = false;
-  // The payloads as resolved (F-S3b): the declaration's own are as written.
-  for (const auto &Variant : resolvedVariantsOf(Node)) {
-    for (const auto &Field : Variant.Fields) {
-      checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
-                                 Node.getLoc(),
-                                 "The payload field `" + Field.Name + "` of `" +
-                                     Node.getName() + "::" + Variant.Name + "`",
-                                 ""); // E140
-      if (!Gated && isRawPointer(Field.Type.get())) {
-        checkUnsafeGate(Field.Type.get(), Node.getLoc(), &Node);
-        Gated = true;
-      }
-      recordGenericFieldInstantiations(Field.Type, Node.getLoc(), &Node, MonoCollector_);
-    }
-  }
+  checkPayloadFields(Node, Node.getName(), resolvedVariantsOf(Node.getName(), Node.getVariantInfos()), Node.getLoc());
 
   // Declaration itself has no value-type, mirroring visitEnumDecl/
   // visitStructDecl.
@@ -836,8 +897,8 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
         Field.Type.get(), /*AllowAtTop=*/false,
         Field.TypeLoc.Line > 0 ? Field.TypeLoc : Node.getLoc(),
         "The field `" + Field.Name + "` of `" + Node.getName() + "`",
-        "Give the field a size, e.g. `{E}[5]`, or use a `List<{E}>` for a "
-        "collection that grows.");
+        "Give the field a size, e.g. `{E}[5]`, use a `Slice<{E}>` to keep a "
+        "view, or a `List<{E}>` for a collection that grows.");
 
   // TYPE-002 (S15/D2): a generic type used only as a struct FIELD (no
   // variable of that type, no method called on it, anywhere in the
@@ -859,9 +920,11 @@ void TypeChecker::visitStructDecl(StructDeclExprAST &Node) {
 // ─── Arrays ───────────────────────────────────────────────────────────────────
 
 void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
-  for (const auto &Init : Node.getInitList())
-    Init->accept(*this);
   const TurfTypePtr ElemTy = sem::elementType(Node); // as resolved (F-S3b)
+  // An element of a function type is a place that names one: `[twice, id,
+  // fn(x) { ... }]` (LG-5).
+  for (const auto &Init : Node.getInitList())
+    visitWithExpectedType(Init.get(), ElemTy && ElemTy->isFunc() ? ElemTy : nullptr);
   const TurfTypePtr DeclArrTy = makeArrayType(ElemTy, Node.getSize());
   if (Node.getInitExpr())
     visitWithExpectedType(Node.getInitExpr().get(), DeclArrTy);
@@ -882,7 +945,18 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   // the three missing elements from whatever followed `a` on the stack. A
   // `T[]` source can't be copied into a `T[N]` either: its length is only
   // known at run time (typesCompatible(), Types.cpp).
-  if (Node.getSize() >= 0 && Node.getInitExpr()) {
+  if (Node.RangeStart) {
+    // The parser sized the array from the range; only the element type is left.
+    if (ElemTy && ElemTy->getName() != "int") {
+      reportError(SpanLabels::spanOf(Node.getInitExpr().get(), Node.getLoc()),
+                  ErrCode::ArrayTypeMismatch,
+                  "I cannot fill `" + Node.getName() + "`, " + SpanLabels::aType(DeclArrTy) +
+                      ", from a range: a range holds `int`s.",
+                  {}, "Declare `" + Node.getName() + "` as `int[]`.", "");
+      setType(&Node, nullptr);
+      return;
+    }
+  } else if (Node.getSize() >= 0 && Node.getInitExpr()) {
     TurfTypePtr SrcTy = getType(Node.getInitExpr().get());
     if (SrcTy && !typesCompatible(SrcTy.get(), DeclArrTy.get())) {
       const auto *SrcArr = dynamic_cast<const ArrayType *>(SrcTy.get());
@@ -1061,9 +1135,10 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
     return;
   }
 
-  for (const auto &Elem : Node.getElements()) {
-    const_cast<ExprAST *>(Elem.get())->accept(*this);
-  }
+  // LG-5: `[twice, fn(x) { ... }]` stored as a `(fn(int): int)[2]`.
+  const TurfTypePtr WantElem = ExpectedElemSite_ == &Node ? ExpectedElemType_ : nullptr;
+  for (const auto &Elem : Node.getElements())
+    visitWithExpectedType(Elem.get(), WantElem);
 
   TurfTypePtr ElemType = getType(Node.getElements()[0].get());
   if (!ElemType) {
@@ -1104,8 +1179,11 @@ void TypeChecker::visitArrayLiteral(ArrayLiteralExprAST &Node) {
       return;
     }
   }
+  // `a.copy()` and a view of `a` are both spelled `int[]`: as an element the
+  // first is a `Slice<int>`, and the second must not stand in for one.
+  ElemType = settledType(ElemType);
   for (size_t i = 1; i < Node.getElements().size(); ++i) {
-    TurfTypePtr ElemIType = getType(Node.getElements()[i].get());
+    TurfTypePtr ElemIType = settledType(getType(Node.getElements()[i].get()));
     if (!ElemIType || ElemIType->getName() != ElemType->getName()) {
       std::string gotName = ElemIType ? ElemIType->getName() : "unknown";
       TypeError(SpanLabels::spanOf(Node.getElements()[i].get(), Node.getLoc()), ErrCode::ArrayTypeMismatch, "Array literal type mismatch: expected " + ElemType->getName() + ", got " + gotName).raise();

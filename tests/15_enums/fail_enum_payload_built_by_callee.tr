@@ -1,0 +1,22 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: stored by `wrapped` in an enum's payload
+// The function called builds the payload, and the reference is still to this
+// function's local.
+enum Slot { Free, Taken(by: &int) }
+
+fn taken(p: &int): Slot {
+    return Slot::Taken(p);
+}
+
+fn wrapped(p: &int): Slot {
+    return taken(p);
+}
+
+fn slot(): Slot {
+    mut x: int = 1;
+    return wrapped(&x);
+}
+
+fn main(): int {
+    return compare slot() { Slot::Taken(r) => r to int, Slot::Free => 0 };
+}

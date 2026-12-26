@@ -1,0 +1,152 @@
+// LG-5 (TDP-2-009 phase 3, #401, FREEZE F-FN-7): a lambda's parameter and
+// return types can be left out where a function type is expected.
+
+import arrays;
+import http::Server;
+import list::List;
+import test;
+
+struct Box<T> { v: T }
+
+fn<T> Box.each(f: fn(T): void): void {
+    f(self.v);
+}
+
+fn apply(f: fn(int): int, v: int): int {
+    return f(v);
+}
+
+fn<T, U> through(v: T, f: fn(T): U): U {
+    return f(v);
+}
+
+fn<T> fold(l: List<T>, start: T, f: fn(T, T): T): T {
+    mut acc: T = start;
+    for i in 0..l.length() {
+        acc = f(acc, l.get(i));
+    }
+    return acc;
+}
+
+fn above_two(): fn(int): bool {
+    return fn(x) { return x > 2; };
+}
+
+fn twice(x: int): int {
+    return x * 2;
+}
+
+fn half(x: int): !int {
+    if x < 0 {
+        return test_error();
+    }
+    return x / 2;
+}
+
+error HalfError { Negative }
+
+fn test_error(): !int {
+    return HalfError::Negative;
+}
+
+fn or_zero(f: fn(int): !int, v: int): int {
+    return f(v) recover produce 0;
+}
+
+// Two overloads told apart by the other argument.
+fn pick(kind: int, f: fn(int): int): int {
+    return f(kind);
+}
+
+fn pick(kind: string, f: fn(string): int): int {
+    return f(kind);
+}
+
+// Inside a generic function the types mention its type parameter.
+fn<T> paired(l: List<T>): List<List<T>> {
+    return l.map(fn(x) {
+        mut o: List<T> = List::default();
+        o.push(x);
+        o.push(l.get(0));
+        return o;
+    });
+}
+
+fn<T> count_same(l: List<T>, want: T): int {
+    return l.filter(fn(x) { return x == want; }).length();
+}
+
+fn main(): int {
+    // Where the function type is written: a declaration, an assignment, a
+    // `return`, an array element, a parameter.
+    immut f: fn(int): int = fn(x) { return x * 2; };
+    test::assert(f(2) == 4, "declaration");
+    mut g: fn(int): int;
+    g = fn(x) { return x + 1; };
+    test::assert(g(2) == 3, "assignment");
+    test::assert(above_two()(3) && !above_two()(2), "return");
+    immut ops: (fn(int): int)[2] = [twice, fn(x) { return x * x; }];
+    test::assert(ops[1](5) == 25, "array element");
+    test::assert(apply(fn(x) { return x - 1; }, 5) == 4, "parameter");
+
+    // The callee's type parameters come from the other arguments, and one
+    // only the lambda returns from its body.
+    test::assert(through(4, fn(x) { return x * 1.5; }) == 6.0, "int to double");
+    test::assert(through("ab", fn(s) { return s.length(); }) == 2, "string to int");
+    test::assert(pick(3, fn(x) { return x + 1; }) == 4, "overload by int");
+    test::assert(pick("abc", fn(x) { return x.length(); }) == 3, "overload by string");
+
+    // Methods of a generic struct, with captures and nesting.
+    mut l: List<int> = List::default();
+    l.push(1);
+    l.push(2);
+    l.push(3);
+    immut k = 10;
+    test::assert(l.map(fn(x) { return x * k; }).get(2) == 30, "List.map");
+    test::assert(l.filter(fn(x) { return x > 1; }).length() == 2, "List.filter");
+    test::assert(l.find(fn(x) { return x == 3; }) == 2, "List.find");
+    test::assert(fold(l, 0, fn(a, b) { return a + b; }) == 6, "fold");
+    immut nested = l.map(fn(x) { return l.map(fn(y) { return x * y; }).get(2); });
+    test::assert(nested.get(1) == 6, "nested lambdas");
+
+    // Some types written, others left out.
+    l.sort(fn(a, b: int) { return b - a; });
+    test::assert(l.get(0) == 3, "one parameter written");
+    test::assert(l.map(fn(x): double { return 0.5; }).get(0) == 0.5, "return type written");
+
+    // The lambda's parameter hides the loop variable of the same name.
+    for i in 0..2 {
+        test::assert(l.map(fn(i) { return i + 100; }).get(0) == 103, "loop variable");
+    }
+
+    // A known `!T` return type.
+    test::assert(or_zero(fn(x) { return try half(x); }, 8) == 4, "try succeeds");
+    test::assert(or_zero(fn(x) { return half(x); }, -8) == 0, "error passes through");
+
+    // Free functions, called both ways.
+    immut a: int[3] = [1, 2, 3];
+    test::assert(arrays::map(a, fn(x) { return x * 2; })[2] == 6, "arrays::map");
+    test::assert(a.map(fn(x) { return x + 0.5; })[0] == 1.5, "UFCS");
+    immut squares: int[4] = arrays::generate(fn(i) { return i * i; });
+    test::assert(squares[3] == 9, "size from the result");
+
+    // Templates.
+    mut s: List<string> = List::default();
+    s.push("a");
+    s.push("b");
+    s.push("a");
+    test::assert(paired(l).get(1).get(1) == 3 && paired(s).get(1).get(0) == "b", "paired");
+    test::assert(count_same(l, 3) == 1 && count_same(s, "a") == 2, "count_same");
+    mut seen: List<string> = List::default();
+    mut b: Box<string> = Box::default();
+    b.v = "boxed";
+    b.each(fn(v) { seen.push(v); });
+    test::assert(seen.get(0) == "boxed", "a method that returns nothing");
+
+    // An `http` handler that captures.
+    mut server: Server = Server::default();
+    immut greeting = "hi";
+    server.get("/hello", fn(req, res) { res.send_text(200, greeting); });
+    test::assert(server.has_route("/hello"), "http handler");
+    return 0;
+}

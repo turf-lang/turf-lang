@@ -1,0 +1,43 @@
+// tests/41_gc/16_array_reached_by_a_loop_index_survives_collection.tr
+// Issue #399 (turf-fuzz#53): an array read as `w1[c1 % w1.length()]` in a
+// loop must survive a collection inside that loop. At -O2, LLVM's loop
+// strength reduction replaced `w1`'s base with a pointer that walked 8 bytes
+// a round, and once the base was dead that pointer was the array's only
+// reference. From the fifth round it pointed past the end of the 40-byte
+// block, so the collector freed the array mid-loop and the sum came out
+// wrong (519 or 455 instead of 487). turfc now turns that pass off. The loop
+// is turf-fuzz's reduced program, with a `gc_collect()` so the collection
+// happens without TURF_GC_STRESS=1 too; CI also runs it under stress at -O2
+// and with the ASan runtime (test.yml's gc_hardening_asan).
+// EXPECT-RUNTIME: 487
+import test;
+import io;
+
+fn<T> g0(c: int, a: T, b: T): T {
+    return b;
+}
+
+fn main(): int {
+    mut chk: int = 0;
+    mut v3: string = "Aa";
+    mut a1: int[5] = [8 / 8, 6, 0, 0, -8];
+    mut w1: int[] = a1.copy();
+    mut c1: int = 0;
+    while c1 < 7 {
+        c1 = c1 + 1;
+        if strings::replace("", "bZA9a", "") <= g0(0, "A-a", "b") {
+            gc_collect();
+            // A same-size block: a freed `w1` is handed out again here.
+            mut junk: int[] = a1.copy();
+            junk[0] = 3;
+            junk[1] = 3;
+            junk[2] = 3;
+            junk[3] = 3;
+            junk[4] = 3;
+            chk = chk + (v3[w1[c1 % w1.length()] % strings::length(v3)] to int);
+        }
+    }
+    io::printline(chk);
+    test::assert(chk == 487, "w1's elements are read back unchanged");
+    return 0;
+}

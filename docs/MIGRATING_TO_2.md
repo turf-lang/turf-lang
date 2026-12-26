@@ -997,7 +997,7 @@ installed). It unpacks into `~/.turf`, adds one marked `PATH` block to your shel
 start-up file, and `install.sh --uninstall` removes exactly what it added. You can
 also unpack a release archive (`bin/ lib/ docs/ share/`) anywhere; it needs no
 `TURF_HOME`, because both programs find `lib/` from their own location. The
-installation steps are in the [README](../README.md#installation); LLVM and a
+installation steps are in the [README](../README.md#install); LLVM and a
 system C compiler are still needed to build and link programs.
 
 You no longer need `TURF_HOME`. If you set one for 1.x, either unset it or make
