@@ -162,19 +162,18 @@ llvm::Value *CodegenErrorVariantConstruct(const std::string &ErrorTypeName,
                                           const std::string &VariantName,
                                           const std::vector<llvm::Value *> &FieldVals,
                                           llvm::Value *MessageVal);
-/// The value of a variant of an enum with payloads (F-14b): a constant for one
-/// with no fields, else a new block holding @p FieldVals.
+/// The value of a variant of an enum with payloads (F-14b) holding @p FieldVals.
 llvm::Value *CodegenEnumVariant(const std::string &EnumName, const std::string &VariantName,
                                 const std::vector<llvm::Value *> &FieldVals);
-/// Whether @p EnumVal is the variant (Is), and the block its fields are in:
-/// field I is element I + 1 of @p Block's type Ty, to be read only once Is holds.
-struct EnumVariantTest {
-  llvm::Value *Is;
-  llvm::Value *Block;
-  llvm::StructType *Ty;
-};
-EnumVariantTest CodegenEnumVariantTest(llvm::Value *EnumVal, const std::string &EnumName,
-                                       const std::string &VariantName);
+/// Where the variant and fields of the enum value stored at @p Addr are: there,
+/// or in the heap block it points to.
+llvm::Value *CodegenEnumBlock(llvm::Value *Addr, const std::string &EnumName);
+/// Whether the value whose CodegenEnumBlock() is @p Block is the variant.
+llvm::Value *CodegenEnumIs(llvm::Value *Block, const std::string &EnumName,
+                           const std::string &VariantName);
+/// The address of the variant's field @p I, to be read only once it is that variant.
+llvm::Value *CodegenEnumField(llvm::Value *Block, const std::string &EnumName,
+                              const std::string &VariantName, size_t I);
 
 /// Reads field @p FieldIdx (0 = tag, 1 = message, 2 = payload) out of a
 /// runtime `TurfErrorValue*` value. Needed by CodegenStruct.cpp

@@ -1021,10 +1021,10 @@ public:
  * @brief `enum Shape { Circle(radius: double), Empty }`: an enum with at least
  *        one variant that carries fields (F-14b, FREEZE.md §6.18 / F-ENUM-1).
  *
- * A value is a pointer to an immutable block holding the variant's index and
- * its fields (CodegenEnumVariant()), so copying one shares the block. Null is
- * the zero value: the first variant with zero-filled fields. An enum with no
- * payload is a TurfEnumType, an integer.
+ * A value holds the variant's index and its fields, or for an enum that
+ * contains itself points to them on the GC heap (CodegenEnumVariant()). Its zero
+ * value is the first variant with zero-filled fields. An enum with no payload is
+ * a TurfEnumType, an integer.
  */
 class TurfPayloadEnumType : public TurfVariantType {
 public:

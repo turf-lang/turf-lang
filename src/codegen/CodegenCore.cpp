@@ -552,31 +552,139 @@ Value *CodegenErrorVariantConstruct(const std::string &ErrorTypeName,
 
 // ── Enums with payloads (F-14b, FREEZE.md §6.18 / F-ENUM-1) ─────────────────
 //
-// A value points to one immutable block, `{ i64 variant, fields... }`, named
-// for its variant so EmitAllTurfTypeDescs() describes it to the collector as it
-// does an error payload. Null is the zero value: the first variant with its
-// fields zero-filled, which zero-filled storage therefore holds.
+// A value is `{ i64 variant, slots... }`. Each variant's fields take slots of
+// their own kind, and variants share them: every number of up to eight bytes an
+// i64 one, every pointer a ptr one, anything else one of its own type. So no
+// word is a pointer under one variant and a number under another, and the
+// collector's bitmap for the type is right whichever variant a value is.
+//
+// An enum that contains itself has no such size. Its value points to an
+// immutable block on the GC heap, `{ i64 variant, fields... }`, of a type named
+// for the variant (EmitAllTurfTypeDescs()). Null is its zero value: the first
+// variant with default fields.
 
-static llvm::StructType *getEnumVariantStructType(const std::string &EnumName,
-                                                  const std::string &VariantName) {
-  static std::map<std::string, llvm::StructType *> Cache;
-  auto &Ty = Cache[EnumName + "::" + VariantName];
-  if (!Ty) {
-    std::vector<llvm::Type *> Body{Type::getInt64Ty(*TheContext)};
-    for (const auto &F : ErrorVariantFieldTypes(EnumName, VariantName))
-      Body.push_back(getLLVMType(F.get()));
-    Ty = llvm::StructType::create(*TheContext, Body, "enumpayload." + EnumName + "." + VariantName);
+static const TurfStructType *defaultStructOf(const TurfType *T);
+
+/// The enum with payloads @p T is, by itself or by name; null for another type.
+static const TurfVariantType *payloadEnumOf(const TurfType *T) {
+  if (!T || !(T->isPayloadEnum() || dynamic_cast<const NamedType *>(T)))
+    return nullptr;
+  const TurfVariantType *ET = lookupErrorTypeDecl(T->getName());
+  return ET && ET->isPayloadEnum() ? ET : nullptr;
+}
+
+// Whether a value of type T has a value of the enum Name inside it, not only a
+// reference or pointer to one.
+static bool holdsEnum(const TurfType *T, const std::string &Name, std::set<std::string> &Seen) {
+  if (const auto *AT = dynamic_cast<const ::ArrayType *>(T))
+    return AT->getSize() > 0 && holdsEnum(AT->getElementType(), Name, Seen);
+  if (const TurfVariantType *ET = payloadEnumOf(T)) {
+    if (ET->getName() == Name)
+      return true;
+    if (!Seen.insert(ET->getName()).second)
+      return false;
+    for (const auto &V : ET->getVariantInfos())
+      for (const auto &F : V.Fields)
+        if (holdsEnum(F.Type.get(), Name, Seen))
+          return true;
+    return false;
   }
-  return Ty;
+  if (const TurfStructType *ST = defaultStructOf(T)) {
+    if (!Seen.insert(ST->getName()).second)
+      return false;
+    for (const auto &F : ST->getFields())
+      if (holdsEnum(F.Type.get(), Name, Seen))
+        return true;
+  }
+  return false;
+}
+
+struct EnumLayout {
+  llvm::StructType *Inline = nullptr;                    // null: on the heap
+  std::map<std::string, llvm::StructType *> Blocks;      // on the heap: each variant's
+  std::map<std::string, std::vector<unsigned>> Elements; // of each field, by variant
+};
+
+static const EnumLayout &enumLayout(const TurfVariantType &ET) {
+  static std::map<std::string, EnumLayout> Cache;
+  if (auto It = Cache.find(ET.getName()); It != Cache.end())
+    return It->second;
+  bool Recursive = false;
+  for (const auto &V : ET.getVariantInfos())
+    for (const auto &F : V.Fields) {
+      std::set<std::string> Seen;
+      Recursive = Recursive || holdsEnum(F.Type.get(), ET.getName(), Seen);
+    }
+  // Cached before its fields' types are built: one that contains itself asks for
+  // its own type there, and gets a pointer.
+  EnumLayout &L = Cache[ET.getName()];
+  llvm::Type *I64 = Type::getInt64Ty(*TheContext);
+  std::vector<llvm::Type *> Slots{I64};
+  for (const auto &V : ET.getVariantInfos()) {
+    std::vector<llvm::Type *> Fields{I64};
+    std::vector<bool> Taken(Slots.size(), false);
+    Taken[0] = true;
+    auto &Elements = L.Elements[V.Name];
+    for (const auto &F : V.Fields) {
+      if (Recursive) {
+        Elements.push_back(Fields.size());
+        Fields.push_back(getLLVMType(F.Type.get()));
+        continue;
+      }
+      llvm::Type *Ty = getLLVMType(F.Type.get());
+      if (Ty->isIntegerTy() || Ty->isDoubleTy())
+        Ty = I64;
+      size_t I = 0;
+      while (I < Slots.size() && (Taken[I] || Slots[I] != Ty))
+        ++I;
+      if (I == Slots.size()) {
+        Slots.push_back(Ty);
+        Taken.push_back(false);
+      }
+      Taken[I] = true;
+      Elements.push_back(I);
+    }
+    if (Recursive)
+      L.Blocks[V.Name] = llvm::StructType::create(*TheContext, Fields,
+                                                  "enumpayload." + ET.getName() + "." + V.Name);
+  }
+  if (!Recursive)
+    L.Inline = llvm::StructType::create(*TheContext, Slots,
+                                        "enum." + TypeIdentity::llvmName(ET.getName()));
+  return L;
+}
+
+static llvm::Type *payloadEnumLLVMType(const TurfVariantType &ET) {
+  if (llvm::StructType *Ty = enumLayout(ET).Inline)
+    return Ty;
+  return PointerType::get(*TheContext, 0);
 }
 
 Value *CodegenEnumVariant(const std::string &EnumName, const std::string &VariantName,
                           const std::vector<Value *> &FieldVals) {
   const auto *ET = lookupErrorTypeDecl(EnumName);
   assert(ET && "F-14b: an enum variant of an unregistered enum reached Codegen");
-  Constant *Index =
-      ConstantInt::get(Type::getInt64Ty(*TheContext), ET->getVariantIndex(VariantName));
-  llvm::StructType *Ty = getEnumVariantStructType(EnumName, VariantName);
+  const EnumLayout &L = enumLayout(*ET);
+  const auto &Elements = L.Elements.at(VariantName);
+  llvm::Type *I64 = Type::getInt64Ty(*TheContext);
+  Constant *Index = ConstantInt::get(I64, ET->getVariantIndex(VariantName));
+  if (L.Inline) {
+    // The slots this variant leaves are zero: the collector reads the pointers.
+    std::vector<Constant *> Parts{Index};
+    for (unsigned I = 1; I < L.Inline->getNumElements(); ++I)
+      Parts.push_back(Constant::getNullValue(L.Inline->getElementType(I)));
+    Value *V = ConstantStruct::get(L.Inline, Parts);
+    for (size_t I = 0; I < FieldVals.size(); ++I) {
+      Value *F = FieldVals[I];
+      if (F->getType()->isDoubleTy())
+        F = Builder->CreateBitCast(F, I64);
+      else if (F->getType()->isIntegerTy())
+        F = Builder->CreateZExt(F, I64);
+      V = Builder->CreateInsertValue(V, F, Elements[I], "enumval");
+    }
+    return V;
+  }
+  llvm::StructType *Ty = L.Blocks.at(VariantName);
   if (FieldVals.empty()) {
     auto *GV = new GlobalVariable(*TheModule, Ty, /*isConstant=*/true, GlobalValue::PrivateLinkage,
                                   ConstantStruct::get(Ty, {Index}), "enumval");
@@ -585,17 +693,15 @@ Value *CodegenEnumVariant(const std::string &EnumName, const std::string &Varian
   }
   Value *Block = Builder->CreateCall(
       getOrCreateTurfRtAllocFn(),
-      {ConstantInt::get(Type::getInt64Ty(*TheContext),
-                        TheModule->getDataLayout().getTypeAllocSize(Ty).getFixedValue()),
+      {ConstantInt::get(I64, TheModule->getDataLayout().getTypeAllocSize(Ty).getFixedValue()),
        getOrForwardDeclareTurfTypeDescGlobal(Ty)},
       "enumval");
   Builder->CreateStore(Index, Builder->CreateStructGEP(Ty, Block, 0, "variant"));
   for (size_t I = 0; I < FieldVals.size(); ++I)
-    Builder->CreateStore(FieldVals[I], Builder->CreateStructGEP(Ty, Block, I + 1, "payload.field"));
+    Builder->CreateStore(FieldVals[I],
+                         Builder->CreateStructGEP(Ty, Block, Elements[I], "payload.field"));
   return Block;
 }
-
-static const TurfStructType *defaultStructOf(const TurfType *T);
 
 // GetDefaultValue() of a type as it stands in a field: a struct is there by
 // name, and a sized array by value.
@@ -614,33 +720,50 @@ static Constant *zeroField(const TurfType *T) {
   return GetDefaultValue(T);
 }
 
-// The block of an enum value: its own, or for null the first variant's zero one.
-static Value *enumBlock(Value *EnumVal, const std::string &EnumName) {
-  const std::string First = lookupErrorTypeDecl(EnumName)->getVariants().front();
+// The first variant with default fields, as Ty holds it: the inline type, or
+// that variant's block.
+static Constant *zeroVariant(const TurfVariantType &ET, llvm::StructType *Ty) {
+  const ErrorVariantInfo &First = ET.getVariantInfos().front();
+  const auto &Elements = enumLayout(ET).Elements.at(First.Name);
+  std::vector<Constant *> Parts;
+  for (llvm::Type *E : Ty->elements())
+    Parts.push_back(Constant::getNullValue(E));
+  for (size_t I = 0; I < First.Fields.size(); ++I)
+    if (Constant *Z = zeroField(First.Fields[I].Type.get());
+        Z->getType() == Ty->getElementType(Elements[I])) // else a number, zero already
+      Parts[Elements[I]] = Z;
+  return ConstantStruct::get(Ty, Parts);
+}
+
+Value *CodegenEnumBlock(Value *Addr, const std::string &EnumName) {
+  const auto *ET = lookupErrorTypeDecl(EnumName);
+  assert(ET && "F-14b: a value of an unregistered enum reached Codegen");
+  const EnumLayout &L = enumLayout(*ET);
+  if (L.Inline)
+    return Addr;
   const std::string Symbol = "enumzero." + EnumName;
   GlobalVariable *Zero = TheModule->getGlobalVariable(Symbol, /*AllowInternal=*/true);
   if (!Zero) {
-    llvm::StructType *Ty = getEnumVariantStructType(EnumName, First);
-    std::vector<Constant *> Parts{ConstantInt::get(Type::getInt64Ty(*TheContext), 0)};
-    for (const auto &F : ErrorVariantFieldTypes(EnumName, First))
-      Parts.push_back(zeroField(F.get()));
+    llvm::StructType *Ty = L.Blocks.at(ET->getVariants().front());
     Zero = new GlobalVariable(*TheModule, Ty, /*isConstant=*/true, GlobalValue::PrivateLinkage,
-                              ConstantStruct::get(Ty, Parts), Symbol);
+                              zeroVariant(*ET, Ty), Symbol);
   }
-  return Builder->CreateSelect(Builder->CreateIsNull(EnumVal), Zero, EnumVal, "enum.block");
+  Value *V = Builder->CreateLoad(PointerType::get(*TheContext, 0), Addr, "enum.ptr");
+  return Builder->CreateSelect(Builder->CreateIsNull(V), Zero, V, "enum.block");
 }
 
-EnumVariantTest CodegenEnumVariantTest(Value *EnumVal, const std::string &EnumName,
-                                       const std::string &VariantName) {
-  const auto *ET = lookupErrorTypeDecl(EnumName);
-  assert(ET && "F-14b: an enum pattern of an unregistered enum reached Codegen");
-  Value *Block = enumBlock(EnumVal, EnumName);
-  Value *Index = Builder->CreateLoad(Type::getInt64Ty(*TheContext), Block, "enum.variant");
-  return {Builder->CreateICmpEQ(
-              Index, ConstantInt::get(Type::getInt64Ty(*TheContext),
-                                      ET->getVariantIndex(VariantName)),
-              "pat.varianteq"),
-          Block, getEnumVariantStructType(EnumName, VariantName)};
+Value *CodegenEnumIs(Value *Block, const std::string &EnumName, const std::string &VariantName) {
+  llvm::Type *I64 = Type::getInt64Ty(*TheContext);
+  const size_t Index = lookupErrorTypeDecl(EnumName)->getVariantIndex(VariantName);
+  return Builder->CreateICmpEQ(Builder->CreateLoad(I64, Block, "enum.variant"),
+                               ConstantInt::get(I64, Index), "pat.varianteq");
+}
+
+Value *CodegenEnumField(Value *Block, const std::string &EnumName, const std::string &VariantName,
+                        size_t I) {
+  const EnumLayout &L = enumLayout(*lookupErrorTypeDecl(EnumName));
+  return Builder->CreateStructGEP(L.Inline ? L.Inline : L.Blocks.at(VariantName), Block,
+                                  L.Elements.at(VariantName)[I], "pat.payload");
 }
 
 
@@ -1027,7 +1150,10 @@ llvm::Type *getLLVMType(const TurfType *T) {
   // like any other string. AnyErrorType (the type of `err` inside
   // `recover as err run { ... }`) is the SAME tag string with its concrete
   // error type erased, so it gets the identical representation.
-  if (T->isUserError() || T->isAnyError() || T->isPayloadEnum()) {
+  if (T->isPayloadEnum())
+    if (const TurfVariantType *ET = payloadEnumOf(T))
+      return LLVMTypeCache[Key] = payloadEnumLLVMType(*ET);
+  if (T->isUserError() || T->isAnyError()) {
     return LLVMTypeCache[Key] = PointerType::get(*TheContext, 0);
   }
 
@@ -1054,7 +1180,9 @@ llvm::Type *getLLVMType(const TurfType *T) {
       if (auto Registered = Symbols()->LookupType(T->getName())) {
         if (dynamic_cast<const TurfEnumType *>(Registered.get()))
           return LLVMTypeCache[Key] = llvm::Type::getInt64Ty(*TheContext);
-        if (Registered->isUserError() || Registered->isPayloadEnum())
+        if (const TurfVariantType *ET = payloadEnumOf(Registered.get()))
+          return LLVMTypeCache[Key] = payloadEnumLLVMType(*ET);
+        if (Registered->isUserError())
           return LLVMTypeCache[Key] = PointerType::get(*TheContext, 0);
       }
     }
@@ -1696,6 +1824,10 @@ llvm::Constant *GetDefaultValue(const TurfType *T) {
     return llvm::ConstantStruct::get(StructTy, FieldVals);
   }
 
+  if (const TurfVariantType *ET = payloadEnumOf(T))
+    if (llvm::StructType *Ty = enumLayout(*ET).Inline)
+      return zeroVariant(*ET, Ty);
+
   if (auto *GT = dynamic_cast<const GenericType *>(T)) {
     llvm::Type *LLVMTy = getLLVMType(T);
     return llvm::Constant::getNullValue(LLVMTy);
@@ -1910,9 +2042,8 @@ static llvm::Value *emitHashRec(llvm::Value *V, const TurfType *T, llvm::Value *
   }
   if (VT->isIntegerTy()) // int, int32, char, bool, an enum
     return hashCombine(H, Builder->CreateIntCast(V, I64, VT->getIntegerBitWidth() > 8));
-  if (T && VT->isPointerTy() && (T->isPayloadEnum() || dynamic_cast<const NamedType *>(T)))
-    if (const auto *ET = lookupErrorTypeDecl(T->getName()); ET && ET->isPayloadEnum())
-      return emitHashEnum(V, ET, H, Depth);
+  if (const TurfVariantType *ET = payloadEnumOf(T))
+    return emitHashEnum(V, ET, H, Depth);
   if (VT->isPointerTy()) // a reference, a pointer: by address
     return hashCombine(H, Builder->CreatePtrToInt(V, I64));
   if (T && T->isFunc() && VT == getFnValueLLVMType()) { // code and environment, as `==`
@@ -1958,13 +2089,16 @@ static llvm::Value *emitHashEnum(llvm::Value *V, const TurfVariantType *ET, llvm
                                  int Depth) {
   static bool Inside = false;
   llvm::Type *I64 = llvm::Type::getInt64Ty(*TheContext);
-  llvm::Value *Block = enumBlock(V, ET->getName());
+  llvm::Function *F = Builder->GetInsertBlock()->getParent();
+  llvm::IRBuilder<> TmpB(&F->getEntryBlock(), F->getEntryBlock().begin());
+  llvm::AllocaInst *Slot = TmpB.CreateAlloca(V->getType(), nullptr, "hash.enum");
+  Builder->CreateStore(V, Slot);
+  llvm::Value *Block = CodegenEnumBlock(Slot, ET->getName());
   llvm::Value *Index = Builder->CreateLoad(I64, Block, "enum.variant");
   H = hashCombine(H, Index);
   if (Inside)
     return H;
   Inside = true;
-  llvm::Function *F = Builder->GetInsertBlock()->getParent();
   auto *Done = llvm::BasicBlock::Create(*TheContext, "hash.enum.done", F);
   auto *Switch = Builder->CreateSwitch(Index, Done);
   std::vector<std::pair<llvm::Value *, llvm::BasicBlock *>> Out{{H, Builder->GetInsertBlock()}};
@@ -1976,11 +2110,10 @@ static llvm::Value *emitHashEnum(llvm::Value *V, const TurfVariantType *ET, llvm
     auto *BB = llvm::BasicBlock::Create(*TheContext, "hash.variant", F);
     Switch->addCase(llvm::ConstantInt::get(*TheContext, llvm::APInt(64, At)), BB);
     Builder->SetInsertPoint(BB);
-    llvm::StructType *Ty = getEnumVariantStructType(ET->getName(), Info.Name);
     llvm::Value *Acc = H;
     for (size_t I = 0; I < Info.Fields.size(); ++I)
-      Acc = emitHashRec(Builder->CreateLoad(Ty->getElementType(I + 1),
-                                            Builder->CreateStructGEP(Ty, Block, I + 1)),
+      Acc = emitHashRec(Builder->CreateLoad(getLLVMType(Info.Fields[I].Type.get()),
+                                            CodegenEnumField(Block, ET->getName(), Info.Name, I)),
                         Info.Fields[I].Type.get(), Acc, Depth + 1);
     Out.push_back({Acc, Builder->GetInsertBlock()});
     Builder->CreateBr(Done);

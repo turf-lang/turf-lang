@@ -754,8 +754,8 @@ fn main(): int {
 - Fields are read only by matching the variant in a `compare`, so a field of a variant the value is not cannot be read. `s.radius` does not exist.
 - A pattern lists every field or ends in `..`, as for an [error's payload](error_handling.md#payloads-data-on-a-variant): `Shape::Rectangle(w, ..)`. A field takes any pattern a struct's field does: a name binds, and `Shape::Circle(0 | 1)` tests.
 - A field can be any type a struct field can, including the enum itself: `enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }`. A `!T`, an error type and `void` are `E096`.
-- A value does not change after it is built. Assign a new one to the variable instead. Copying one copies a pointer: the fields are on the GC heap.
-- A field cannot hold a reference to a local (`E086`), even in a value that never leaves the function, because the fields are on the heap. That holds for a function you pass the reference to that builds the value, too. Put the value there with `heap(value)`.
+- A value does not change after it is built. Assign a new one to the variable instead. A value holds its fields itself, in as much room as its variants need between them, so building or copying one allocates nothing. An enum that contains itself, like `Tree`, has no fixed size: its value is a pointer to fields on the GC heap, so building a variant with fields allocates and copying copies the pointer. A `List` of the enum does not count as containing it.
+- A field cannot hold a reference to a local (`E086`), even in a value that never leaves the function. That holds for a function you pass the reference to that builds the value, too. Put the value there with `heap(value)`.
 - Zero-filled storage, such as a new array's element or a field left out of a struct, holds the first variant with zero-filled fields. A `&T` has no such value, so the first variant cannot hold one (`E096`).
 - `==` does not compare two of them (`E124`). Use `compare`, or declare `operator ==`.
 - An enum with fields on any variant has no ordinals: the casts and members below are for enums whose variants are all names.

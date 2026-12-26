@@ -194,9 +194,21 @@ static bool typeHoldsString(const TurfType *T, int Depth = 0) {
     return true;
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(T))
     return AT->getSize() > 0 && typeHoldsString(AT->getElementType(), Depth + 1);
+  TurfTypePtr Registered;
+  if (Symbols() && dynamic_cast<const NamedType *>(T)) {
+    Registered = Symbols()->LookupType(T->getName());
+    if (Registered)
+      T = Registered.get();
+  }
+  // An enum with payloads stored inline is its first variant when zero.
+  if (T->isPayloadEnum()) {
+    if (!getLLVMType(T)->isPointerTy())
+      for (const auto &F : static_cast<const TurfVariantType *>(T)->getVariantInfos().front().Fields)
+        if (typeHoldsString(F.Type.get(), Depth + 1))
+          return true;
+    return false;
+  }
   const auto *ST = dynamic_cast<const TurfStructType *>(T);
-  if (!ST && Symbols() && dynamic_cast<const NamedType *>(T))
-    ST = dynamic_cast<const TurfStructType *>(Symbols()->LookupType(T->getName()).get());
   if (!ST)
     return false;
   for (const auto &F : ST->getFields())

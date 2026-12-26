@@ -982,10 +982,14 @@ footing §6.17 was frozen on. Full account:
   payload refuses, an enum's does too. An enum with a payload on any variant is
   its own kind of type: no ordinal, so no casts, ordering, `COUNT`, `VALUES` or
   `NAMES`, and `==` needs a declared operator (E124). An enum with none keeps
-  the integer layout and all of those. A value is a pointer to an immutable
-  GC block `{ i64 variant, fields... }` with its own `TurfTypeDesc`; null is the
-  first variant with zero-filled fields, so the first variant may
-  not hold a `&T` (E096). `hash_of` reads the variant and its fields. Building one with a reference to a local is
+  the integer layout and all of those. A value is immutable and
+  stored inline as `{ i64 variant, slots... }`: variants share the slots, but a
+  pointer never shares one with a number, so one `TurfTypeDesc` bitmap is exact
+  for every variant. An enum that contains itself by value, directly or through a
+  struct, a sized array or another enum, is instead a pointer to a GC block
+  `{ i64 variant, fields... }`; the declaration alone decides which. Zero-filled
+  storage is the first variant with zero-filled fields, so the first variant may
+  not hold a `&T` (E096). The layout is not a promise: `sizeof` may change. `hash_of` reads the variant and its fields. Building one with a reference to a local is
   E086.
 
 ### 6.19 Generic operators — FROZEN (LEC-006, 2026-10-01)

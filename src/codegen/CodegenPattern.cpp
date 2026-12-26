@@ -159,16 +159,15 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
     const auto *Head = static_cast<const ScopeAccessExprAST *>(EV->getHead());
     // An enum's variant (F-14b): its index, then its fields after it.
     if (sem::resolvedKind(*Head) == ScopeAccessKind::PayloadEnumVariant) {
-      Value *EnumVal = Builder->CreateLoad(PointerType::get(*TheContext, 0), Addr, "pat.enum");
-      const EnumVariantTest Test =
-          CodegenEnumVariantTest(EnumVal, sem::leftName(*Head), Head->getRightName());
+      const std::string Enum = sem::leftName(*Head), Variant = Head->getRightName();
+      Value *Block = CodegenEnumBlock(Addr, Enum);
       BasicBlock *IsBB = BasicBlock::Create(*TheContext, "pat.variantok", TheFunction);
-      Builder->CreateCondBr(Test.Is, IsBB, FailBB);
+      Builder->CreateCondBr(CodegenEnumIs(Block, Enum, Variant), IsBB, FailBB);
       Builder->SetInsertPoint(IsBB);
       for (size_t I = 0; I < EV->getSubs().size(); ++I) {
         const TurfType *FieldTy = sem::fieldTypes(*EV)[I].get();
         if (!emitPatternTest(EV->getSubsMut()[I].get(),
-                             Builder->CreateStructGEP(Test.Ty, Test.Block, I + 1, "pat.payload"),
+                             CodegenEnumField(Block, Enum, Variant, I),
                              FieldTy, getLLVMType(FieldTy), FailBB, TheFunction, Slots))
           return false;
       }
