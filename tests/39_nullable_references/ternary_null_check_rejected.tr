@@ -1,0 +1,107 @@
+// Each value of a ternary is checked with what the condition proves on the way
+// to it. Neither was looked at before (#415): `b give p.v otherwise 0` compiled
+// and read through a null `p`.
+import io;
+
+struct P { v: int, next: &?P }
+
+fn P.get(): int { return self.v; }
+fn P.cut(): int {
+    self.next = null;
+    return 1;
+}
+fn read(p: &P): int { return p.v; }
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_unrelated_condition(): void {
+    immut f = fn(p: &?P, b: bool): int { return b give p.v otherwise 0; };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_otherwise_value(): void {
+    immut f = fn(p: &?P, b: bool): int { return b give 0 otherwise p.v; };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_condition(): void {
+    immut f = fn(p: &?P): int { return p.v > 0 give 1 otherwise 0; };
+}
+
+// The test proves the other value.
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_wrong_side(): void {
+    immut f = fn(p: &?P): int { return p != null give 0 otherwise p.v; };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_or(): void {
+    immut f = fn(p: &?P, b: bool): int { return p != null || b give p.v otherwise 0; };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_not(): void {
+    immut f = fn(p: &?P): int { return !(p == null) give 0 otherwise p.v; };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_nested(): void {
+    immut f = fn(p: &?P, a: bool, b: bool): int {
+        return a give 1 otherwise b give p.v otherwise 0;
+    };
+}
+
+@test(compile_error, E081, "the method `get` of `p`, which might be `null` here")
+fn rejects_method_call(): void {
+    immut f = fn(p: &?P, b: bool): int { return b give p.get() otherwise 0; };
+}
+
+// Everywhere a statement holds a ternary.
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_argument(): void {
+    immut f = fn(p: &?P, b: bool): void { io::printline(b give p.v otherwise 0); };
+}
+
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_loop_condition(): void {
+    immut f = fn(p: &?P, b: bool): void {
+        while (b give p.v otherwise 0) > 0 {
+            io::printline(1);
+        }
+    };
+}
+
+@test(compile_error, E082, "`p` to a non-null reference here")
+fn rejects_cast(): void {
+    immut f = fn(p: &?P, b: bool): int { return b give read(p to &P) otherwise 0; };
+}
+
+@test(compile_error, E082, "`p` as a non-null reference here")
+fn rejects_argument_of_a_reference_type(): void {
+    immut f = fn(p: &?P, b: bool): int { return b give read(p) otherwise 0; };
+}
+
+@test(compile_error, E081, "the field `v` of `h.next`, which might be `null` here")
+fn rejects_field_path(): void {
+    immut f = fn(h: &P, b: bool): int { return b give h.next.v otherwise 0; };
+}
+
+// A test inside the ternary proves nothing after it.
+@test(compile_error, E081, "the field `v` of `p`, which might be `null` here")
+fn rejects_use_after_ternary(): void {
+    immut f = fn(p: &?P): int {
+        immut a: int = p != null give p.v otherwise 0;
+        return a + p.v;
+    };
+}
+
+// The call in one value may clear the field that was tested.
+@test(compile_error, E081, "the field `v` of `h.next`, which might be `null` here")
+fn rejects_field_changed_by_a_value(): void {
+    immut f = fn(h: &P, b: bool): int {
+        if h.next != null {
+            immut a: int = b give h.cut() otherwise 0;
+            return h.next.v + a;
+        }
+        return 0;
+    };
+}

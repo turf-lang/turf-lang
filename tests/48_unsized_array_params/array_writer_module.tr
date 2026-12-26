@@ -1,0 +1,15 @@
+// Imported by the fail_note_names_module_file_* tests: functions that write
+// through a slice, declared in a file of their own.
+pub struct Grid { pub cells: int[3] }
+
+fn fill(xs: int[], v: int): void {
+    xs[0] = v;
+}
+
+pub fn Grid.wipe(): void {
+    fill(self.cells, 0);
+}
+
+pub fn blank(xs: int[]): void {
+    fill(xs, 0);
+}

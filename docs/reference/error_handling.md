@@ -162,7 +162,7 @@ fn main(): int {
 }
 ```
 
-The payload is copied to the heap, so it outlives the function that built it. A reference field may therefore hold a parameter or a `heap()` value, but not the address of a local variable (`&local` is E086).
+The payload is copied to the heap, so it outlives the function that built it. A reference field may therefore hold a parameter or a `heap()` value, but not the address of a local variable (`&local` is E086). Passing `&local` to a function that builds the error is E086 too, even when the caller handles that error itself. (Passing it to a function that calls the builder and handles the error inside is fine.)
 
 **A variant with fields is not a value on its own.** `return IOError::NotFound;` is E096: there is no `path` to fill in. A bare reference is legal in only two places, where just *which* variant occurred is read: as an operand of `==` / `!=`, and as the head of a pattern.
 

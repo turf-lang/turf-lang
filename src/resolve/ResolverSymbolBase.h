@@ -649,4 +649,10 @@ inline SourceLocation toSourceLocation(ResolverSourceLocation R) {
 /// mistaken for the program's own. Defined in ResolverCore.cpp.
 SourceLocation candidateLocation(const ResolverFunctionSymbol &Cand);
 
+/// The same for a module constant. A note at a declaration that may be in
+/// another file uses one of these two, never toSourceLocation(DeclLoc): that
+/// has no file, and is drawn as a line of the file the error is in (E060's
+/// note once showed a line of `list.tr` as a line of the user's program).
+SourceLocation constantLocation(const ResolverConstantSymbol &C);
+
 #endif // RESOLVER_SYMBOL_BASE_H

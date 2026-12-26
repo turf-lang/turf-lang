@@ -1,0 +1,120 @@
+// A payload another function builds may hold a heap reference, or one the caller
+// was itself given: both outlive the caller's frame (contrast
+// error_payload_built_by_call_rejected.tr).
+import test;
+
+struct N { val: int }
+error E { Bad(p: &N), Count(n: int), Other }
+
+fn mk(p: &N): !int { return E::Bad(p); }
+fn mk_count(p: &N): !int { return E::Count(p.val); } // copies a number out
+fn check(p: &N): !int {
+    if p.val < 0 {
+        return E::Other;
+    }
+    return p.val;
+}
+
+fn from_heap(): !int {
+    mut n: N = N::default();
+    n.val = 42;
+    return try mk(heap(n));
+}
+fn from_heap_local(): !int {
+    mut n: N = N::default();
+    n.val = 43;
+    immut h: &N = heap(n);
+    return try mk(h);
+}
+fn from_caller(p: &N): !int { return try mk(p); }
+fn no_reference_kept(): !int {
+    mut n: N = N::default();
+    n.val = 44;
+    return try mk_count(&n);
+}
+fn no_payload(): !int {
+    mut n: N = N::default();
+    n.val = 45;
+    return try check(&n);
+}
+
+// The error is handled in the function that got it, so its payload stays there.
+fn handles_produce(p: &N): int { return mk(p) recover produce 1; }
+fn handles_run(p: &N): int {
+    immut v: int = mk(p) recover run {
+        return 2;
+    };
+    return v;
+}
+fn handles_reading(p: &N): int {
+    immut v: int = mk(p) recover as err run {
+        compare err {
+            matches E::Bad(q):
+            return twice(q);
+            done
+            matches E::Count(n):
+            return n;
+            done
+            otherwise:
+            return -1;
+        }
+    };
+    return v;
+}
+fn handles_matching(p: &N): int {
+    immut v: int = mk(p) recover as err run {
+        if err == E::Other {
+            return -1;
+        }
+        return 3;
+    };
+    return v;
+}
+fn twice(p: &N): int { return p.val * 2; }
+
+fn clobber(d: int): int {
+    mut b: int[64];
+    for i in 0..64 {
+        b[i] = 7777 + i;
+    }
+    if d > 0 {
+        return clobber(d - 1) + b[d];
+    }
+    return b[5];
+}
+
+fn payload(which: int, p: &N): int {
+    immut v: int = (which == 0 give from_heap() otherwise which == 1 give from_heap_local()
+        otherwise which == 2 give from_caller(p) otherwise which == 3 give no_reference_kept()
+        otherwise no_payload()) recover as err run {
+        clobber(3);
+        compare err {
+            matches E::Bad(q):
+            return q.val;
+            done
+            matches E::Count(n):
+            return n;
+            done
+            otherwise:
+            return -1;
+        }
+    };
+    return v;
+}
+
+fn main(): int {
+    mut n: N = N::default();
+    n.val = 7;
+    test::assert(payload(0, &n) == 42, "a heap reference");
+    test::assert(payload(1, &n) == 43, "a variable holding a heap reference");
+    test::assert(payload(2, &n) == 7, "a reference the function was given");
+    test::assert(payload(3, &n) == 44, "a number copied out of the local");
+    test::assert(payload(4, &n) == 45, "a callee that keeps nothing");
+    mut own: N = N::default();
+    own.val = 21;
+    test::assert(handles_produce(&own) == 1, "handled by `recover produce`");
+    test::assert(handles_run(&own) == 2, "handled by `recover run`");
+    test::assert(handles_reading(&own) == 42, "read through in the handler");
+    test::assert(handles_matching(&own) == 3, "compared in the handler");
+    return 0;
+}

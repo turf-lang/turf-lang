@@ -35,7 +35,8 @@ struct ReturnedFrom {
 // a struct parameter, at FromPath) into what another one refers to (Into, at
 // IntoPath), on some path through the function. A path is as in ReturnedFrom,
 // with two segments of its own: `.?` for an unknown number of steps (`cur =
-// cur.next` in a loop) and `.(kept)` for the inside of a collection.
+// cur.next` in a loop) and `.(kept)` for the inside of a collection. Into is
+// empty for a store into a payload, with IntoPath `.(error)` for an error's.
 struct StoredParam {
   std::string From, FromPath;
   bool ByValue = false;

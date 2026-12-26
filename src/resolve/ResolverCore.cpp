@@ -47,8 +47,15 @@ SourceLocation candidateLocation(const ResolverFunctionSymbol &Cand) {
       L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
     if (L.Filename.empty())
       L.Filename = "<module " + Cand.SourceModule + ">";
+  } else if (Cand.Decl) {
+    // The program's own function, called from a module's generic body.
+    L.Filename = Cand.Decl->getNameLoc().Filename;
   }
   return L;
+}
+
+SourceLocation constantLocation(const ResolverConstantSymbol &C) {
+  return InModuleFile(toSourceLocation(C.DeclLoc), C.SourceModule);
 }
 
 
