@@ -1109,8 +1109,11 @@ Value *FuncCallExprAST::codegen() {
   // Resolver::visitFuncCall rejects it first. The arguments are evaluated in
   // source order, fields (each cast to its declared type, as a struct field
   // initialiser would be) and then the trailing message if one was written.
-  if (ScopeCallee &&
-      sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
+  const bool BuildsEnum =
+      ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::PayloadEnumConstruct;
+  if (BuildsEnum ||
+      (ScopeCallee &&
+       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct)) {
     const std::vector<TurfTypePtr> FieldTypes =
         ErrorVariantFieldTypes(sem::leftName(*ScopeCallee), ScopeCallee->getRightName());
     std::vector<Value *> FieldVals;
@@ -1124,6 +1127,9 @@ Value *FuncCallExprAST::codegen() {
       else
         MsgVal = V;
     }
+    if (BuildsEnum)
+      return CodegenEnumVariant(sem::leftName(*ScopeCallee), ScopeCallee->getRightName(),
+                                FieldVals);
     return CodegenErrorVariantConstruct(sem::leftName(*ScopeCallee),
                                         ScopeCallee->getRightName(), FieldVals,
                                         MsgVal);

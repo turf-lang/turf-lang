@@ -98,6 +98,14 @@ static void rejectTestCall(const FuncCallExprAST &Node) {
 }
 
 
+// `radius: double, name: string`: a variant's fields as declared.
+static std::string payloadSignature(const ErrorVariantInfo &Info) {
+  std::string Sig;
+  for (size_t I = 0; I < Info.Fields.size(); ++I)
+    Sig += (I ? ", " : "") + Info.Fields[I].Name + ": " + Info.Fields[I].Type->getName();
+  return Sig;
+}
+
 void Resolver::visitFuncCall(FuncCallExprAST &Node) {
   resolveWrittenTypeArgs(const_cast<ExprAST *>(Node.getCallee()));
   // Resolve argument expressions first so any nested variable lookups happen
@@ -277,6 +285,37 @@ void Resolver::visitFuncCall(FuncCallExprAST &Node) {
                 "Remove the `(...)`, because `" + LeftName + "::" + CalleeName +
                     "` is already a complete value.")
           .raise();
+      return;
+    }
+
+    // `Shape::Circle(2.0)`: one argument per field, in order (F-14b).
+    if (auto ET = SymTable_.lookupPayloadEnum(LeftName)) {
+      sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::PayloadEnumVariant);
+      const ErrorVariantInfo *Info = ET->getVariantInfo(CalleeName);
+      const std::string Full = TypeIdentity::bareName(LeftName) + "::" + CalleeName;
+      if (!Info) {
+        RankedSuggestions Suggestions;
+        Suggestions.Local =
+            SuggestionIndex::suggestVisible(CalleeName, ET->getVariantNames());
+        NoSuchVariantError(ScopeCallee->getRightLoc(), "enum", LeftName, CalleeName, Suggestions)
+            .raise();
+      } else if (Info->Fields.empty()) {
+        TypeError(Node.getLoc(), ErrCode::NotCallable,
+                  "I cannot call `" + Full + "`, which is an enum variant with no fields.",
+                  "Remove the `(...)`, because `" + Full + "` is already a complete value.")
+            .raise();
+      } else if (Node.getArgs().size() != Info->Fields.size()) {
+        const size_t Want = Info->Fields.size(), Got = Node.getArgs().size();
+        ErrorPayloadError(Node.getLoc(),
+                          "`" + Full + "` declares " + std::to_string(Want) + " field" +
+                              (Want == 1 ? "" : "s") + " (" + payloadSignature(*Info) +
+                              "), but I found " + std::to_string(Got) + " argument" +
+                              (Got == 1 ? "" : "s") + ".",
+                          "Pass one argument per field, in order.")
+            .raise();
+      } else {
+        sem::setResolvedKind(*ScopeCallee, ScopeAccessKind::PayloadEnumConstruct);
+      }
       return;
     }
 
@@ -1064,6 +1103,27 @@ void Resolver::visitScopeAccess(ScopeAccessExprAST &Node) {
         NoSuchVariantError(Node.getRightLoc(), "enum", LeftName, RightName, Suggestions)
             .raise();
       }
+    }
+    return;
+  }
+
+  if (auto ET = SymTable_.lookupPayloadEnum(LeftName)) {
+    sem::setResolvedKind(Node, ScopeAccessKind::PayloadEnumVariant);
+    if (!validateModuleQualifier(Node.getModuleQualifier(), LeftName, qualifierLoc(Node.getLeftLoc(), Node.getModuleQualifier())))
+      return;
+    const ErrorVariantInfo *Info = ET->getVariantInfo(RightName);
+    const std::string Full = TypeIdentity::bareName(LeftName) + "::" + RightName;
+    if (!Info) {
+      RankedSuggestions Suggestions;
+      Suggestions.Local = SuggestionIndex::suggestVisible(RightName, ET->getVariantNames());
+      NoSuchVariantError(Node.getRightLoc(), "enum", LeftName, RightName, Suggestions).raise();
+    } else if (!Info->Fields.empty() && !sem::isTagOperand(Node)) {
+      ErrorPayloadError(Node.getPathSpan(),
+                        "I cannot use `" + Full + "` on its own, because it declares payload "
+                            "fields (" + payloadSignature(*Info) + ").",
+                        "Construct it with its payload as `" + Full + "(...)`, or test for it "
+                            "in a `compare` with `matches " + Full + "(..):`.")
+          .raise();
     }
     return;
   }

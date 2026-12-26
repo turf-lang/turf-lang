@@ -1959,6 +1959,14 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
             EV && !Guard && sem::fact(*EV, SemanticModel::Fact::FieldsIrrefutable))
           if (const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead()))
             CoveredValues.insert(Head->getRightName());
+      } else if (SubjectTy && SubjectTy->isPayloadEnum()) {
+        check(PatExpr.get());
+        InvalidPatternError(SpanLabels::spanOf(PatExpr.get(), Arm.Loc),
+                            "I cannot match `" + TypeIdentity::bareName(SubjectTypeName) +
+                                "` against a value, because its variants carry fields.",
+                            "Name a variant and what to do with its fields, e.g. `" +
+                                TypeIdentity::bareName(SubjectTypeName) + "::V(..)`.")
+            .raise();
       } else {
       check(PatExpr.get());
       TurfTypePtr PatTy = getType(PatExpr.get());
@@ -2123,6 +2131,14 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
               : "Add an arm for each, such as `" + Missing[0] +
                     " => value`, or `_ => value` for the rest. An arm with a guard does "
                     "not count: its guard may be false.")
+          .raise();
+    } else if (SubjectTy && SubjectTy->isPayloadEnum()) {
+      NonExhaustiveCompareError(
+          Node.getLoc(), "enum comparison", TypeIdentity::bareName(SubjectTy->getName()),
+          "Missing variants:", Coverage.missing(),
+          "Add an arm for each missing variant, or `otherwise:` (or `matches _:`) for the "
+          "rest. `V(..)` covers a variant whatever its fields hold; a guarded arm does not "
+          "count, and neither does one whose field pattern can fail to match.")
           .raise();
     } else if (ET) {
       std::vector<std::string> Missing;

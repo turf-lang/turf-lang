@@ -80,6 +80,18 @@ public:
                    std::shared_ptr<TurfEnumType> ET,
                    const std::string &ModuleName = "");
   std::shared_ptr<TurfEnumType> lookupEnumType(const std::string& Name) const;
+  /// An `enum` with payloads (F-14b) is an enum to a reader and, here, a type
+  /// of its own: every isEnumName() caller means one that is an integer. Its
+  /// declaration shares registerEnumType()'s duplicate check.
+  std::optional<ResolverSourceLocation>
+  registerPayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                      std::shared_ptr<TurfPayloadEnumType> ET,
+                      const std::string &ModuleName = "");
+  /// As replaceErrorType(), for an enum with payloads.
+  bool replacePayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                          std::shared_ptr<TurfPayloadEnumType> ET);
+  bool isEnumDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const;
+  std::shared_ptr<TurfPayloadEnumType> lookupPayloadEnum(const std::string &Name) const;
   bool isEnumName(const std::string& Name) const;
   std::vector<std::string> getAllEnumNames() const;
 
@@ -174,6 +186,7 @@ private:
 
   /// Enums declared in the current file or any transitively-imported module.
   std::unordered_map<std::string, std::shared_ptr<TurfEnumType>> RegisteredEnums_;
+  std::unordered_map<std::string, std::shared_ptr<TurfPayloadEnumType>> RegisteredPayloadEnums_;
 
   /// Parallel to RegisteredEnums_, since TurfEnumType itself carries no
   /// declaration location -- see registerEnumType()'s doc comment.

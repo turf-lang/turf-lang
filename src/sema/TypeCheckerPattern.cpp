@@ -346,7 +346,24 @@ bool TypeChecker::checkPattern(
   // ── An error-variant pattern: `E::V(sub, ..)` (LEC-004) ───────────────────
   if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(Pat)) {
     TurfTypePtr Subject = resolveNamed(Ty);
-    if (!Subject || !(Subject->isAnyError() || Subject->isUserError())) {
+    const auto *Named = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
+    const TurfTypePtr HeadTy =
+        Named && Symbols() ? Symbols()->LookupType(sem::leftName(*Named)) : nullptr;
+    if (HeadTy && HeadTy->isPayloadEnum() &&
+        (!Subject || Subject->getName() != HeadTy->getName())) {
+      const std::string Enum = TypeIdentity::bareName(HeadTy->getName());
+      InvalidPatternError(
+          patternAt(EV),
+          "This is a pattern for the enum `" + Enum + "`, and what it matches is " +
+              (Ty ? SpanLabels::aType(Ty) : std::string("of an unknown type")) + ".",
+          Ty && (Ty->isReference() || Ty->isNullableReference())
+              ? "Match the value the reference is to: `compare r to " + Enum + " { ... }`."
+              : "Match a value of type `" + Enum + "`.")
+          .raise();
+      return false;
+    }
+    if (!Subject || !(Subject->isAnyError() || Subject->isUserError() ||
+                      Subject->isPayloadEnum())) {
       InvalidPatternError(
           patternAt(EV),
           "This is an error-variant pattern, and what it matches is " +
@@ -361,10 +378,7 @@ bool TypeChecker::checkPattern(
     }
 
     const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
-    const TurfUserErrorType *ET = nullptr;
-    if (Head && Symbols())
-      if (auto T = Symbols()->LookupType(sem::leftName(*Head)))
-        ET = dynamic_cast<const TurfUserErrorType *>(T.get());
+    const auto *ET = dynamic_cast<const TurfVariantType *>(HeadTy.get());
     const ErrorVariantInfo *Info = ET ? ET->getVariantInfo(Head->getRightName()) : nullptr;
     if (!Info) // The Resolver already reported an unknown type or variant.
       return false;
@@ -375,13 +389,13 @@ bool TypeChecker::checkPattern(
     // A subject of a declared error type can only ever hold that type's
     // variants; a pattern over another type's is a pattern that can never
     // match. (An open `AnyErrorType` subject can hold anything.)
-    if (Subject->isUserError() && Subject->getName() != ET->getName()) {
+    if (!Subject->isAnyError() && Subject->getName() != ET->getName()) {
       InvalidPatternError(
           patternAt(EV),
           "This pattern is over `" + Full + "`, and what it matches is " +
               SpanLabels::aType(Subject) + ".",
           "Name one of the variants of `" + Subject->getName() +
-              "`: an error of that type is only ever one of its own.")
+              "`: a value of that type is only ever one of its own.")
           .raise();
       return false;
     }

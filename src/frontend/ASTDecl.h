@@ -207,6 +207,11 @@ inline std::vector<ErrorVariantInfo> lowerSyntax(const std::vector<WrittenErrorV
   }
   return Out;
 }
+// The variants @p Written of an `error` or `enum` with their payload types
+// resolved: those of the type registered as @p TypeName
+// (Resolver::registerResolvedPayloads()), or with none, lowerSyntax()'s.
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const std::string &TypeName,
+                                                 const std::vector<WrittenErrorVariant> &Written);
 
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
@@ -446,6 +451,10 @@ public:
     const std::string&              getName()     const { return Name; }
     const std::vector<std::string>& getVariants() const { return Variants; }
     const SourceLocation&           getLoc()      const { return Loc; }
+    /// The variants with their fields, as written, when at least one has any
+    /// (F-14b); empty for an enum of names alone.
+    std::vector<WrittenErrorVariant> Payloads;
+    bool                            hasPayloads() const { return !Payloads.empty(); }
     /// The enum's name token; a diagnostic about the enum points there.
     SourceLocation                  NameLoc;
     const SourceLocation&           getNameLoc()  const { return NameLoc; }
@@ -456,6 +465,7 @@ public:
         auto Cloned = std::make_unique<EnumDeclExprAST>(Loc, Name, Variants, UnderlyingType);
         Cloned->setVisibility(getVisibility());
         Cloned->NameLoc = NameLoc;
+        Cloned->Payloads = Payloads;
         return Cloned;
     }
 };

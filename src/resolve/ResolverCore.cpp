@@ -799,7 +799,8 @@ void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
       if (!T)
         continue;
       const std::string Base = BaseNameOf(T);
-      if (!SymTable_.isKnownStruct(Base) && !SymTable_.isEnumName(Base))
+      if (!SymTable_.isKnownStruct(Base) && !SymTable_.isEnumName(Base) &&
+          !SymTable_.lookupPayloadEnum(Base))
         continue;
       if (SymTable_.getTypeOwningModule(Base) == Sym.SourceModule) {
         OwnsOne = true;
@@ -892,7 +893,7 @@ void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
       continue;
     const std::string Name = DeclaredName(T);
     if (T->isStruct() || T->isEnum() || SymTable_.isKnownStruct(Name) ||
-        SymTable_.isEnumName(Name))
+        SymTable_.isEnumName(Name) || SymTable_.lookupPayloadEnum(Name))
       NamedOperands.push_back(Name);
   }
 

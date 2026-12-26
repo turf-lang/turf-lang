@@ -303,7 +303,7 @@ std::string Resolver::visibleTypeKind(const std::string &Name) const {
     return "";
   if (SymTable_.isKnownStruct(*Identity))
     return "struct";
-  if (SymTable_.isEnumName(*Identity))
+  if (SymTable_.isEnumName(*Identity) || SymTable_.lookupPayloadEnum(*Identity))
     return "enum";
   if (SymTable_.isErrorTypeName(*Identity))
     return "error type";
@@ -519,6 +519,7 @@ void Resolver::resolveArmPattern(
         continue;
       }
       SeenFields.push_back(F.Name);
+      normalizeHeaderPattern(F.Sub);
       resolveArmPattern(F.Sub.get(), Arm, ArmNames, HeaderNames);
     }
     return;
@@ -534,8 +535,10 @@ void Resolver::resolveArmPattern(
       sem::setTagOperand(*Head, true);
       visitChild(Head);
     }
-    for (auto &Sub : EV->getSubsMut())
+    for (auto &Sub : EV->getSubsMut()) {
+      normalizeHeaderPattern(Sub);
       resolveArmPattern(Sub.get(), Arm, ArmNames, HeaderNames);
+    }
     return;
   }
 
@@ -553,6 +556,7 @@ void Resolver::resolveArmPattern(
     std::optional<std::set<std::string>> Bound;
     for (auto &A : Or->getAlternativesMut()) {
       std::vector<std::string> Names = Before;
+      normalizeHeaderPattern(A);
       resolveArmPattern(A.get(), Arm, ArmNames, Names);
       std::set<std::string> Added(Names.begin() + Before.size(), Names.end());
       if (!Bound) {
@@ -594,7 +598,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (!Head)
       return;
     resolveScopeLeftType(*Head, Head->getLeftLoc());
-    if (SymTable_.isErrorTypeName(sem::leftName(*Head)))
+    if (SymTable_.isVariantTypeName(sem::leftName(*Head)))
       return;
 
     std::vector<std::unique_ptr<ExprAST>> Args;
@@ -616,9 +620,9 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
         InvalidPatternError(
             EV->getLoc(),
             "I cannot destructure `" + sem::leftName(*Head) + "::" + Head->getRightName() +
-                "(...)`, because it is not an error variant.",
+                "(...)`, because it is not a variant with fields.",
             "Pass plain arguments if `" + Head->getRightName() + "` is a function, "
-            "or check the type's name if you meant an error.")
+            "or check the type's name if you meant an error or an enum.")
             .raise();
         return;
       } else {
@@ -628,8 +632,8 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (EV->hasRest()) {
       InvalidPatternError(
           EV->getRestLoc(), "I cannot use `..` here, because `" + sem::leftName(*Head) +
-              "` is not an error type.",
-          "Remove the `..`, or use an error type's variant.")
+              "` has no variants with fields.",
+          "Remove the `..`, or use a variant of an error type or an enum.")
           .raise();
       return;
     }
@@ -643,7 +647,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
   // `E::V(..)` -- is the TypeChecker's rule, which knows the variant.)
   if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(Slot.get())) {
     resolveScopeLeftType(*SA, SA->getLeftLoc());
-    if (!SymTable_.isErrorTypeName(sem::leftName(*SA)))
+    if (!SymTable_.isVariantTypeName(sem::leftName(*SA)))
       return;
     SourceLocation Loc = SA->getLoc();
     Slot = std::make_unique<ErrorVariantPatternExprAST>(

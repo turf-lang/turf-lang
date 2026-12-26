@@ -886,8 +886,8 @@ confirmation; each is settled below.
   is missing). An arm is one expression, not a block. A top-level `|` lists
   alternatives here, since no 2.0 program has this form; a bare name at the top
   is a value to equal, as in a `matches` header.
-- **Excluded from 2.0:** `double` literal patterns, enum payloads (plain enums
-  stay ordinal-only), and error-variant destructuring, which arrives with LEC-004 on top of the same machinery.
+- **Excluded from 2.0:** `double` literal patterns, enum payloads (added by
+  F-ENUM-1, §6.18), and error-variant destructuring, which arrives with LEC-004 on top of the same machinery.
 - **F-PAT-2 (F-14, 2026-12-26): range patterns and nested alternatives.**
   `a..b`, `a..` and `..b` match an `int`, `int32` or `char` in the half-open
   range `for` counts; bounds are literals, and an empty range is E092. `|`
@@ -968,13 +968,25 @@ footing §6.17 was frozen on. Full account:
   tag equality stays `strcmp` on tag strings.
 - **Excluded from 2.0:** closed error sets in signatures (`!IOError int`),
   error-type conversion, stack traces (FUTURE F-15), payloads on plain `enum`s
-  (F-14b), binding the message in a pattern, and `try` as a statement-position
+  (F-ENUM-1 below), binding the message in a pattern, and `try` as a statement-position
   shorthand with a custom handler.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed, coded
   errors with a hint naming the concrete fix: E095 misplaced or ill-typed
   `try`, E096 an error-variant payload declared or constructed wrongly; variant
   patterns reuse E092/E093. No new `SLM::ErrorCategory` and no `docs/slm/`
   files (§6.9).
+
+- **F-ENUM-1 (F-14b, 2026-12-26): enum payloads.** `enum Shape { Circle(radius:
+  double), Empty }`: a variant declares, builds and matches fields exactly as an
+  error variant does, without the trailing message. The field types an error
+  payload refuses, an enum's does too. An enum with a payload on any variant is
+  its own kind of type: no ordinal, so no casts, ordering, `COUNT`, `VALUES` or
+  `NAMES`, and `==` needs a declared operator (E124). An enum with none keeps
+  the integer layout and all of those. A value is a pointer to an immutable
+  GC block `{ i64 variant, fields... }` with its own `TurfTypeDesc`; null is the
+  first variant with zero-filled fields, so the first variant may
+  not hold a `&T` (E096). `hash_of` reads the variant and its fields. Building one with a reference to a local is
+  E086.
 
 ### 6.19 Generic operators — FROZEN (LEC-006, 2026-10-01)
 
@@ -1747,6 +1759,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PAT-2** | A pattern may be a half-open range (`a..b`, `a..`, `..b`) of `int`, `int32` or `char` literals. Patterns nested inside another may be alternatives joined by a bar, each binding the same names at the same types. A bar at the top of a `matches` header is the bitwise operator, as in 2.0. | §6.17 above (FUTURE F-14) |
 | **F-PAT-3** | `compare` with `pattern => value` arms is an expression: arms of exactly one type, exhaustive for every subject type, one expression per arm. The form with `matches` stays a statement. | §6.17 above (FUTURE F-14) |
 | **F-ERR-1** | An error variant may declare typed fields (`NotFound(path: string)`), constructed positionally with N arguments (or N+1 with a trailing `string` message) and read back only by patterns (`matches E::V(path, ..):`), never as a field. A bare `E::V` with fields is not a value, only an `==`/`!=` operand or a pattern head. A variant pattern never makes an arm a catch-all; an open error union still needs `otherwise`/`_`. `try <expr>` (prefix keyword, reserved) returns the error unchanged from the enclosing `!V` function, running pending `defer`s, and is an error in `main`, a non-fallible function, a `defer` or on a non-fallible operand. `return f();` of a `!T` from a `!T` function passes the value through. An error value is `{ tag, message, payload }`, the payload a GC-allocated per-variant struct with its own descriptor. | §6.18 above (`ROADMAP_v2.0.0.md` LEC-004, DEC-11, DEC-12) |
+| **F-ENUM-1** | An `enum` variant may declare typed fields, built positionally with exactly N arguments and read back only by patterns. An enum with a payload has no ordinal, casts, `COUNT`/`VALUES`/`NAMES` or built-in `==`; one without keeps its integer layout. | §6.18 above (FUTURE F-14b) |
 | **F-API-1** | The public items of `lib/std/**` are the 2.x compatibility surface: not removed, renamed, or re-signatured before 3.0; additions allowed in a minor. Locked by `tests/46_stdlib_surface/` + `scripts/check/stdlib_surface_check.sh`. | §6.20 above (`ROADMAP_v2.0.0.md` LEC-007) |
 | **F-API-2** | Public stdlib functions, methods and fields are `snake_case`; no aliases are kept for a renamed name. | §6.20 above |
 | **F-API-3** | Stdlib failure shapes: input/environment failure → `!T` carrying what failed; violated precondition → panic naming the caller's `file:line:`; a question → `bool` or sentinel. A panicking lookup has a predicate to ask first and, where useful, a `try_` twin. | §6.20 above |

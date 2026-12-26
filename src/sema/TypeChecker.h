@@ -390,6 +390,9 @@ public:
   // ── Structs & field access ────────────────────────────────────────────────
   void visitFieldAccess(FieldAccessExprAST &Node) override;
   void visitEnumDecl(EnumDeclExprAST &Node) override;
+  void checkEnumPayloads(EnumDeclExprAST &Node);
+  void checkPayloadFields(ExprAST &Node, const std::string &TypeName,
+                          const std::vector<ErrorVariantInfo> &Variants, const SourceLocation &Loc);
   void visitMachineDecl(MachineDeclExprAST &Node) override;
   void visitErrorDecl(ErrorDeclExprAST &Node) override;
   void visitRecoverExpr(RecoverExprAST &Node) override;

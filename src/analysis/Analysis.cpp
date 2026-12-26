@@ -2035,9 +2035,19 @@ bool typeHoldsNoAddress(const TurfType *T, bool ExceptRefs = false, int Depth = 
     return false;
   if (dynamic_cast<const TurfEnumType *>(T))
     return true;
-  if (dynamic_cast<const NamedType *>(T) && Symbols())
-    if (dynamic_cast<const TurfEnumType *>(Symbols()->LookupType(T->getName()).get()))
+  if ((dynamic_cast<const NamedType *>(T) || T->isPayloadEnum()) && Symbols()) {
+    const TurfTypePtr Registered = Symbols()->LookupType(T->getName());
+    if (dynamic_cast<const TurfEnumType *>(Registered.get()))
       return true;
+    if (const auto *PE = dynamic_cast<const TurfPayloadEnumType *>(Registered.get())) {
+      for (const auto &V : PE->getVariantInfos())
+        for (const auto &F : V.Fields)
+          if (F.Type->getName() != T->getName() && // a tree of itself adds none
+              !typeHoldsNoAddress(F.Type.get(), ExceptRefs, Depth + 1))
+            return false;
+      return true;
+    }
+  }
   if (const auto *AT = dynamic_cast<const ArrayType *>(T))
     return AT->getSize() >= 0 &&
            typeHoldsNoAddress(AT->getElementType(), ExceptRefs, Depth + 1);
@@ -2385,6 +2395,9 @@ struct CallParts {
 // for certain gives no fact, so a miss is possible and an invented store is not.
 class StoreScan : public ASTChildWalker {
   using Origins = std::set<std::pair<std::string, std::string>>;
+  // Where an enum's payload is: a heap block no parameter leads to, which goes
+  // wherever the program sends the value.
+  const std::pair<std::string, std::string> InPayload{"", ""};
   struct Source {
     std::string Param, Path;
     bool ByValue;
@@ -2575,7 +2588,7 @@ class StoreScan : public ASTChildWalker {
     const StoredFrom Callee = storedFrom(*C.Target);
     for (const auto &S : Callee.Stores) {
       const ExprAST *Into = C.operand(S.Into), *From = C.operand(S.From);
-      if (!Into || !From)
+      if (!From || (!Into && !S.Into.empty()))
         continue;
       std::vector<Source> Src;
       if (S.ByValue)
@@ -2583,7 +2596,7 @@ class StoreScan : public ASTChildWalker {
       else
         objectSource(From, S.FromPath, Src);
       if (!Src.empty())
-        record(reached(Into), S.IntoPath, Src, Loc);
+        record(Into ? reached(Into) : Origins{InPayload}, S.IntoPath, Src, Loc);
     }
   }
 
@@ -2636,6 +2649,14 @@ public:
   }
   void visitFuncCall(FuncCallExprAST &Node) override {
     ASTChildWalker::visitFuncCall(Node);
+    const auto *SC = dynamic_cast<const ScopeAccessExprAST *>(Node.getCallee());
+    if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct) {
+      std::vector<Source> From;
+      for (const auto &A : Node.getArgs())
+        sources(A.get(), From);
+      record({InPayload}, "", From, Node.getLoc());
+      return;
+    }
     call(CallParts(Node), Node.getLoc());
   }
   void visitMethodCall(MethodCallExprAST &Node) override {
@@ -3212,6 +3233,15 @@ class EscapeCheckVisitor : public ASTChildWalker {
       if (auto K = placeBelow(C.operand(Place.first), Place.second, Across); K && !Across)
         forget(K->Sym, K->Path);
     for (const StoredParam *S : Local) {
+      if (S->Into.empty()) {
+        const ExprAST *From = C.operand(S->From);
+        if (DoReport)
+          DanglingReferenceEscapeError(From->hasSpan() ? From->getSpan() : Loc,
+                                       "stored by `" + C.Name + "` in an enum's payload")
+              .withRelated(S->Loc, "stored here")
+              .raise();
+        continue;
+      }
       const ExprAST *Into = C.operand(S->Into);
       auto Where = referentProvenance(Into, Map);
       auto K = placeBelow(Into, S->IntoPath, Across);
@@ -3395,6 +3425,11 @@ public:
       if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::ErrorVariantConstruct)
         for (const auto &A : Node.getArgs())
           flagIfStack(A.get(), Node.getLoc(), "stored in an error payload");
+      // An enum's payload is a heap block too, and the value goes wherever
+      // the program sends it (F-14b).
+      if (SC && sem::resolvedKind(*SC) == ScopeAccessKind::PayloadEnumConstruct)
+        for (const auto &A : Node.getArgs())
+          flagIfStack(A.get(), Node.getLoc(), "stored in an enum's payload");
     }
   }
   void visitMethodCall(MethodCallExprAST &Node) override {

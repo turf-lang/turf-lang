@@ -60,11 +60,8 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
   }
 
   if (const auto *Enum = dynamic_cast<const EnumDeclExprAST *>(Node)) {
-    auto ET = std::make_shared<TurfEnumType>(Enum->getName(), Enum->getVariants(),
-                                             lowerSyntax(Enum->getUnderlyingType()));
     SourceLocation Loc = Enum->getLoc();
-    if (auto PrevLoc = SymTable_.registerEnumType(
-            Enum->getName(), {Loc.Line, Loc.Col}, ET, ModuleName)) {
+    if (auto PrevLoc = registerEnum(*Enum, ModuleName)) {
       DuplicateTypeNameError(Enum->getNameLoc().Line > 0 ? Enum->getNameLoc() : Loc,
                              Enum->getName(), "enum",
                              {PrevLoc->Line, PrevLoc->Col})
@@ -137,6 +134,20 @@ void Resolver::hoistTypesIn(const ExprAST *Node, const std::string &ModuleName) 
   }
 }
 
+std::optional<ResolverSourceLocation> Resolver::registerEnum(const EnumDeclExprAST &Enum,
+                                                             const std::string &Module) {
+  const ResolverSourceLocation Loc{Enum.getLoc().Line, Enum.getLoc().Col};
+  if (Enum.hasPayloads())
+    return SymTable_.registerPayloadEnum(
+        Enum.getName(), Loc,
+        std::make_shared<TurfPayloadEnumType>(Enum.getName(), lowerSyntax(Enum.Payloads)), Module);
+  return SymTable_.registerEnumType(
+      Enum.getName(), Loc,
+      std::make_shared<TurfEnumType>(Enum.getName(), Enum.getVariants(),
+                                     lowerSyntax(Enum.getUnderlyingType())),
+      Module);
+}
+
 void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
   // Same registration hoistTypesIn() does, but a name already taken is a
   // duplicate only if it was taken by a DIFFERENT declaration: the same
@@ -150,11 +161,7 @@ void Resolver::registerLocalTypeDecl(const ExprAST &Node, SourceLocation Loc) {
   if (const auto *Enum = dynamic_cast<const EnumDeclExprAST *>(&Node)) {
     Name = Enum->getName();
     Kind = "enum";
-    Prev = SymTable_.registerEnumType(
-        Name, {Loc.Line, Loc.Col},
-        std::make_shared<TurfEnumType>(Name, Enum->getVariants(),
-                                       lowerSyntax(Enum->getUnderlyingType())),
-        Module);
+    Prev = registerEnum(*Enum, Module);
   } else if (const auto *Machine = dynamic_cast<const MachineDeclExprAST *>(&Node)) {
     std::map<std::string, std::set<std::string>> Edges;
     for (const auto &E : Machine->getEdges())
@@ -258,15 +265,23 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
   }
 
   // LEC-004: a payload field's type is a spelling like a struct field's.
-  if (auto *Err = dynamic_cast<ErrorDeclExprAST *>(Node)) {
+  auto Payloads = [&](const std::vector<WrittenErrorVariant> &Written) {
     std::vector<ErrorVariantInfo> Variants;
-    for (const auto &Variant : Err->getVariantInfos()) {
+    for (const auto &Variant : Written) {
       ErrorVariantInfo Info{Variant.Name, {}, Variant.Loc};
       for (const auto &Field : Variant.Fields)
         Info.Fields.push_back({Field.Name, Resolve(Field.Type, {}, {}), Field.Loc, Field.TypeLoc});
       Variants.push_back(std::move(Info));
     }
-    registerResolvedPayloads(*Err, std::move(Variants));
+    return Variants;
+  };
+  if (auto *Err = dynamic_cast<ErrorDeclExprAST *>(Node)) {
+    registerResolvedPayloads(*Err, Payloads(Err->getVariantInfos()));
+    return;
+  }
+  if (auto *Enum = dynamic_cast<EnumDeclExprAST *>(Node)) {
+    if (Enum->hasPayloads())
+      registerResolvedPayloads(*Enum, Payloads(Enum->Payloads));
     return;
   }
 
@@ -339,6 +354,14 @@ void Resolver::registerResolvedPayloads(const ErrorDeclExprAST &Decl,
   auto ET = std::make_shared<TurfUserErrorType>(Decl.getName(), std::move(Variants),
                                                 Decl.isBareForm());
   if (SymTable_.replaceErrorType(Decl.getName(), {Loc.Line, Loc.Col}, ET) && Symbols())
+    Symbols()->RegisterGlobalType(Decl.getName(), ET);
+}
+
+void Resolver::registerResolvedPayloads(const EnumDeclExprAST &Decl,
+                                        std::vector<ErrorVariantInfo> Variants) {
+  const SourceLocation &Loc = Decl.getLoc();
+  auto ET = std::make_shared<TurfPayloadEnumType>(Decl.getName(), std::move(Variants));
+  if (SymTable_.replacePayloadEnum(Decl.getName(), {Loc.Line, Loc.Col}, ET) && Symbols())
     Symbols()->RegisterGlobalType(Decl.getName(), ET);
 }
 

@@ -597,6 +597,12 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
 void Resolver::visitEnumDecl(EnumDeclExprAST &Node) {
   rejectLocalVisibility(Node, FunctionNestingDepth_);
   registerLocalTypeDecl(Node, Node.getLoc());
+  if (Node.hasPayloads())
+    registerResolvedPayloads(
+        Node, checkPayloads(Node.getName(), Node.Payloads,
+                            SymTable_.isEnumDeclaredAt(Node.getName(),
+                                                       {Node.getLoc().Line, Node.getLoc().Col}),
+                            Node.isPublic(), /*IsError=*/false));
 }
 
 
@@ -622,11 +628,21 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
   // below); the declaration keeps its syntax. A second declaration of the
   // name (E034) is checked against the registered one, which it never
   // replaces.
-  const bool Registered = SymTable_.isErrorTypeDeclaredAt(
-      Node.getName(), {Node.getLoc().Line, Node.getLoc().Col});
+  registerResolvedPayloads(
+      Node, checkPayloads(Node.getName(), Node.getVariantInfos(),
+                          SymTable_.isErrorTypeDeclaredAt(
+                              Node.getName(), {Node.getLoc().Line, Node.getLoc().Col}),
+                          Node.isPublic(), /*IsError=*/true));
+}
+
+
+std::vector<ErrorVariantInfo>
+Resolver::checkPayloads(const std::string &TypeName,
+                        const std::vector<WrittenErrorVariant> &AsWritten, bool Registered,
+                        bool IsPublic, bool IsError) {
   std::vector<ErrorVariantInfo> Variants;
   if (Registered) {
-    for (const auto &Written : Node.getVariantInfos()) {
+    for (const auto &Written : AsWritten) {
       ErrorVariantInfo Info{Written.Name, {}, Written.Loc};
       for (const auto &Field : Written.Fields)
         Info.Fields.push_back(
@@ -637,16 +653,16 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
       Variants.push_back(std::move(Info));
     }
   } else {
-    Variants = resolvedVariantsOf(Node);
+    Variants = resolvedVariantsOf(TypeName, AsWritten);
     for (const auto &Variant : Variants)
       for (const auto &Field : Variant.Fields)
         checkResolvedType(Field.Type, Field.TypeLoc.Line > 0 ? Field.TypeLoc : Field.Loc);
   }
   for (auto &Variant : Variants) {
     const std::string Where =
-        TypeIdentity::bareName(Node.getName()) + "::" + Variant.Name;
+        TypeIdentity::bareName(TypeName) + "::" + Variant.Name;
     for (auto &Field : Variant.Fields) {
-      if (Node.isPublic())
+      if (IsPublic)
         checkNoPrivateInPublic(Field.Loc, "payload field", Where + "." + Field.Name,
                                {Field.Type.get()});
 
@@ -666,13 +682,16 @@ void Resolver::visitErrorDecl(ErrorDeclExprAST &Node) {
             T->isVoid()
                 ? "Give the field a type that holds a value, such as `string` or `int`, "
                   "or remove it."
-                : "Give the field the information itself, such as a `string`, an `int` "
+            : IsError
+                ? "Give the field the information itself, such as a `string`, an `int` "
                   "or a struct: an error value describes what went wrong, and does not "
-                  "hold another failure.")
+                  "hold another failure."
+                : "Give the field a value, such as a `string`, an `int`, a struct or "
+                  "another enum: a failure travels as an error, through `try` or `recover`.")
             .raise();
     }
   }
-  registerResolvedPayloads(Node, std::move(Variants));
+  return Variants;
 }
 
 

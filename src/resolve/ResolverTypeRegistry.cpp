@@ -147,6 +147,41 @@ std::shared_ptr<TurfEnumType> ResolverTypeRegistry::lookupEnumType(const std::st
   return nullptr;
 }
 
+std::optional<ResolverSourceLocation>
+ResolverTypeRegistry::registerPayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                                          std::shared_ptr<TurfPayloadEnumType> ET,
+                                          const std::string &ModuleName) {
+  checkIdentityKey(Name, ModuleName, "enum");
+  auto LocIt = EnumDeclLocs_.find(Name);
+  if (LocIt != EnumDeclLocs_.end())
+    return LocIt->second; // duplicate -- caller raises DuplicateTypeNameError
+  EnumDeclLocs_.emplace(Name, Loc);
+  RegisteredPayloadEnums_[Name] = std::move(ET);
+  TypeOwningModule_.emplace(Name, ModuleName);
+  return std::nullopt;
+}
+
+bool ResolverTypeRegistry::isEnumDeclaredAt(const std::string &Name,
+                                            ResolverSourceLocation Loc) const {
+  auto LocIt = EnumDeclLocs_.find(Name);
+  return LocIt != EnumDeclLocs_.end() && LocIt->second.Line == Loc.Line &&
+         LocIt->second.Col == Loc.Col;
+}
+
+bool ResolverTypeRegistry::replacePayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                                              std::shared_ptr<TurfPayloadEnumType> ET) {
+  if (!isEnumDeclaredAt(Name, Loc))
+    return false;
+  RegisteredPayloadEnums_[Name] = std::move(ET);
+  return true;
+}
+
+std::shared_ptr<TurfPayloadEnumType>
+ResolverTypeRegistry::lookupPayloadEnum(const std::string &Name) const {
+  auto It = RegisteredPayloadEnums_.find(Name);
+  return It != RegisteredPayloadEnums_.end() ? It->second : nullptr;
+}
+
 bool ResolverTypeRegistry::isEnumName(const std::string& Name) const {
   return RegisteredEnums_.count(Name) > 0;
 }

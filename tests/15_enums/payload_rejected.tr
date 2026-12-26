@@ -1,0 +1,113 @@
+// A payload is built whole and read only in an arm that matched its variant.
+enum Shape { Circle(radius: int), Empty }
+enum Other { A(n: int), B }
+
+@test(compile_error, E093, "Shape::Circle(_)")
+fn rejects_missing_variant(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut n: int = 0;
+    compare s {
+        matches Shape::Empty:
+        n = 1;
+        done
+    }
+    printline(n);
+}
+
+@test(compile_error, E093, "Shape::Empty")
+fn rejects_missing_in_value(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(compare s { Shape::Circle(_) => 1 });
+}
+
+@test(compile_error, E093, "Shape::Circle(")
+fn rejects_refutable_field_covers_nothing(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(compare s { Shape::Circle(1) => 1, Shape::Empty => 2 });
+}
+
+@test(compile_error, E092, "`Shape::Circle` has empty parentheses")
+fn rejects_unmentioned_field(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(compare s { Shape::Circle() => 1, _ => 2 });
+}
+
+@test(compile_error, E068, "The type `Shape` has no fields")
+fn rejects_payload_field_access(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(s.radius);
+}
+
+@test(compile_error, E096, "I cannot use `Shape::Circle` on its own")
+fn rejects_variant_without_payload(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut t: Shape = Shape::Circle;
+    t = s;
+}
+
+@test(compile_error, E096, "declares 1 field (radius: int), but I found 2 arguments")
+fn rejects_too_many_arguments(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut t: Shape = Shape::Circle(1, 2);
+    t = s;
+}
+
+@test(compile_error, E096, "The field `radius` of `Shape::Circle` is")
+fn rejects_wrong_argument_type(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut t: Shape = Shape::Circle("x");
+    t = s;
+}
+
+@test(compile_error, E135, "I cannot call `Shape::Empty`")
+fn rejects_calling_a_plain_variant(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut t: Shape = Shape::Empty(1);
+    t = s;
+}
+
+@test(compile_error, E124, "I cannot compare two `Shape` values")
+fn rejects_comparison(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(s == Shape::Empty);
+}
+
+@test(compile_error, E134, "I cannot convert a `Shape` to an `int`")
+fn rejects_conversion_to_int(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(s to int);
+}
+
+@test(compile_error, E039, "Square")
+fn rejects_unknown_variant(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut t: Shape = Shape::Square(1);
+    t = s;
+}
+
+@test(compile_error, E092, "This is a pattern for the enum `Other`")
+fn rejects_pattern_of_other_enum(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(compare s { Other::A(_) => 1, _ => 2 });
+}
+
+@test(compile_error, E092, "I cannot match `Shape` against a value")
+fn rejects_value_header(): void {
+    immut s: Shape = Shape::Circle(3);
+    mut n: int = 0;
+    immut t: Shape = Shape::Empty;
+    compare s {
+        matches t:
+        n = 1;
+        done
+        otherwise:
+        n = 2;
+    }
+    printline(n);
+}
+
+@test(compile_error, E039, "COUNT")
+fn rejects_ordinal_constant(): void {
+    immut s: Shape = Shape::Circle(3);
+    printline(Shape::COUNT);
+}

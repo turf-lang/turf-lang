@@ -102,7 +102,7 @@ std::shared_ptr<const ShapeSet> shapesOf(const TurfType *T) {
       Set->Shapes.push_back({E->getName() + "::" + V, {}});
     return Set;
   }
-  if (const auto *E = dynamic_cast<const TurfUserErrorType *>(T))
+  if (const auto *E = dynamic_cast<const TurfVariantType *>(T))
     return variantShapes(TypeIdentity::bareName(E->getName()), E->getVariantInfos());
   return nullptr;
 }
