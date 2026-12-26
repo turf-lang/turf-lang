@@ -215,7 +215,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
       CallArgSpans Spans;
       while (Parser().CurTok != ')' && Parser().CurTok != TOK_EOF) {
         const SourceLocation ArgStart = Lex().CurLoc;
-        auto Arg = ParseExpression();
+        auto Arg = ParseValue();
         if (!Arg)
           return nullptr;
         Spans.Args.push_back({ArgStart.Line, ArgStart.Col, Lex().PrevTokEndLine,
@@ -279,7 +279,7 @@ std::unique_ptr<ExprAST> ParsePostfixExpression(std::unique_ptr<ExprAST> Base) {
         if (Parser().CurTok != ')') {
           while (true) {
             const SourceLocation ArgStart = Lex().CurLoc;
-            if (auto Arg = ParseExpression()) {
+            if (auto Arg = ParseValue()) {
               Spans.Args.push_back({ArgStart.Line, ArgStart.Col,
                                     Lex().PrevTokEndLine, Lex().PrevTokEndCol});
               Args.push_back(std::move(Arg));

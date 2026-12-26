@@ -894,7 +894,18 @@ void TypeChecker::visitArrayDecl(ArrayDeclExprAST &Node) {
   // the three missing elements from whatever followed `a` on the stack. A
   // `T[]` source can't be copied into a `T[N]` either: its length is only
   // known at run time (typesCompatible(), Types.cpp).
-  if (Node.getSize() >= 0 && Node.getInitExpr()) {
+  if (Node.RangeStart) {
+    // The parser sized the array from the range; only the element type is left.
+    if (ElemTy && ElemTy->getName() != "int") {
+      reportError(SpanLabels::spanOf(Node.getInitExpr().get(), Node.getLoc()),
+                  ErrCode::ArrayTypeMismatch,
+                  "I cannot fill `" + Node.getName() + "`, " + SpanLabels::aType(DeclArrTy) +
+                      ", from a range: a range holds `int`s.",
+                  {}, "Declare `" + Node.getName() + "` as `int[]`.", "");
+      setType(&Node, nullptr);
+      return;
+    }
+  } else if (Node.getSize() >= 0 && Node.getInitExpr()) {
     TurfTypePtr SrcTy = getType(Node.getInitExpr().get());
     if (SrcTy && !typesCompatible(SrcTy.get(), DeclArrTy.get())) {
       const auto *SrcArr = dynamic_cast<const ArrayType *>(SrcTy.get());

@@ -3,7 +3,7 @@
 Reference for TurfLang's control-flow constructs:
 
 - choosing: [`if` / `elseif` / `else`](#if--elseif--else), the [`give` / `otherwise` ternary](#the-give--otherwise-ternary), and [`compare` / `matches`](#compare--matches) with its [pattern language](#patterns);
-- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form) or an [array](#for-for-each-form);
+- repeating: [`while`](#while), [`do` / `while`](#do--while), and [`for`](#for-range-form) over a [range](#for-range-form), or an [array, a string or a collection](#for-for-each-form);
 - leaving early: [`break` / `continue`](#break-and-continue) and [`defer`](#defer);
 - and how all of these meet [error values](#control-flow-and-error-values).
 
@@ -420,41 +420,130 @@ fn main(): int {
 - Each iteration reads the byte as it is then, so a byte the body changes before the loop reaches it is seen changed. If the body writes a `'\0'` that the loop then reaches, the string has become shorter than the loop's position, and the read panics with `String index out of bounds`, as `s[i]` would.
 - The bytes are bytes: a string holding UTF-8 text gives one `char` per byte, not per character, exactly like `s[i]` and `s.length()`.
 
-Arrays and strings are the only things for-each takes. A scalar, a struct, and the collection types `List`, `Map` and `Set` are rejected with error E005 (`` I cannot use for-each on the type `int`, which is not an array or a string. ``). To walk a collection, loop over its indices:
+### Collections, and types of your own
+
+`List`, `Set`, `Stack`, `Queue` and `Map` are walked the same way. Items come in the order they were added (for a `Stack`, the top is last), and walking removes nothing. A `Map` gives its keys:
 
 ```turflang
 import io;
 import list::List;
+import map::Map;
 
 fn main(): int {
-    mut l: List<int> = List::default();
-    l.push(4);
-    l.push(5);
-    l.push(6);
-    mut total: int = 0;
-    for i in 0..l.length() {
-        total = total + l.get(i);
+    immut scores: List<int> = List::from([90, 72, 85]);
+    for score in scores {
+        io::printline(score);
     }
-    io::printline(total);
+
+    mut ages: Map<string, int> = Map::default();
+    ages.put("ada", 36);
+    ages.put("alan", 41);
+    for name in ages {
+        io::printline(name + " " + (ages.get(name) to string));
+    }
     return 0;
 }
 ```
 
 ```text
-15
+90
+72
+85
+ada 36
+alan 41
 ```
 
-<!-- doc-example: fails E005 -->
+`for` knows none of these types by name. It walks any struct with two methods, `length(): int` and `get(i: int)`, and `for x in c` does what this loop does:
+
+```text
+for i in 0..c.length() {
+    x = c.get(i);
+    ...
+}
+```
+
+- `length()` is called once, before the first pass. An item added by the body is not visited. If the body removes items, `get` is asked for a position that is gone and panics, as in the loop above.
+- `get` checks its index as in any other call.
+- A type that also has `keys()` is walked through what `keys()` returns. `Map.keys()` returns a copy, so the body may change the map.
+- The two methods must not change the value they are called on.
+
 ```turflang
-import list::List;
+import io;
+
+struct Countdown {
+    from: int
+}
+
+fn Countdown.length(): int {
+    return self.from;
+}
+
+fn Countdown.get(i: int): int {
+    return self.from - i;
+}
 
 fn main(): int {
-    mut l: List<int> = List::default();
-    for value in l {
+    mut c: Countdown = Countdown::default();
+    c.from = 3;
+    for n in c {
+        io::printline(n);
     }
     return 0;
 }
 ```
+
+```text
+3
+2
+1
+```
+
+A struct with only one of the two methods, or with one of the wrong shape, is error E209, which names the method. Anything else is error E005:
+
+<!-- doc-example: fails E005 -->
+```turflang
+fn main(): int {
+    for x in 5 {
+    }
+    return 0;
+}
+```
+
+## Ranges as values
+
+Outside a `for` or a slice, `a..b` is a value of type `array::Range`. It holds the two numbers and not the ones between them, so a range of any length is made without allocating:
+
+```turflang
+import io;
+
+fn sum(r: array::Range): int {
+    mut total: int = 0;
+    for i in r {
+        total = total + i;
+    }
+    return total;
+}
+
+fn main(): int {
+    immut r = 1..100;
+    io::printline(r.length());
+    io::printline(sum(r));
+    io::printline(sum(1..4));
+    return 0;
+}
+```
+
+```text
+99
+4950
+6
+```
+
+- The bounds are `int`s. A range of `double`s is error E066; only the `for` range form counts in `double`s.
+- The end is not included, as in the `for` range form.
+- A range value counts up. When the end is not above the start it is empty: `(5..1).length()` is 0. Counting down is the `for` range form with a `step`.
+- `r.get(i)` is the number at position `i`, and panics outside the range.
+- To fill an array, write its type: `mut a: int[] = 1..100;` is an `int[99]`. See [Arrays](arrays.md#filling-an-array-from-a-range).
 
 ---
 

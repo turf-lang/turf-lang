@@ -1590,6 +1590,27 @@ signature. A named function's signature stays written in full.
   and `2.5` on another is E064, never a widening or a first-one-wins. `!T`,
   `null` and a generic value without type arguments are not inferred.
 
+### 6.34 Iteration and range values — FROZEN (F-2, TDP-2-011, #402, 2026-12-26)
+
+- **The protocol is structural (F-ITER-1).** `for x in c` over a struct calls
+  its methods `length(): int`, once before the first pass, and `get(i: int)`,
+  once a pass with `get`'s own bounds check. No type is known by name and
+  nothing is declared. `next(): !E` was not chosen because every pass would
+  handle an error to learn that the loop is over, and `each(f)` because `break`,
+  `continue` and `return` do not work inside a lambda.
+- **`keys()` comes first (F-ITER-2).** A struct with `keys()` is walked through
+  the collection it returns: a `Map`'s `get` takes a key, and for an `int` key
+  would be mistaken for a position.
+- **Neither method may change its receiver (F-ITER-3)**, and one that is missing
+  or has the wrong shape is E209, which names it. A type with neither is E005.
+- **`a..b` as a value is an `array::Range` (F-RANGE-1)**: two `int`s, half-open,
+  no allocation, empty when the end is not above the start. `for i in a..b`
+  stays the counted loop, with its `step` and its `double` bounds, and `arr[a..b]`
+  stays a slice.
+- **`T[] = a..b` fills an array (F-RANGE-2).** The written array type asks for
+  the elements; a range alone never allocates or becomes an array. The bounds are
+  literals, as an array's size is.
+
 ## Appendix — frozen-decision IDs
 
 A change record's *Frozen decisions relied on* row cites these IDs
@@ -1694,6 +1715,11 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-FN-7** | A lambda may leave out parameter types and its return type where a function type is expected, which supplies them; with none expected it is E129, and a written type must be the expected one exactly. | §6.33 above (LG-5, D-18) |
 | **F-FN-8** | A call's other arguments choose the overload and bind the type parameters before a lambda with types left out is typed; several overloads left is E125. | §6.33 above |
 | **F-FN-9** | A return type the callee leaves open is read from the lambda's `return`s, which must all give exactly one type; `!T`, `null` and an uninstantiated generic are not inferred. | §6.33 above |
+| **F-ITER-1** | `for` over a struct calls `length(): int` once and `get(i: int)` once a pass; structural, no type known by name. | §6.34 above (#402) |
+| **F-ITER-2** | A struct with `keys()` is walked through what it returns, before `length`/`get` are considered. | §6.34 above |
+| **F-ITER-3** | `length`, `get` and `keys` may not change their receiver; a missing or misshapen one is E209, neither is E005. | §6.34 above |
+| **F-RANGE-1** | `a..b` as a value is `array::Range`: two `int`s, half-open, never allocates, empty when it would count down. | §6.34 above |
+| **F-RANGE-2** | `T[] = a..b` with literal bounds is a filled `int[N]`; a range without a written array type stays a range. | §6.34 above |
 
 ---
 

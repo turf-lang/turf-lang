@@ -1120,7 +1120,7 @@ static std::unique_ptr<ExprAST> ParseParenExpr() {
   }
   const SourceLocation OpenLoc = Lex().CurLoc;
   getNextToken(); // eat '('
-  auto V = ParseExpression();
+  auto V = ParseValue();
   if (!V)
     return nullptr;
 
@@ -1757,6 +1757,9 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
     // Merge LHS and RHS into a new node, which spans both (DX-5).
     const SourceLocation LHSStart = LHS->getSpan();
     if (BinOp == TOK_ASSIGN) {
+      RHS = ParseRangeAfter(std::move(RHS)); // `r = 1..5`
+      if (!RHS)
+        return nullptr;
       LHS = std::make_unique<AssignmentExprAST>(OpLoc, std::move(LHS),
                                                 std::move(RHS));
     } else if (BinOp == TOK_PLUS_ASSIGN || BinOp == TOK_MINUS_ASSIGN ||
@@ -1802,6 +1805,28 @@ static std::unique_ptr<ExprAST> ParseBinOpRHS(int ExprPrec,
   }
 }
 
+
+std::unique_ptr<ExprAST> ParseRangeAfter(std::unique_ptr<ExprAST> Start) {
+  if (!Start || Parser().CurTok != TOK_RANGE)
+    return Start;
+  const SourceLocation From = Start->getSpan();
+  SourceLocation Loc = Lex().CurLoc;
+  getNextToken(); // eat '..'
+  auto End = ParseExpression();
+  if (!End)
+    return nullptr;
+  std::vector<std::unique_ptr<ExprAST>> Bounds;
+  Bounds.push_back(std::move(Start));
+  Bounds.push_back(std::move(End));
+  auto Range = std::make_unique<FuncCallExprAST>(
+      Loc, std::make_unique<ScopeAccessExprAST>(Loc, "array", "range"), std::move(Bounds));
+  Range->IsRange = true;
+  if (From.Line > 0)
+    Range->setSpan(spanFrom(From));
+  return Range;
+}
+
+std::unique_ptr<ExprAST> ParseValue() { return ParseRangeAfter(ParseExpression()); }
 
 /**
  * @brief Parses an expression from the current token stream.

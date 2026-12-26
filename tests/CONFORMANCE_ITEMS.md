@@ -1,7 +1,7 @@
 # Conformance items: one row per frozen decision
 
 `docs/development/FREEZE.md`'s appendix is the specification of the 2.0 language:
-94 numbered decisions, `F-GEN-1` to `F-FN-9`. This file says, for each one,
+99 numbered decisions, `F-GEN-1` to `F-RANGE-2`. This file says, for each one,
 which tests and scripts show it holds. `tests/CONFORMANCE.md` maps *areas* to
 folders; this maps *rules* to evidence, which is the question a conformance
 suite has to answer: "this sentence of the spec: where is it checked?"
@@ -128,3 +128,8 @@ Read the Note, then the test.
 | **F-FN-7** | PN | `tests/24_first_class_functions/18_lambda_types_from_context.tr`, `tests/24_first_class_functions/19_inferred_closures_under_collection.tr` | `tests/24_first_class_functions/fail_lambda_types_no_context.tr`, `tests/24_first_class_functions/fail_lambda_types_no_context_return.tr`, `tests/24_first_class_functions/fail_lambda_types_written_mismatch.tr`, `tests/24_first_class_functions/fail_lambda_types_arity.tr`, `tests/24_first_class_functions/fail_lambda_types_arrow_body.tr` | Types left out in a declaration, an argument, a `return` and an array element, some or all of them. With no function type expected it is E129; a written type that differs is E066. |
 | **F-FN-8** | PN | `tests/24_first_class_functions/18_lambda_types_from_context.tr` | `tests/24_first_class_functions/fail_lambda_types_overloads.tr`, `tests/24_first_class_functions/fail_lambda_types_open_parameter.tr` | The other arguments decide; overloads they leave open are E125, and a parameter type nothing binds is E129. |
 | **F-FN-9** | PN | `tests/24_first_class_functions/18_lambda_types_from_context.tr`, `tests/46_stdlib_surface/01_core_and_collections.tr` | `tests/24_first_class_functions/fail_lambda_types_returns_differ.tr`, `tests/24_first_class_functions/fail_lambda_types_returns_nothing.tr`, `tests/24_first_class_functions/fail_lambda_types_returns_null.tr`, `tests/24_first_class_functions/fail_lambda_types_try.tr` | `List.map`'s `U` comes from the body. Returns of two types are E064, none E067, `null` E129, and `try` needs a written `!T` (E095). |
+| **F-ITER-1** | PN | `tests/04_control_flow/for_over_collections.tr` | `tests/04_control_flow/fail_foreach_over_int.tr` | Every collection and a user's struct are walked; items the body adds are not visited, and removing them panics in `get`. |
+| **F-ITER-2** | P | `tests/04_control_flow/for_over_collections.tr` | — | A `Map<int, int>` gives its key, 10, where `get(0)` would panic. |
+| **F-ITER-3** | N | — | `tests/04_control_flow/for_over_collections_rejected.tr`, `tests/04_control_flow/fail_for_over_type_without_get.tr` | Each missing, misshapen or mutating method is E209 and named. |
+| **F-RANGE-1** | PN | `tests/04_control_flow/range_values.tr` | `tests/04_control_flow/range_values_rejected.tr` | Stored, passed, returned, assigned and empty ranges; `double` and `bool` bounds are E066. |
+| **F-RANGE-2** | PN | `tests/04_control_flow/range_values.tr` | `tests/04_control_flow/fail_array_from_range_runtime_bound.tr`, `tests/04_control_flow/fail_array_from_empty_range.tr`, `tests/04_control_flow/fail_array_from_range_wrong_size.tr` | `int[] = 1..100` is an `int[99]`; bounds not written as numbers are E123, a wrong size E003. |

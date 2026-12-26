@@ -22,7 +22,7 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E002", "this index is not an integer"},
     {"E003", "this array has the wrong number of elements"},
     {"E004", "this element has the wrong type"},
-    {"E005", "this is not an array"},
+    {"E005", "this cannot be walked"},
     {"E006", "this array has no size"},
     {"E007", "this is not inside a loop or a function"},
     {"E008", "read here before it has a value"},
@@ -226,6 +226,7 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E206", "write `:` here"},
     {"E207", "write the operator symbol here"},
     {"E208", "write `[` here, and `]` at the end"},
+    {"E209", "`for` cannot walk this"},
 };
 
 // The label for `Code`, or nullptr for a code with no row.

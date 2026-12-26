@@ -30,7 +30,9 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include <cstdlib>
+#include <limits>
 #include <map>
+#include <optional>
 #include <regex>
 #include <memory>
 #include <unordered_map>
@@ -752,6 +754,23 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
                                           std::move(Cond));
 }
 
+void ForEachExprAST::makeCollectionCalls(SourceLocation At) {
+  // `@` cannot be in an identifier; the position keeps nested loops apart.
+  const std::string Id = std::to_string(Loc.Line) + ":" + std::to_string(Loc.Col);
+  SeqName = "for@" + Id;
+  CounterName = "for@" + Id + "@i";
+  auto Call = [&](const char *Method, bool WithIndex) {
+    std::vector<std::unique_ptr<ExprAST>> Args;
+    if (WithIndex)
+      Args.push_back(std::make_unique<VariableExprAST>(At, CounterName));
+    return std::make_unique<MethodCallExprAST>(
+        At, std::make_unique<VariableExprAST>(At, SeqName), Method, At, std::move(Args));
+  };
+  KeysCall = Call("keys", false);
+  LengthCall = Call("length", false);
+  GetCall = Call("get", true);
+}
+
 // ParseForExpr - parses three forms sharing a "for ... in <expr>" prefix:
 //   for <ident> in <start>..<end> step <step_expr> { body }   (range-based for)
 //   for <ident> in <iterable> { body }                        (for-each, single-var)
@@ -831,6 +850,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   }
   getNextToken();
 
+  const SourceLocation IterableLoc = Lex().CurLoc;
   std::unique_ptr<ExprAST> Start = ParseExpression();
   if (!Start)
     return nullptr;
@@ -902,6 +922,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
                                                std::move(Start), std::move(Body));
   Loop->ValueVarLoc = VarLoc;
   Loop->IndexVarLoc = IndexVarLoc;
+  Loop->makeCollectionCalls(IterableLoc);
   return Loop;
 }
 
@@ -1452,6 +1473,67 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       OtherLoc);
 }
 
+// The value of a whole-number literal, `5` or `-5`; nothing for any other
+// expression or for one that does not fit an `int`.
+static std::optional<int64_t> literalInt(const ExprAST *E) {
+  bool Negative = false;
+  if (const auto *U = dynamic_cast<const UnaryExprAST *>(E); U && U->getOpcode() == '-') {
+    Negative = true;
+    E = U->getOperand();
+  }
+  const auto *N = dynamic_cast<const NumberExprAST *>(E);
+  if (!N || !N->isInteger() || N->getIntValExact().getSignificantBits() > 63)
+    return std::nullopt;
+  const int64_t V = N->getIntValExact().getExtValue();
+  return Negative ? -V : V;
+}
+
+// `mut a: int[] = 1..100;`: the range gives the array its size, as a literal
+// `[1, 2, 3]` does, so its bounds must be literals: an array's size is part of
+// its type. Sets @p Size and returns the first element, or reports and returns
+// nothing.
+static std::optional<int64_t> SizeArrayFromRange(const FuncCallExprAST &Range,
+                                                 const std::string &Name,
+                                                 SourceLocation At, int &Size) {
+  const auto From = literalInt(Range.getArgs()[0].get());
+  const auto To = literalInt(Range.getArgs()[1].get());
+  if (!From || !To) {
+    LogErrorAt(At, ErrCode::InvalidArraySize,
+               "I cannot tell how many elements `" + Name +
+                   "` has: the bounds of its range are not both written as whole numbers."
+                   "\n  Hint: Write both as numbers, as in `mut " + Name +
+                   ": int[] = 1..100;`. For a length known only when the program runs, "
+                   "use a `List` and `push` in a loop.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  const llvm::APInt Count = llvm::APInt(128, static_cast<uint64_t>(*To), true) -
+                            llvm::APInt(128, static_cast<uint64_t>(*From), true);
+  const std::string Text = std::to_string(*From) + ".." + std::to_string(*To);
+  if (Count.sle(0) || Count.sgt(std::numeric_limits<int>::max())) {
+    LogErrorAt(At, ErrCode::InvalidArraySize,
+               (Count.sle(0) ? "The range `" + Text + "` is empty, and an array needs at least one element."
+                             : "The range `" + Text + "` has too many elements for an array.") +
+                   "\n  Hint: Put the smaller number first. The end is not included: "
+                   "`1..4` is 1, 2, 3.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  const int N = static_cast<int>(Count.getSExtValue());
+  if (Size >= 0 && Size != N) {
+    LogErrorAt(At, ErrCode::ArraySizeMismatch,
+               "`" + Name + "` has " + std::to_string(Size) + " elements and the range `" + Text +
+                   "` has " + std::to_string(N) +
+                   "."
+                   "\n  Hint: Leave the size out and the range sets it: `mut " + Name +
+                   ": int[] = " + Text + ";`. The end is not included.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  Size = N;
+  return From;
+}
+
 std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   SourceLocation Loc = Lex().CurLoc;
   getNextToken(); // eat mutable or immutable
@@ -1552,6 +1634,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     TypeReprPtr ElemType = AT->element();
 
     std::vector<std::unique_ptr<ExprAST>> InitList;
+    std::optional<int64_t> RangeStart;
     std::unique_ptr<ExprAST> InitExpr = nullptr;
     if (Parser().CurTok == '[') {
       getNextToken(); // eat '['
@@ -1592,9 +1675,15 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
         ArraySize = static_cast<int>(InitList.size());
       }
     } else {
-      InitExpr = ParseExpression();
+      InitExpr = ParseValue();
       if (!InitExpr)
         return nullptr;
+      const auto *Range = dynamic_cast<const FuncCallExprAST *>(InitExpr.get());
+      if (Range && Range->IsRange && AT->sizeParam().empty()) {
+        RangeStart = SizeArrayFromRange(*Range, Name, NameLoc, ArraySize);
+        if (!RangeStart)
+          return nullptr;
+      }
     }
     if (Parser().CurTok != ';') {
       LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
@@ -1604,10 +1693,11 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::move(InitList), std::move(InitExpr), IsImmutable);
     Decl->TypeLoc = TypeLoc;
     Decl->SizeParam = AT->sizeParam();
+    Decl->RangeStart = RangeStart;
     return Decl;
   }
 
-  auto Init = ParseExpression();
+  auto Init = ParseValue();
   if (!Init) return nullptr;
 
   if (Parser().CurTok != ';') {
@@ -1629,7 +1719,7 @@ std::unique_ptr<ExprAST> ParseReturnExpr() {
   if (Parser().CurTok == ';' || Parser().CurTok == '}' || Parser().CurTok == TOK_EOF) {
     return std::make_unique<ReturnExprAST>(RetLoc, nullptr);
   }
-  auto Val = ParseExpression();
+  auto Val = ParseValue();
   if (!Val)
     return nullptr;
   return std::make_unique<ReturnExprAST>(RetLoc, std::move(Val));

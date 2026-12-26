@@ -1,0 +1,172 @@
+// F-2 (#402): `for` walks any type with `length(): int` and `get(i: int)`, and
+// a type with `keys()` by key.
+import test;
+import list::List;
+import map::Map;
+import queue::Queue;
+import set::Set;
+import stack::Stack;
+
+struct Countdown {
+    from: int
+}
+
+fn Countdown.length(): int {
+    return self.from;
+}
+
+fn Countdown.get(i: int): int {
+    return self.from - i;
+}
+
+struct Holder {
+    items: List<string>
+}
+
+fn make(): List<int> {
+    return List::from([7, 8, 9]);
+}
+
+fn<T> count(items: List<T>): int {
+    mut n: int = 0;
+    for item in items {
+        n = n + 1;
+    }
+    return n;
+}
+
+fn total(items: &List<int>): int {
+    mut sum: int = 0;
+    for item in items {
+        sum = sum + item;
+    }
+    return sum;
+}
+
+@test
+fn walks_every_collection(): void {
+    mut out: string = "";
+    for x in List::from([1, 2, 3]) {
+        out = out + (x to string);
+    }
+    for x in Set::from([4, 5, 4]) {
+        out = out + (x to string);
+    }
+    mut s: Stack<int> = Stack::default();
+    s.push(6);
+    s.push(7);
+    for x in s {
+        out = out + (x to string);
+    }
+    mut q: Queue<int> = Queue::default();
+    q.enqueue(0);
+    q.enqueue(8);
+    q.enqueue(9);
+    q.dequeue();
+    for x in q {
+        out = out + (x to string);
+    }
+    test::assert(out == "123456789", "each collection in the order its items were added");
+    test::assert(s.length() == 2 && q.length() == 2, "walking removes nothing");
+}
+
+@test
+fn walks_a_map_by_key(): void {
+    mut ages: Map<string, int> = Map::default();
+    ages.put("ada", 36);
+    ages.put("alan", 41);
+    mut names: string = "";
+    mut sum: int = 0;
+    for name in ages {
+        names = names + name;
+        sum = sum + ages.get(name);
+    }
+    test::assert(names == "adaalan" && sum == 77, "Map by key");
+
+    // An `int` key is a key, never a position.
+    mut squares: Map<int, int> = Map::default();
+    squares.put(10, 100);
+    for k in squares {
+        test::assert(k == 10, "Map<int, _> by key");
+    }
+}
+
+@test
+fn walks_a_users_own_type(): void {
+    mut c: Countdown = Countdown::default();
+    c.from = 3;
+    mut out: string = "";
+    for x in c {
+        out = out + (x to string);
+    }
+    test::assert(out == "321", "length and get are all it needs");
+}
+
+@test
+fn pair_form_break_continue_and_nesting(): void {
+    immut xs = List::from([10, 20, 30, 40]);
+    mut sum: int = 0;
+    for (i, x) in xs {
+        if i == 1 {
+            continue;
+        }
+        if i == 3 {
+            break;
+        }
+        sum = sum + i * 100 + x;
+    }
+    test::assert(sum == 240, "(index, value), continue and break");
+
+    mut pairs: int = 0;
+    for a in xs {
+        for b in xs {
+            if a < b {
+                pairs = pairs + 1;
+            }
+        }
+    }
+    test::assert(pairs == 6, "a loop inside a loop over the same list");
+}
+
+@test
+fn walks_fields_calls_references_and_generics(): void {
+    mut h: Holder = Holder::default();
+    h.items.push("a");
+    h.items.push("b");
+    mut out: string = "";
+    for x in h.items {
+        out = out + x;
+    }
+    test::assert(out == "ab", "a field");
+    mut sum: int = 0;
+    for x in make() {
+        sum = sum + x;
+    }
+    test::assert(sum == 24, "what a call returns");
+    mut l: List<int> = make();
+    test::assert(total(&l) == 24, "a reference");
+    test::assert(count(l) == 3 && count(h.items) == 2, "inside a generic function");
+    mut none: List<int> = List::default();
+    for x in none {
+        test::assert(false, "an empty list runs the body zero times");
+    }
+}
+
+@test
+fn items_added_in_the_body_are_not_visited(): void {
+    mut l: List<int> = make();
+    mut n: int = 0;
+    for x in l {
+        l.push(x);
+        n = n + 1;
+    }
+    test::assert(n == 3 && l.length() == 6, "the length is read once");
+}
+
+@test(panic, "List.get: index out of bounds")
+fn removing_in_the_body_panics(): void {
+    mut l: List<int> = make();
+    for x in l {
+        l.pop();
+    }
+}

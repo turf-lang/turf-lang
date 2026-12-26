@@ -1,0 +1,98 @@
+// F-2 (#402): what `for` says about a type it cannot walk.
+import list::List;
+
+struct NoGet {
+    n: int
+}
+
+fn NoGet.length(): int {
+    return self.n;
+}
+
+struct NoLength {
+    n: int
+}
+
+fn NoLength.get(i: int): int {
+    return self.n + i;
+}
+
+struct ByName {
+    n: int
+}
+
+fn ByName.length(): int {
+    return self.n;
+}
+
+fn ByName.get(name: string): int {
+    return self.n;
+}
+
+struct Fraction {
+    n: double
+}
+
+fn Fraction.length(): double {
+    return self.n;
+}
+
+fn Fraction.get(i: int): double {
+    return self.n;
+}
+
+struct Stream {
+    at: int
+}
+
+fn Stream.length(): int {
+    return 3;
+}
+
+fn Stream.get(i: int): int {
+    self.at = self.at + 1;
+    return self.at;
+}
+
+@test(compile_error, E209, "`for` cannot walk a `NoGet`: it has no `get(i: int)` method.")
+fn no_get(): void {
+    mut c: NoGet = NoGet::default();
+    for x in c {
+    }
+}
+
+@test(compile_error, E209, "`for` cannot walk a `NoLength`: it has no `length(): int` method.")
+fn no_length(): void {
+    mut c: NoLength = NoLength::default();
+    for x in c {
+    }
+}
+
+@test(compile_error, E209, "its `get` does not take one `int`, the position.")
+fn get_by_name(): void {
+    mut c: ByName = ByName::default();
+    for x in c {
+    }
+}
+
+@test(compile_error, E209, "its `length()` returns `double`, not `int`.")
+fn length_not_int(): void {
+    mut c: Fraction = Fraction::default();
+    for x in c {
+    }
+}
+
+@test(compile_error, E209, "its `get` changes the value it is called on.")
+fn get_that_mutates(): void {
+    mut c: Stream = Stream::default();
+    for x in c {
+    }
+}
+
+@test(compile_error, E066, "string")
+fn element_type_is_known(): void {
+    mut l: List<int> = List::default();
+    for x in l {
+        mut s: string = x;
+    }
+}

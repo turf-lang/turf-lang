@@ -23,6 +23,9 @@ public:
   // Where each argument and the ')' are written (SL-7: the fix for a wrong
   // argument count). Set by the parser; empty for a call it did not parse.
   CallArgSpans ArgSpans;
+  /// Written `a..b`, not as a call: ParseValue() builds `array::range(a, b)`.
+  /// A diagnostic must then speak of a range, never of `array::range`.
+  bool IsRange = false;
 
   // What the passes decided about this call lives in the SemanticModel, by
   // node id (F-S3); these read and record it. A clone is a new node, so it
@@ -41,6 +44,7 @@ public:
     auto Cloned = std::make_unique<FuncCallExprAST>(Loc, CloneExprAST(Callee.get()),
                                                     CloneExprList(Args));
     Cloned->ArgSpans = ArgSpans; // where the source writes it, like Loc
+    Cloned->IsRange = IsRange;
     return Cloned;
     // What the passes decided is not copied: a clone's model entries are
     // its own, made when it is resolved and checked.

@@ -199,8 +199,9 @@ public:
   }
 };
 
-// For-each loop over an array: for <value> in <iterable> { body }
-//                          or:  for (<index>, <value>) in <iterable> { body }
+// For-each loop over an array, a string or a collection:
+//   for <value> in <iterable> { body }
+//   for (<index>, <value>) in <iterable> { body }
 // IndexVarName is empty for the single-var form. Desugars to a compiler-
 // generated 0..Size-1 counted loop during Codegen (see ForEachExprAST::codegen()).
 class ForEachExprAST : public ExprAST {
@@ -216,6 +217,16 @@ public:
       : ValueVarName(std::move(ValueVarName)),
         IndexVarName(std::move(IndexVarName)), Loc(Loc),
         Iterable(std::move(Iterable)), Body(std::move(Body)) {}
+
+  /// The calls a loop over a struct makes (F-2): `KeysCall` is `seq.keys()`,
+  /// `LengthCall` is `seq.length()` and `GetCall` is `seq.get(idx)`, on two
+  /// hidden variables whose names no program can write. The parser cannot know
+  /// the iterable's type, so every loop has them; only the TypeChecker decides
+  /// whether they are used, and an array's or a string's are never typed.
+  /// ASTChildWalker does not visit them: they are not in the source.
+  std::string SeqName, CounterName;
+  std::unique_ptr<ExprAST> KeysCall, LengthCall, GetCall;
+  void makeCollectionCalls(SourceLocation At);
 
   const SourceLocation &getLoc() const { return Loc; }  ///< Location of the 'for' keyword.
   const std::string &getValueVarName() const { return ValueVarName; }
@@ -235,6 +246,11 @@ public:
         CloneExprAST(Body.get()));
     Cloned->ValueVarLoc = ValueVarLoc;
     Cloned->IndexVarLoc = IndexVarLoc;
+    Cloned->SeqName = SeqName;
+    Cloned->CounterName = CounterName;
+    Cloned->KeysCall = CloneExprAST(KeysCall.get());
+    Cloned->LengthCall = CloneExprAST(LengthCall.get());
+    Cloned->GetCall = CloneExprAST(GetCall.get());
     return Cloned;
   }
 };
