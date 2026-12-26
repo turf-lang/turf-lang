@@ -459,6 +459,18 @@ request, not a session's own initiative. Full account:
   A returned variable that is given one value only, a loop variable, and a
   returned call are read through to the parameter they come from, at any depth;
   a recursive call gives no fact. (#404.)
+- **Amended 2026-12-26 (owner decision, with #405).** A second interprocedural
+  fact: the parameters a function stores into what another parameter refers to,
+  directly, through its locals and loops, by a collection mutator, or through
+  the functions it calls. On some path is enough, as at a merge; a store every
+  call undoes before it can return is none. `store(h, &local)` with `h` a
+  parameter is an error like `h.item = &local`. With `h` a local, or a local
+  reference to a `heap()` object, it is one only where that object is returned
+  or stored in a parameter's, so a program that keeps both in one frame holds.
+  A call through a function value, and a parameter put into a new struct that
+  is then returned or stored, give no fact.
+  A caller that takes the reference out of its parameter's object again before
+  returning is rejected, as it is when it writes the store itself.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 
@@ -844,8 +856,8 @@ confirmation; each is settled below.
   `self`. A `&?T` (may be null) and a raw `T*` are refused with a hint.
 - **Guards:** `matches <pattern> if <bool expression>:`. A guard belongs to its
   header; bindings of that header are visible in it.
-- **Alternatives:** existing header stacking only (no nested `|` in 2.0). Every
-  stacked header of an arm must bind exactly the same names at the same types
+- **Alternatives:** header stacking, and `|` between patterns nested inside
+  another (F-PAT-2 below). Every stacked header of an arm must bind exactly the same names at the same types
   (the shared body reads one symbol per name), else E092. Each header keeps its
   own guard.
 - **Bindings** are immutable copies of the matched value, scoped to the arm's
@@ -867,10 +879,23 @@ confirmation; each is settled below.
   are warnings (E094), once per site. The pre-existing hard error for a
   duplicate unguarded value pattern is kept (not relaxed to a warning: every
   existing test depends on it, and relaxing it would buy nothing).
-- **`compare` stays a statement.** An expression form is FUTURE (F-14).
-- **Excluded from 2.0:** range patterns, `double` literal patterns, nested
-  or-patterns, enum payloads (plain enums stay ordinal-only), and error-variant
-  destructuring, which arrives with LEC-004 on top of the same machinery.
+- **F-PAT-3 (F-14, 2026-12-26): `compare` as an expression.**
+  `compare s { p => value, a | b if g => value, _ => value }`. The arms of one
+  `compare` are all `matches` or all `=>`. Arms have exactly one type, with no
+  conversion (E066), and are exhaustive for every subject type (E093 lists what
+  is missing). An arm is one expression, not a block. A top-level `|` lists
+  alternatives here, since no 2.0 program has this form; a bare name at the top
+  is a value to equal, as in a `matches` header.
+- **Excluded from 2.0:** `double` literal patterns, enum payloads (added by
+  F-ENUM-1, §6.18), and error-variant destructuring, which arrives with LEC-004 on top of the same machinery.
+- **F-PAT-2 (F-14, 2026-12-26): range patterns and nested alternatives.**
+  `a..b`, `a..` and `..b` match an `int`, `int32` or `char` in the half-open
+  range `for` counts; bounds are literals, and an empty range is E092. `|`
+  joins alternatives inside another pattern, each binding the same names at the
+  same types. At the top of a `matches` header `|` stays the bitwise operator,
+  because `matches A | B:` compiled in 2.0 with that meaning. Coverage counts
+  all unguarded headers together; a header that adds nothing to the ones above
+  it is E094.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed errors
   with codes (E092 invalid pattern, E093 non-exhaustive compare, E094
   unreachable arm) and a hint that names the concrete fix. No new
@@ -943,13 +968,29 @@ footing §6.17 was frozen on. Full account:
   tag equality stays `strcmp` on tag strings.
 - **Excluded from 2.0:** closed error sets in signatures (`!IOError int`),
   error-type conversion, stack traces (FUTURE F-15), payloads on plain `enum`s
-  (F-14b), binding the message in a pattern, and `try` as a statement-position
+  (F-ENUM-1 below), binding the message in a pattern, and `try` as a statement-position
   shorthand with a custom handler.
 - **Diagnostic contract (owner emphasis on hints, as §6.15).** Typed, coded
   errors with a hint naming the concrete fix: E095 misplaced or ill-typed
   `try`, E096 an error-variant payload declared or constructed wrongly; variant
   patterns reuse E092/E093. No new `SLM::ErrorCategory` and no `docs/slm/`
   files (§6.9).
+
+- **F-ENUM-1 (F-14b, 2026-12-26): enum payloads.** `enum Shape { Circle(radius:
+  double), Empty }`: a variant declares, builds and matches fields exactly as an
+  error variant does, without the trailing message. The field types an error
+  payload refuses, an enum's does too. An enum with a payload on any variant is
+  its own kind of type: no ordinal, so no casts, ordering, `COUNT`, `VALUES` or
+  `NAMES`, and `==` needs a declared operator (E124). An enum with none keeps
+  the integer layout and all of those. A value is immutable and
+  stored inline as `{ i64 variant, slots... }`: variants share the slots, but a
+  pointer never shares one with a number, so one `TurfTypeDesc` bitmap is exact
+  for every variant. An enum that contains itself by value, directly or through a
+  struct, a sized array or another enum, is instead a pointer to a GC block
+  `{ i64 variant, fields... }`; the declaration alone decides which. Zero-filled
+  storage is the first variant with zero-filled fields, so the first variant may
+  not hold a `&T` (E096). The layout is not a promise: `sizeof` may change. `hash_of` reads the variant and its fields. Building one with a reference to a local is
+  E086.
 
 ### 6.19 Generic operators — FROZEN (LEC-006, 2026-10-01)
 
@@ -1719,7 +1760,10 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PKG-3** | Dependencies are `path` or `git` (`tag`/`rev`/`branch`) only; the root's `turf.lock` pins commit + SHA-256, verified on every build; one version per package name; `--offline`, `--locked`. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 5) |
 | **F-PKG-4** | A dependency's `unsafe module;` is honored only if the root manifest's `[unsafe] allow` names it (not transitive); the root package's own modules need no listing; the compiler enforces, the CLI only passes the bit. | §6.16 above (`ROADMAP_v2.0.0.md` LEC-001 entry 6) |
 | **F-PAT-1** | A top-level `matches <expr>:` keeps its meaning (equality; a bare identifier is a variable); destructuring forms (`_`, `Name { field: pattern, .. }`, guards `if`) are new syntax where a bare identifier BINDS. Arms are tried in source order, first matching header wins, the subject is evaluated once. `_` alone is reserved; `_name` is an identifier. A struct pattern lists every field or ends in `..`, and reads fields as `.field` does (visibility included). Bindings are immutable and arm-scoped. A guarded arm never counts toward exhaustiveness; enum/machine/`bool` subjects and open error unions are checked. | §6.17 above (`ROADMAP_v2.0.0.md` LEC-003, DEC-10) |
+| **F-PAT-2** | A pattern may be a half-open range (`a..b`, `a..`, `..b`) of `int`, `int32` or `char` literals. Patterns nested inside another may be alternatives joined by a bar, each binding the same names at the same types. A bar at the top of a `matches` header is the bitwise operator, as in 2.0. | §6.17 above (FUTURE F-14) |
+| **F-PAT-3** | `compare` with `pattern => value` arms is an expression: arms of exactly one type, exhaustive for every subject type, one expression per arm. The form with `matches` stays a statement. | §6.17 above (FUTURE F-14) |
 | **F-ERR-1** | An error variant may declare typed fields (`NotFound(path: string)`), constructed positionally with N arguments (or N+1 with a trailing `string` message) and read back only by patterns (`matches E::V(path, ..):`), never as a field. A bare `E::V` with fields is not a value, only an `==`/`!=` operand or a pattern head. A variant pattern never makes an arm a catch-all; an open error union still needs `otherwise`/`_`. `try <expr>` (prefix keyword, reserved) returns the error unchanged from the enclosing `!V` function, running pending `defer`s, and is an error in `main`, a non-fallible function, a `defer` or on a non-fallible operand. `return f();` of a `!T` from a `!T` function passes the value through. An error value is `{ tag, message, payload }`, the payload a GC-allocated per-variant struct with its own descriptor. | §6.18 above (`ROADMAP_v2.0.0.md` LEC-004, DEC-11, DEC-12) |
+| **F-ENUM-1** | An `enum` variant may declare typed fields, built positionally with exactly N arguments and read back only by patterns. An enum with a payload has no ordinal, casts, `COUNT`/`VALUES`/`NAMES` or built-in `==`; one without keeps its integer layout. | §6.18 above (FUTURE F-14b) |
 | **F-API-1** | The public items of `lib/std/**` are the 2.x compatibility surface: not removed, renamed, or re-signatured before 3.0; additions allowed in a minor. Locked by `tests/46_stdlib_surface/` + `scripts/check/stdlib_surface_check.sh`. | §6.20 above (`ROADMAP_v2.0.0.md` LEC-007) |
 | **F-API-2** | Public stdlib functions, methods and fields are `snake_case`; no aliases are kept for a renamed name. | §6.20 above |
 | **F-API-3** | Stdlib failure shapes: input/environment failure → `!T` carrying what failed; violated precondition → panic naming the caller's `file:line:`; a question → `bool` or sentinel. A panicking lookup has a predicate to ask first and, where useful, a `try_` twin. | §6.20 above |

@@ -380,7 +380,7 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     // it cannot work. A destructuring pattern over an error value reuses
     // E092/E093.
     {"E095", "TryMisuseError", "Misplaced try", SLM::ErrorCategory::CONTROL_FLOW},
-    {"E096", "ErrorPayloadError", "Invalid error payload", SLM::ErrorCategory::DECLARATION},
+    {"E096", "ErrorPayloadError", "Invalid variant payload", SLM::ErrorCategory::DECLARATION},
 
     // LEC-006 (docs/development/changes/LEC-006.md): a generic `operator<T>`
     // declaration whose type parameter no operand binds, or that owns none

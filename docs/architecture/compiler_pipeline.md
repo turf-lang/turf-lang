@@ -800,6 +800,16 @@ parameter to a raw pointer turns its `Param` provenance into `Stack`, because
 that cast erases the aliasing information. Every other cast into a raw
 pointer type leaves tracking: `unsafe` is the user opting out of this net.
 
+Two facts about a callee are used at its calls, each found once per function
+from its resolved body and kept in `AnalysisFacts`. `returnedFrom()` is the
+parameter its result points into. `storedFrom()` lists the parameters it stores
+and the object, also reached from a parameter, each is stored in, including what
+the functions it calls store. `EscapeCheckVisitor::applyStores()` reads the second
+one: a `Stack` argument stored in a `Param` object is E086 at the argument; one
+stored in an object of this frame, or in a `heap()` object a local refers to, marks
+that place `MayStack`, which is an error when the object leaves the function. A
+place whose origin is not certain gives no fact.
+
 ### Constant propagation and array bounds: `ValueRangePass`
 
 `src/analysis/ValueRange.cpp`. A forward worklist dataflow of known-constant

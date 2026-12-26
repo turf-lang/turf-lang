@@ -54,6 +54,12 @@ Value *BindingPatternExprAST::codegen() {
 Value *StructPatternExprAST::codegen() {
   report_fatal_error("Internal error: a struct pattern reached Codegen as an expression.");
 }
+Value *RangePatternExprAST::codegen() {
+  report_fatal_error("Internal error: a range pattern reached Codegen as an expression.");
+}
+Value *OrPatternExprAST::codegen() {
+  report_fatal_error("Internal error: an or-pattern reached Codegen as an expression.");
+}
 Value *ErrorVariantPatternExprAST::codegen() {
   report_fatal_error("Internal error: an error-variant pattern reached Codegen as an expression.");
 }
@@ -151,6 +157,22 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
   // no fields, so `NeedsPayload` below is false for it.
   if (auto *EV = dynamic_cast<ErrorVariantPatternExprAST *>(Pat)) {
     const auto *Head = static_cast<const ScopeAccessExprAST *>(EV->getHead());
+    // An enum's variant (F-14b): its index, then its fields after it.
+    if (sem::resolvedKind(*Head) == ScopeAccessKind::PayloadEnumVariant) {
+      const std::string Enum = sem::leftName(*Head), Variant = Head->getRightName();
+      Value *Block = CodegenEnumBlock(Addr, Enum);
+      BasicBlock *IsBB = BasicBlock::Create(*TheContext, "pat.variantok", TheFunction);
+      Builder->CreateCondBr(CodegenEnumIs(Block, Enum, Variant), IsBB, FailBB);
+      Builder->SetInsertPoint(IsBB);
+      for (size_t I = 0; I < EV->getSubs().size(); ++I) {
+        const TurfType *FieldTy = sem::fieldTypes(*EV)[I].get();
+        if (!emitPatternTest(EV->getSubsMut()[I].get(),
+                             CodegenEnumField(Block, Enum, Variant, I),
+                             FieldTy, getLLVMType(FieldTy), FailBB, TheFunction, Slots))
+          return false;
+      }
+      return true;
+    }
     Value *ErrPtr = Builder->CreateLoad(PointerType::get(*TheContext, 0), Addr, "pat.err");
 
     Value *Tag = LoadErrorValueField(ErrPtr, /*FieldIdx=*/0, "tag");
@@ -189,6 +211,44 @@ bool emitPatternTest(ExprAST *Pat, Value *Addr, const TurfType *Ty, Type *LoadTy
                            Slots))
         return false;
     }
+    return true;
+  }
+
+  // `a | b`: a mismatch goes on to the next alternative, and the last one's to
+  // the next header. Whichever matches, the rest of the header is tested once:
+  // it does not depend on which alternative it was.
+  if (auto *Or = dynamic_cast<OrPatternExprAST *>(Pat)) {
+    BasicBlock *MatchedBB = BasicBlock::Create(*TheContext, "pat.or.matched");
+    auto &Alts = Or->getAlternativesMut();
+    for (size_t I = 0; I < Alts.size(); ++I) {
+      const bool Last = I + 1 == Alts.size();
+      BasicBlock *NextAlt = Last ? FailBB : BasicBlock::Create(*TheContext, "pat.or.next");
+      if (!emitPatternTest(Alts[I].get(), Addr, Ty, LoadTy, NextAlt, TheFunction, Slots))
+        return false;
+      Builder->CreateBr(MatchedBB);
+      if (!Last) {
+        TheFunction->insert(TheFunction->end(), NextAlt);
+        Builder->SetInsertPoint(NextAlt);
+      }
+    }
+    TheFunction->insert(TheFunction->end(), MatchedBB);
+    Builder->SetInsertPoint(MatchedBB);
+    return true;
+  }
+
+  // A range: low <= value < high, both sides widened as for equality below.
+  if (auto *R = dynamic_cast<RangePatternExprAST *>(Pat)) {
+    Value *V = CastToType(Builder->CreateLoad(LoadTy, Addr, "pat.val"), TurfInt(), "pat.l");
+    Value *In = ConstantInt::getTrue(*TheContext);
+    if (ExprAST *Low = R->getLow())
+      In = Builder->CreateICmpSGE(V, CastToType(Low->codegen(), TurfInt(), "pat.low"), "pat.ge");
+    if (ExprAST *High = R->getHigh())
+      In = Builder->CreateAnd(
+          In, Builder->CreateICmpSLT(V, CastToType(High->codegen(), TurfInt(), "pat.high"), "pat.lt"),
+          "pat.inrange");
+    BasicBlock *NextBB = BasicBlock::Create(*TheContext, "pat.next", TheFunction);
+    Builder->CreateCondBr(In, NextBB, FailBB);
+    Builder->SetInsertPoint(NextBB);
     return true;
   }
 
@@ -247,6 +307,12 @@ Value *CompareExprAST::codegenPatterns() {
   AllocaInst *SubjectSlot =
       EntryB.CreateAlloca(SubjectV->getType(), nullptr, "compare.subj");
   Builder->CreateStore(SubjectV, SubjectSlot);
+
+  // Used as a value: what each arm that ends gives, and where from.
+  const TurfType *ValueTy = IsValue ? getExprType(this) : nullptr;
+  if (ValueTy && ValueTy->isVoid())
+    ValueTy = nullptr;
+  std::vector<std::pair<Value *, BasicBlock *>> Given;
 
   BasicBlock *MergeBB = BasicBlock::Create(*TheContext, "compare.end");
   BasicBlock *OtherBB =
@@ -311,13 +377,19 @@ Value *CompareExprAST::codegenPatterns() {
     BasicBlock *Resume = Builder->GetInsertBlock();
     TheFunction->insert(TheFunction->end(), BodyBB);
     Builder->SetInsertPoint(BodyBB);
-    if (!Arm.Body->codegen()) {
+    Value *BodyV = Arm.Body->codegen();
+    if (!BodyV) {
       if (Symbols())
         Symbols()->ExitScope();
       return nullptr;
     }
-    if (!blockHasTerminator(Builder->GetInsertBlock()))
+    if (!blockHasTerminator(Builder->GetInsertBlock())) {
+      if (ValueTy) {
+        BodyV = CastToType(BodyV, ValueTy, "compare.value");
+        Given.push_back({BodyV, Builder->GetInsertBlock()});
+      }
       Builder->CreateBr(MergeBB);
+    }
     Builder->SetInsertPoint(Resume);
 
     if (Symbols())
@@ -330,8 +402,11 @@ Value *CompareExprAST::codegenPatterns() {
     }
   }
 
-  // Nothing matched: `otherwise`, or fall out of the compare.
-  if (!blockHasTerminator(Builder->GetInsertBlock()))
+  // Nothing matched: `otherwise`, or fall out of the compare. One used as a
+  // value covers every value, so there it cannot happen.
+  if (IsValue)
+    Builder->CreateUnreachable();
+  else if (!blockHasTerminator(Builder->GetInsertBlock()))
     Builder->CreateBr(OtherBB ? OtherBB : MergeBB);
 
   if (OtherBB) {
@@ -345,5 +420,13 @@ Value *CompareExprAST::codegenPatterns() {
 
   TheFunction->insert(TheFunction->end(), MergeBB);
   Builder->SetInsertPoint(MergeBB);
+  if (!Given.empty()) {
+    PHINode *PN = Builder->CreatePHI(Given[0].first->getType(), Given.size(), "compare.val");
+    for (auto &[V, From] : Given)
+      PN->addIncoming(V, From);
+    return PN;
+  }
+  if (ValueTy)
+    return UndefValue::get(getLLVMType(ValueTy));
   return Constant::getNullValue(Type::getInt64Ty(*TheContext));
 }

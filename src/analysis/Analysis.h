@@ -133,9 +133,10 @@ public:
 // intermediate call it once listed are caught since 2026-10-12, below).
 //
 // A Param- or Heap-provenance value is always allowed to flow anywhere,
-// including a return. The one interprocedural fact used is the callee's
+// including a return. Two interprocedural facts are used: the callee's
 // own "returns this parameter, or an address inside the object it refers
-// to" (ReturnedFrom); beyond it the pass
+// to" (ReturnedFrom), and "stores this parameter in what that one refers to"
+// (StoredFrom); beyond them the pass
 // extends the SAME trust ordinary reference-parameter semantics already
 // grant (the caller is responsible for what it hands in) rather than trying
 // to verify further up the call chain.

@@ -1129,13 +1129,14 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
   // value carries, not what kind of value it is (Codegen's
   // ErrorVariantConstruct branch, CodegenFunc.cpp).
   if (ScopeCallee &&
-      sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
+      (sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct ||
+       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::PayloadEnumConstruct)) {
     const std::string Full =
         TypeIdentity::bareName(sem::leftName(*ScopeCallee)) + "::" + CalleeName;
     const ErrorVariantInfo *Info = nullptr;
     if (Symbols())
       if (auto T = Symbols()->LookupType(sem::leftName(*ScopeCallee)))
-        if (const auto *ET = dynamic_cast<const TurfUserErrorType *>(T.get()))
+        if (const auto *ET = dynamic_cast<const TurfVariantType *>(T.get()))
           Info = ET->getVariantInfo(CalleeName);
     const size_t FieldCount = Info ? Info->Fields.size() : 0;
     const size_t NArgs = Node.getArgs().size();
@@ -3516,7 +3517,7 @@ void TypeChecker::visitFieldAccess(FieldAccessExprAST &Node) {
     if (Symbols() && isFullyConcreteType(BaseTy.get()) &&
         !dynamic_cast<const NamedType *>(BaseTy.get()) &&
         !dynamic_cast<const GenericType *>(BaseTy.get())) {
-      UnknownStructFieldError(Node.getNameLoc(), UnknownStructFieldError::NotAStruct{},
+      UnknownStructFieldError(Node.getNameLoc(), UnknownStructFieldError::NotAStruct{BaseTy->isPayloadEnum()},
                               BaseTy->getName(), Node.getFieldName())
           .raise();
       return;
@@ -3771,7 +3772,8 @@ void TypeChecker::visitScopeAccess(ScopeAccessExprAST &Node) {
   // instead, same as any other call -- this just gives the callee itself
   // SOME type too, harmlessly, exactly like the comment above already
   // describes for ModuleFunctionRef/StaticMethodRef).
-  if (sem::resolvedKind(Node) == ScopeAccessKind::ErrorVariantRef) {
+  if (sem::resolvedKind(Node) == ScopeAccessKind::ErrorVariantRef ||
+      sem::resolvedKind(Node) == ScopeAccessKind::PayloadEnumVariant) {
     if (Symbols()) {
       if (auto ET = Symbols()->LookupType(sem::leftName(Node)))
         setType(&Node, ET);

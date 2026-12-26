@@ -967,6 +967,20 @@ TurfTypePtr TypeChecker::inferRelationalType(SourceLocation Loc, int Op,
         dynamic_cast<const GenericType *>(LhsTy) &&
         dynamic_cast<const GenericType *>(RhsTy) &&
         LhsTy->getName() == RhsTy->getName();
+    auto PayloadEnum = [](const TurfType *T) {
+      const TurfTypePtr R = Symbols() ? Symbols()->LookupType(T->getName()) : nullptr;
+      return T->isPayloadEnum() || (R && R->isPayloadEnum());
+    };
+    if (LhsTy->getName() == RhsTy->getName() && PayloadEnum(&*LhsTy)) {
+      const std::string Name = TypeIdentity::bareName(LhsTy->getName());
+      reportError(Loc, ErrCode::InvalidComparison,
+                  "I cannot compare two `" + Name + "` values with `" + OpToDisplayString(Op) +
+                      "`, because its variants carry fields.",
+                  {},
+                  "Match the variant with `compare`, e.g. `compare s { " + Name +
+                      "::V(..) => true, _ => false }`, or declare `operator ==` for the type.");
+      return TurfBool();
+    }
     if (LhsTy->isStruct() || RhsTy->isStruct() || SameGenericInstance) {
       reportError(Loc, ErrCode::InvalidComparison,
                   "I cannot compare two `" + LhsTy->getName() + "` structs with `" +

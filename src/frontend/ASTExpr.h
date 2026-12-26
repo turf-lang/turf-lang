@@ -653,6 +653,64 @@ public:
   }
 };
 
+/// `1..10`, `10..`, `..10`, `'a'..'f'` -- matches an integer or a `char` from
+/// the first bound up to, not including, the second, as `for i in a..b` counts
+/// (F-14, F-PAT-2). A missing bound is null; at least one is written.
+class RangePatternExprAST : public ExprAST {
+  SourceLocation Loc;
+  std::unique_ptr<ExprAST> Low, High;
+
+public:
+  RangePatternExprAST(SourceLocation Loc, std::unique_ptr<ExprAST> Low,
+                      std::unique_ptr<ExprAST> High)
+      : Loc(Loc), Low(std::move(Low)), High(std::move(High)) {}
+  const SourceLocation &getLoc() const { return Loc; }
+  ExprAST *getLow() const { return Low.get(); }
+  ExprAST *getHigh() const { return High.get(); }
+
+  llvm::Value *codegen() override;
+  void accept(ASTVisitor &V) override { V.visitRangePattern(*this); }
+  std::unique_ptr<ExprAST> clone() const override {
+    return std::make_unique<RangePatternExprAST>(Loc, CloneExprAST(Low.get()),
+                                                 CloneExprAST(High.get()));
+  }
+};
+
+/// `0 | 1` inside another pattern: matches when one alternative does, tried
+/// left to right (F-14, F-PAT-2). Every alternative binds the same names at the
+/// same types, as stacked headers do.
+class OrPatternExprAST : public ExprAST {
+  SourceLocation Loc;
+  std::vector<std::unique_ptr<ExprAST>> Alternatives;
+  std::unique_ptr<ExprAST> AsArgument;
+
+public:
+  /// The same source read as an expression, `|` the operator, where it stands
+  /// in the parentheses of a `Name::name(...)` header: only the Resolver knows
+  /// whether that is a variant's pattern or the call of a module's function
+  /// (Resolver::normalizeHeaderPattern()). Null where it cannot be one.
+  void setAsArgument(std::unique_ptr<ExprAST> E) { AsArgument = std::move(E); }
+  std::unique_ptr<ExprAST> takeAsArgument() { return std::move(AsArgument); }
+
+  OrPatternExprAST(SourceLocation Loc, std::vector<std::unique_ptr<ExprAST>> Alternatives)
+      : Loc(Loc), Alternatives(std::move(Alternatives)) {}
+  const SourceLocation &getLoc() const { return Loc; }
+  const std::vector<std::unique_ptr<ExprAST>> &getAlternatives() const { return Alternatives; }
+  std::vector<std::unique_ptr<ExprAST>> &getAlternativesMut() { return Alternatives; }
+
+  llvm::Value *codegen() override;
+  void accept(ASTVisitor &V) override { V.visitOrPattern(*this); }
+  std::unique_ptr<ExprAST> clone() const override {
+    std::vector<std::unique_ptr<ExprAST>> Cloned;
+    Cloned.reserve(Alternatives.size());
+    for (const auto &A : Alternatives)
+      Cloned.push_back(CloneExprAST(A.get()));
+    auto Copy = std::make_unique<OrPatternExprAST>(Loc, std::move(Cloned));
+    Copy->AsArgument = CloneExprAST(AsArgument.get());
+    return Copy;
+  }
+};
+
 /// compare (subject) { matches val: ... done  otherwise: ... }
 class CompareExprAST : public ExprAST {
   SourceLocation Loc;
@@ -660,13 +718,22 @@ class CompareExprAST : public ExprAST {
   std::vector<MatchesArm> Arms;
   std::unique_ptr<ExprAST> OtherBody;  ///< nullptr if no 'otherwise'
   SourceLocation OtherLoc;
+  bool IsValue = false;
 
 public:
+  /// The expression form, `compare x { 0 => "none", _ => "some" }` (F-14): each
+  /// arm's Body is the expression whose value the whole has, there is no
+  /// `otherwise`, and the arms cover every value.
+  bool isValue() const { return IsValue; }
+  void setIsValue() { IsValue = true; }
+
   /// True when this compare needs the ordered test-chain lowering rather than
   /// the original `switch`/`strcmp` one: some header is a destructuring
   /// pattern or carries a guard. A compare of plain value patterns never
   /// does, so every pre-LEC-003 program keeps its exact code generation.
   bool needsPatternCodegen() const {
+    if (IsValue)
+      return true;
     for (const auto &Arm : Arms) {
       for (const auto &G : Arm.Guards)
         if (G)
@@ -675,7 +742,9 @@ public:
         if (dynamic_cast<const WildcardPatternExprAST *>(V.get()) ||
             dynamic_cast<const BindingPatternExprAST *>(V.get()) ||
             dynamic_cast<const StructPatternExprAST *>(V.get()) ||
-            dynamic_cast<const ErrorVariantPatternExprAST *>(V.get()))
+            dynamic_cast<const ErrorVariantPatternExprAST *>(V.get()) ||
+            dynamic_cast<const RangePatternExprAST *>(V.get()) ||
+            dynamic_cast<const OrPatternExprAST *>(V.get()))
           return true;
     }
     return false;
@@ -715,9 +784,11 @@ public:
       CA.Body = CloneExprAST(Arm.Body.get());
       ClonedArms.push_back(std::move(CA));
     }
-    return std::make_unique<CompareExprAST>(
+    auto Copy = std::make_unique<CompareExprAST>(
         Loc, CloneExprAST(Subject.get()), std::move(ClonedArms),
         CloneExprAST(OtherBody.get()), OtherLoc);
+    Copy->IsValue = IsValue;
+    return Copy;
   }
 };
 

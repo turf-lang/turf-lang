@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E096
+// EXPECT-DIAG: this enum has no default value
+// Zero-filled, a `Slot` would be `Taken` with a null `&int`.
+enum Slot { Taken(by: &int), Free }
+
+fn main(): int {
+    mut slots: Slot[2];
+    return compare slots[0] { Slot::Taken(r) => r to int, Slot::Free => 0 };
+}

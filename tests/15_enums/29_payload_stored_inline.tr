@@ -1,0 +1,165 @@
+// An enum that does not contain itself holds its payload in the value: variants
+// share the space, and each reads back what it was built with, wherever the
+// value is stored.
+import test;
+import list::List;
+
+struct Point { x: int32, y: int32 }
+
+fn Point.new(x: int32, y: int32): void {
+    self.x = x;
+    self.y = y;
+}
+
+enum Mixed {
+    Text(text: string, n: int),
+    Number(d: double, flag: bool, c: char, small: int32),
+    Place(at: Point, name: string),
+    Numbers(first: int, second: int, third: int),
+    Row(cells: int[3]),
+    Words(words: List<string>),
+    Nothing,
+}
+
+enum Outer { Wrapped(inner: Mixed, tag: string), Bare(n: int) }
+
+// These two contain each other, so both are on the heap.
+enum Expr { Lit(value: int), Block(body: Stmt) }
+enum Stmt { Skip, Eval(e: Expr, next: Expr) }
+
+// Contains itself only through a list, whose elements are elsewhere.
+enum Json { Null, Num(n: double), Arr(items: List<Json>) }
+
+struct Holder { before: int, m: Mixed, after: string }
+
+error Refused { Negative }
+
+fn show(m: Mixed): string {
+    return compare m {
+        Mixed::Text(t, n) => t + ":" + (n to string),
+        Mixed::Number(d, f, c, s) if f && c == 'z' && s == -7 to int32 => d to string,
+        Mixed::Number(_, _, _, _) => "wrong number",
+        Mixed::Place(Point { x, y }, name) => name + (x to int to string) + (y to int to string),
+        Mixed::Numbers(a, b, c) => (a + b + c) to string,
+        Mixed::Row(cells) => (cells[0] + cells[1] + cells[2]) to string,
+        Mixed::Words(ws) => ws.get(ws.length() - 1),
+        Mixed::Nothing => "nothing",
+    };
+}
+
+fn make(i: int): Mixed {
+    immut s: string = "s" + (i to string);
+    compare i % 5 {
+        matches 0:
+        return Mixed::Text(s, i);
+        done
+        matches 1:
+        return Mixed::Number(-1.5, true, 'z', -7 to int32);
+        done
+        matches 2:
+        return Mixed::Place(Point::new(3 to int32, 4 to int32), s);
+        done
+        matches 3:
+        return Mixed::Numbers(i, -1, 1);
+        done
+        matches _:
+        return Mixed::Nothing;
+        done
+    }
+}
+
+fn expected(i: int): string {
+    immut s: string = "s" + (i to string);
+    return compare i % 5 {
+        0 => s + ":" + (i to string),
+        1 => -1.5 to string,
+        2 => s + "34",
+        3 => i to string,
+        _ => "nothing",
+    };
+}
+
+fn checked(i: int): !Mixed {
+    if i < 0 {
+        return Refused::Negative;
+    }
+    return make(i);
+}
+
+fn value(e: Expr): int {
+    return compare e {
+        Expr::Lit(v) => v,
+        Expr::Block(Stmt::Eval(a, b)) => value(a) + value(b),
+        Expr::Block(Stmt::Skip) => 0,
+    };
+}
+
+fn total(j: Json): double {
+    compare j {
+        matches Json::Null:
+        return 0.0;
+        done
+        matches Json::Num(n):
+        return n;
+        done
+        matches Json::Arr(items):
+        mut t: double = 0.0;
+        for i in 0..items.length() {
+            t = t + total(items.get(i));
+        }
+        return t;
+        done
+    }
+}
+
+fn main(): int {
+    mut kept: List<Mixed> = List::default();
+    for i in 0..3000 {
+        kept.push(make(i));
+    }
+    for i in 0..3000 {
+        test::assert(show(kept.get(i)) == expected(i), "kept in a list");
+    }
+
+    mut h: Holder = Holder::default();
+    test::assert(show(h.m) == ":0", "a default field");
+    h.before = 1;
+    h.after = "after";
+    h.m = Mixed::Numbers(1, 2, 3);
+    test::assert(h.before == 1 && show(h.m) == "6" && h.after == "after", "in a struct");
+
+    mut row: Mixed[3];
+    test::assert(show(row[2]) == ":0", "zero-filled: the first variant");
+    row[1] = Mixed::Row([4, 5, 6]);
+    test::assert(show(row[1]) == "15" && show(row[0]) == ":0", "in an array");
+
+    immut o: Outer = Outer::Wrapped(make(2), "t");
+    compare o {
+        matches Outer::Wrapped(Mixed::Place(_, name), tag):
+        test::assert(name + tag == "s2t", "one inline enum in another");
+        done
+        matches _:
+        test::assert(false, "wrapped");
+        done
+    }
+
+    immut r: Mixed = checked(5) recover produce Mixed::Nothing;
+    test::assert(show(r) == "s5:5", "through a fallible result");
+    immut f: fn(int): Mixed = make;
+    test::assert(show(f(10)) == "s10:10", "through a function value");
+    immut g: fn(): string = fn(): string { return show(r); };
+    test::assert(g() == "s5:5", "captured");
+
+    immut e: Expr = Expr::Block(Stmt::Eval(Expr::Lit(2), Expr::Block(Stmt::Eval(Expr::Lit(3), Expr::Lit(4)))));
+    test::assert(value(e) == 9, "enums that contain each other");
+
+    mut items: List<Json> = List::default();
+    items.push(Json::Num(1.5));
+    items.push(Json::Arr(items));
+    test::assert(total(Json::Num(2.0)) == 2.0, "a number");
+    mut outer: List<Json> = List::default();
+    outer.push(Json::Num(1.0));
+    outer.push(Json::Null);
+    test::assert(total(Json::Arr(outer)) == 1.0, "through a list");
+    return 0;
+}

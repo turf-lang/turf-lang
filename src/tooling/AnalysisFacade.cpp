@@ -208,6 +208,8 @@ public:
   TURF_SPAN_LOC(visitCompare, CompareExprAST)
   TURF_SPAN_LOC(visitWildcardPattern, WildcardPatternExprAST)
   TURF_SPAN_LOC(visitStructPattern, StructPatternExprAST)
+  TURF_SPAN_LOC(visitRangePattern, RangePatternExprAST)
+  TURF_SPAN_LOC(visitOrPattern, OrPatternExprAST)
   TURF_SPAN_LOC(visitErrorVariantPattern, ErrorVariantPatternExprAST) // LEC-004
   TURF_SPAN_LOC(visitFuncCall, FuncCallExprAST)
   TURF_SPAN_LOC(visitEnumDecl, EnumDeclExprAST)

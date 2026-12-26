@@ -21,13 +21,19 @@ wrong; the message says which, and the hint says what to write instead:
 - A field left out without `..`. Every field is listed, or the pattern ends in
   `..`, so adding a field to the struct later can't silently change what the
   pattern means.
-- A field pattern that is not a literal (int, char, string, bool), an enum
-  variant, `_`, a name to bind or a nested struct pattern. To compare a field
+- A field pattern that is not a literal (int, char, string, bool), a range
+  (`1..10`, `10..`), an enum variant, `_`, a name to bind or a nested struct pattern. To compare a field
   with a variable or any other expression, bind it and use a guard:
 
       matches Point { x, .. } if x == limit:
 
   A `double` literal is never a pattern; test it in a guard too.
+- A range whose bounds are not integer or `char` literals of the matched
+  value's type, that holds no value (`5..5`, `9..1`), or that has no bound at
+  all (`..`). A range stops before its second bound.
+- Alternatives (`0 | 1` inside a pattern) that bind different names or
+  different types. At the top of a `matches` header `|` is the bitwise or
+  operator, so a range can't be followed by it there: stack two headers.
 - A name bound twice in one pattern (`Point { x, y: x }`), or a field listed
   twice.
 - Stacked `matches` headers that bind different names or different types.

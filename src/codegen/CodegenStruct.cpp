@@ -656,6 +656,9 @@ Value *ScopeAccessExprAST::codegen() {
     return BuildErrorTag(LeftName, RightName);
   }
 
+  if (sem::resolvedKind(*this) == ScopeAccessKind::PayloadEnumVariant)
+    return CodegenEnumVariant(LeftName, RightName, {});
+
   auto EnumTy = Symbols()->LookupType(LeftName);
   auto *ET = dynamic_cast<const TurfEnumType *>(EnumTy.get());
   if (!ET) {

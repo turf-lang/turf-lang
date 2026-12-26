@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E058
+// EXPECT-DIAG: I found `otherwise` in a `compare` whose arms are written with `=>`.
+fn main(): int {
+    mut n: int = 1;
+    n = compare n { 1 => 2, otherwise => 3 };
+    return n;
+}

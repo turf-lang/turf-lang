@@ -782,6 +782,13 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
         else if (auto Vd = dynamic_cast<const VarDeclExprAST*>(N)) recurse(Vd->getInitializer());
         else if (auto Bl = dynamic_cast<const BlockExprAST*>(N)) for (const auto &e : Bl->getExpressions()) recurse(e.get());
         else if (auto If = dynamic_cast<const IfExprAST*>(N)) { for (const auto &Br : If->getBranches()) { recurse(Br.Cond.get()); recurse(Br.Body.get()); } recurse(If->getElse()); }
+        else if (auto Cmp = dynamic_cast<const CompareExprAST*>(N); Cmp && Cmp->isValue()) {
+          recurse(Cmp->getSubject());
+          for (const auto &Arm : Cmp->getArms()) {
+            for (const auto &G : Arm.Guards) recurse(G.get());
+            recurse(Arm.Body.get());
+          }
+        }
       };
 
       recurse(Stmt);

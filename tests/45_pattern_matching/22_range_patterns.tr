@@ -1,0 +1,70 @@
+// A range pattern matches from its first bound up to, not including, its
+// second, like the range of a `for`. Either bound may be left out.
+import io;
+
+fn size(n: int): string {
+    compare n {
+        matches ..0:
+        return "negative";
+        done
+        matches 0:
+        return "none";
+        done
+        matches 1..10:
+        return "few";
+        done
+        matches (10..):
+        return "many";
+        done
+    }
+}
+
+fn kind(c: char): string {
+    mut k: string = "other";
+    compare c {
+        matches '0'..':':
+        k = "digit";
+        done
+        matches 'a'..'{':
+        matches 'A'..'[':
+        k = "letter";
+        done
+    }
+    return k;
+}
+
+struct Cell { x: int, small: int32 }
+
+fn place(x: int, small: int32): int {
+    mut c: Cell = Cell::default();
+    c.x = x;
+    c.small = small;
+    compare c {
+        matches Cell { x: -5..5, small: ..0 }:
+        return 1;
+        done
+        matches Cell { x: 100.., small } if small > 1:
+        return 2;
+        done
+        matches _:
+        return 3;
+        done
+    }
+}
+
+fn main(): int {
+    immut ns = [-9223372036854775807, -1, 0, 1, 9, 10, 9223372036854775807];
+    for n in ns {
+        io::printline(size(n));
+    }
+    immut text: string = "07az{AZ[ é";
+    for i in 0..9 {
+        io::print(kind(text[i]) + " ");
+    }
+    io::printline("");
+    io::printline(place(-5, -1 to int32));
+    io::printline(place(5, -1 to int32));
+    io::printline(place(100, 2 to int32));
+    io::printline(place(99, 2 to int32));
+    return 0;
+}

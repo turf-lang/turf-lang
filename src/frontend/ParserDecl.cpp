@@ -235,6 +235,76 @@ std::unique_ptr<ExprAST> ParseStructDecl() {
   return std::make_unique<StructDeclExprAST>(Loc, Identity, NameLoc, Fields, TypeParams);
 }
 
+// The fields a variant carries, `(name: Type, ...)`, after its name: an error
+// type's (LEC-004) or an enum's (F-14b). None is no error; false is one, reported.
+static bool ParseVariantFields(const std::string &Name, WrittenErrorVariant &Info) {
+  if (Parser().CurTok == '(') {
+    getNextToken(); // eat '('
+    if (Parser().CurTok == ')') {
+      ErrorPayloadError(
+          Info.Loc,
+          "`" + Name + "::" + Info.Name + "` has empty parentheses.",
+          "Write a variant with no fields without parentheses: `" +
+              Info.Name + "`. List each field as `name: Type`: `" +
+              Info.Name + "(path: string)`.")
+          .raise();
+      return false;
+    }
+    while (Parser().CurTok != ')') {
+      if (Parser().CurTok != TOK_IDENTIFIER) {
+        ErrorPayloadError(
+            Lex().CurLoc,
+            "I expected a field name in `" + Name + "::" + Info.Name + "`.",
+            "Write each payload field as `name: Type`, separated by commas: `" +
+                Info.Name + "(path: string, mode: int)`.")
+            .raise();
+        return false;
+      }
+      WrittenPayloadField Field;
+      Field.Name = Lex().IdentifierStr;
+      Field.Loc = Lex().CurLoc;
+      for (const auto &Prev : Info.Fields) {
+        if (Prev.Name == Field.Name) {
+          ErrorPayloadError(
+              Field.Loc,
+              "`" + Name + "::" + Info.Name + "` already has a field named `" +
+                  Field.Name + "`.",
+              "Rename one of the two fields, because field names must be unique within a variant.")
+              .raise();
+          return false;
+        }
+      }
+      getNextToken(); // eat the field name
+      if (Parser().CurTok != TOK_COLON) {
+        ErrorPayloadError(
+            Field.Loc,
+            "I found no type for the field `" + Field.Name + "` of `" + Name + "::" + Info.Name +
+                "`.",
+            "Write the type after a colon: `" + Field.Name + ": string`.")
+            .raise();
+        return false;
+      }
+      getNextToken(); // eat ':'
+      Field.TypeLoc = Lex().CurLoc;
+      Field.Type = ParseType();
+      if (!Field.Type)
+        return false;
+      Info.Fields.push_back(std::move(Field));
+
+      if (Parser().CurTok == ',') {
+        getNextToken();
+      } else if (Parser().CurTok != ')') {
+        LogErrorAt(Lex().CurLoc, ErrCode::MissingComma, "I expected a `,` or a `)` after a payload field of `" +
+                               Name + "::" + Info.Name + "`.",
+                   SLM::ErrorCategory::DECLARATION);
+        return false;
+      }
+    }
+    getNextToken(); // eat ')'
+  }
+  return true;
+}
+
 // ParseEnumDecl - called when CurTok == TOK_ENUM.
 std::unique_ptr<ExprAST> ParseEnumDecl() {
   SourceLocation Loc = Lex().CurLoc;
@@ -257,6 +327,8 @@ std::unique_ptr<ExprAST> ParseEnumDecl() {
   getNextToken(); // eat '{'
 
   std::vector<std::string> Variants;
+  std::vector<WrittenErrorVariant> Payloads;
+  bool HasPayloads = false;
   while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
     if (Parser().CurTok == TOK_PUB) {
       // A variant is public exactly when its enum is (FREEZE.md §6.15).
@@ -295,6 +367,13 @@ std::unique_ptr<ExprAST> ParseEnumDecl() {
 
     Variants.push_back(Lex().IdentifierStr);
     getNextToken(); // eat variant name
+    WrittenErrorVariant Info;
+    Info.Name = VariantName;
+    Info.Loc = VariantLoc;
+    if (!ParseVariantFields(Name, Info))
+      return nullptr;
+    HasPayloads |= !Info.Fields.empty();
+    Payloads.push_back(std::move(Info));
 
     if (Parser().CurTok == ',') {
       getNextToken();
@@ -315,13 +394,19 @@ std::unique_ptr<ExprAST> ParseEnumDecl() {
   // registered during ParseStructDecl.
   // FDN-003: under the type identity -- see ParseStructDecl().
   std::string Identity = TypeIdentity::make(CurrentParseModule(), Name);
-  auto EType = std::make_shared<TurfEnumType>(Identity, Variants, TurfInt());
+  TurfTypePtr EType;
+  if (HasPayloads)
+    EType = std::make_shared<TurfPayloadEnumType>(Identity, lowerSyntax(Payloads));
+  else
+    EType = std::make_shared<TurfEnumType>(Identity, Variants, TurfInt());
   if (Symbols()) {
     Symbols()->RegisterGlobalType(Identity, EType);
   }
 
   auto Decl = std::make_unique<EnumDeclExprAST>(Loc, Identity, Variants);
   Decl->NameLoc = NameLoc;
+  if (HasPayloads)
+    Decl->Payloads = std::move(Payloads);
   return Decl;
 }
 
@@ -548,70 +633,8 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
       Info.Loc = VariantLoc;
       getNextToken(); // eat variant name
 
-      if (Parser().CurTok == '(') {
-        getNextToken(); // eat '('
-        if (Parser().CurTok == ')') {
-          ErrorPayloadError(
-              VariantLoc,
-              "`" + Name + "::" + VariantName + "` has empty parentheses.",
-              "Write a variant with no fields without parentheses: `" +
-                  VariantName + "`. List each field as `name: Type`: `" +
-                  VariantName + "(path: string)`.")
-              .raise();
-          return nullptr;
-        }
-        while (Parser().CurTok != ')') {
-          if (Parser().CurTok != TOK_IDENTIFIER) {
-            ErrorPayloadError(
-                Lex().CurLoc,
-                "I expected a field name in `" + Name + "::" + VariantName + "`.",
-                "Write each payload field as `name: Type`, separated by commas: `" +
-                    VariantName + "(path: string, mode: int)`.")
-                .raise();
-            return nullptr;
-          }
-          WrittenPayloadField Field;
-          Field.Name = Lex().IdentifierStr;
-          Field.Loc = Lex().CurLoc;
-          for (const auto &Prev : Info.Fields) {
-            if (Prev.Name == Field.Name) {
-              ErrorPayloadError(
-                  Field.Loc,
-                  "`" + Name + "::" + VariantName + "` already has a field named `" +
-                      Field.Name + "`.",
-                  "Rename one of the two fields, because field names must be unique within a variant.")
-                  .raise();
-              return nullptr;
-            }
-          }
-          getNextToken(); // eat the field name
-          if (Parser().CurTok != TOK_COLON) {
-            ErrorPayloadError(
-                Field.Loc,
-                "I found no type for the field `" + Field.Name + "` of `" + Name + "::" + VariantName +
-                    "`.",
-                "Write the type after a colon: `" + Field.Name + ": string`.")
-                .raise();
-            return nullptr;
-          }
-          getNextToken(); // eat ':'
-          Field.TypeLoc = Lex().CurLoc;
-          Field.Type = ParseType();
-          if (!Field.Type)
-            return nullptr;
-          Info.Fields.push_back(std::move(Field));
-
-          if (Parser().CurTok == ',') {
-            getNextToken();
-          } else if (Parser().CurTok != ')') {
-            LogErrorAt(Lex().CurLoc, ErrCode::MissingComma, "I expected a `,` or a `)` after a payload field of `" +
-                                   Name + "::" + VariantName + "`.",
-                       SLM::ErrorCategory::DECLARATION);
-            return nullptr;
-          }
-        }
-        getNextToken(); // eat ')'
-      }
+      if (!ParseVariantFields(Name, Info))
+        return nullptr;
       Variants.push_back(std::move(Info));
 
       if (Parser().CurTok == ',') {
@@ -1339,7 +1362,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // `fn(x) => x + 1` leaves it out too; its arrow is reported below.
   const bool OmitsReturnType =
       AsLambda && (Parser().CurTok == '{' ||
-                   (Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>'));
+                   Parser().CurTok == TOK_FAT_ARROW);
   if (!OmitsReturnType && Parser().CurTok != TOK_COLON) {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingColon, "I expected a `:` followed by a return type after the parameter list.\n  Hint: Write the return type after a `:`, as in `" + FnHead + "(...): int {`, or write `: void` if it returns nothing.", SLM::ErrorCategory::DECLARATION,
                MissingReturnTypeHints(Params));
@@ -1381,7 +1404,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
   // Expect '{' to open function body
   if (Parser().CurTok != '{') {
     // `fn(x: int): int => x + 1`: an arrow body, from another language.
-    const bool ArrowBody = Parser().CurTok == TOK_ASSIGN && peekToken(0) == '>';
+    const bool ArrowBody = Parser().CurTok == TOK_FAT_ARROW;
     LogErrorAt(ArrowBody ? Lex().CurLoc : FnLoc, ErrCode::MissingOpeningDelimiter,
                "I expected a `{` to begin the body of " + Named + "." +
                    (ArrowBody ? "\n  Hint: A Turf function has a block body, not `=>`: write " +

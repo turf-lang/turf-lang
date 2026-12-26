@@ -32,6 +32,9 @@ CORRECT (the specific arm goes first):
         done
     }
 
+ALSO: a header the ones above it already cover together (`matches 5:` after
+  `matches 0..10:`) gets the same warning.
+
 FIX:
   Delete the dead arm, or move it ABOVE the catch-all.
 

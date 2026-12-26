@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E086
+// The payload outlives the function, and `local` does not.
+enum Slot { Free, Taken(by: &int) }
+
+fn take(): Slot {
+    mut local: int = 1;
+    return Slot::Taken(&local);
+}
+
+fn main(): int {
+    return compare take() { Slot::Taken(r) => r to int, Slot::Free => 0 };
+}

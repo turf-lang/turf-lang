@@ -1,0 +1,12 @@
+// An enum with no payloads keeps its integer layout and conversions.
+import test;
+
+enum Color { Red, Green, Blue }
+
+fn main(): int {
+    test::assert(sizeof(Color) == sizeof(int), "one integer");
+    test::assert((Color::Blue to int) == 2, "its ordinal");
+    test::assert((1 to Color) == Color::Green, "and back");
+    test::assert(Color::COUNT == 3, "COUNT");
+    return 0;
+}

@@ -390,6 +390,9 @@ public:
   // ── Structs & field access ────────────────────────────────────────────────
   void visitFieldAccess(FieldAccessExprAST &Node) override;
   void visitEnumDecl(EnumDeclExprAST &Node) override;
+  void checkEnumPayloads(EnumDeclExprAST &Node);
+  void checkPayloadFields(ExprAST &Node, const std::string &TypeName,
+                          const std::vector<ErrorVariantInfo> &Variants, const SourceLocation &Loc);
   void visitMachineDecl(MachineDeclExprAST &Node) override;
   void visitErrorDecl(ErrorDeclExprAST &Node) override;
   void visitRecoverExpr(RecoverExprAST &Node) override;
@@ -1175,6 +1178,9 @@ private:
   bool checkPattern(ExprAST *Pat, const TurfTypePtr &Ty, SourceLocation Where,
                     std::unordered_map<std::string, TurfTypePtr> &ArmBindingTypes,
                     bool SelfSubject = false);
+  void checkRangePattern(RangePatternExprAST &R, const TurfTypePtr &Ty);
+  /// The type of a `compare` used as a value: the one its arms share.
+  TurfTypePtr compareValueType(const CompareExprAST &Node);
 
   /// Whether we had at least one error during this pass.
   bool HadError_ = false;

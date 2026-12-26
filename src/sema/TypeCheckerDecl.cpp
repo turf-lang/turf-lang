@@ -50,9 +50,10 @@
 // the value). Path is set to the field that does, spelled from Name
 // (`H.own`, `H.inner.own`). Structs are resolved through the registry, a
 // generic instance by its instantiated name; one that can't be resolved
-// answers false (nothing to require).
+// answers false (nothing to require), unless ReadTemplate finds the fields in
+// the generic struct's own declaration.
 static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
-                                std::string &Path, int Depth = 0) {
+                                std::string &Path, bool ReadTemplate = false, int Depth = 0) {
   if (!Ty || Depth > 16)
     return false;
   if (Ty->isReference()) {
@@ -61,7 +62,8 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
   }
   if (const auto *AT = dynamic_cast<const ::ArrayType *>(Ty))
     return AT->getSize() >= 0 &&
-           nonNullRefFieldPath(AT->getElementType(), Name + "[i]", Path, Depth + 1);
+           nonNullRefFieldPath(AT->getElementType(), Name + "[i]", Path, ReadTemplate,
+                               Depth + 1);
   const TurfStructType *ST = dynamic_cast<const TurfStructType *>(Ty);
   if (!ST && Symbols()) {
     TurfTypePtr Registered;
@@ -72,10 +74,22 @@ static bool nonNullRefFieldPath(const TurfType *Ty, const std::string &Name,
           Monomorphize::instantiatedDeclName(GT->getBaseName(), GT->getTypeArgs()));
     ST = dynamic_cast<const TurfStructType *>(Registered.get());
   }
+  const auto *GT = dynamic_cast<const GenericType *>(Ty);
+  if (!ST && ReadTemplate && GT && Symbols()) {
+    const TurfTypePtr Template = Symbols()->LookupType(GT->getBaseName());
+    if (const auto *TT = dynamic_cast<const TurfStructType *>(Template.get()))
+      for (const auto &F : TT->getFields())
+        if (nonNullRefFieldPath(
+                TypeWalk::substitute(
+                    F.Type, TypeWalk::structTypeArgSubst(*TT, GT->getTypeArgs()))
+                    .get(),
+                                Name + "." + F.Name, Path, ReadTemplate, Depth + 1))
+          return true;
+  }
   if (!ST)
     return false;
   for (const auto &F : ST->getFields())
-    if (nonNullRefFieldPath(F.Type.get(), Name + "." + F.Name, Path, Depth + 1))
+    if (nonNullRefFieldPath(F.Type.get(), Name + "." + F.Name, Path, ReadTemplate, Depth + 1))
       return true;
   return false;
 }
@@ -785,7 +799,52 @@ void TypeChecker::visitCallerLocation(CallerLocationExprAST &Node) {
 }
 
 
+void TypeChecker::checkEnumPayloads(EnumDeclExprAST &Node) {
+  const std::vector<ErrorVariantInfo> Variants =
+      resolvedVariantsOf(Node.getName(), Node.Payloads);
+  checkPayloadFields(Node, Node.getName(), Variants, Node.getLoc());
+  // Zero-filled storage holds the first variant with zero-filled fields, and a
+  // `&T` has no zero value.
+  for (const auto &F : Variants.front().Fields) {
+    std::string Path;
+    if (!nonNullRefFieldPath(F.Type.get(), F.Name, Path, /*ReadTemplate=*/true))
+      continue;
+    const std::string Full =
+        TypeIdentity::bareName(Node.getName()) + "::" + Variants.front().Name;
+    ErrorPayloadError(F.TypeLoc.Line > 0 ? F.TypeLoc : F.Loc,
+                      "The first variant, `" + Full + "`, holds a reference that is never null (`" +
+                          Path + "`), so this enum has no default value.",
+                      "Put a variant without one first, such as a `None`, or make it a `&?T`.")
+        .raise();
+    return;
+  }
+}
+
+// The fields of an error type's or an enum's variants.
+void TypeChecker::checkPayloadFields(ExprAST &Node, const std::string &TypeName,
+                                     const std::vector<ErrorVariantInfo> &Variants,
+                                     const SourceLocation &Loc) {
+  bool Gated = false;
+  // The payloads as resolved (F-S3b): the declaration's own are as written.
+  for (const auto &Variant : Variants) {
+    for (const auto &Field : Variant.Fields) {
+      checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
+                                 Loc,
+                                 "The payload field `" + Field.Name + "` of `" +
+                                     TypeName + "::" + Variant.Name + "`",
+                                 ""); // E140
+      if (!Gated && isRawPointer(Field.Type.get())) {
+        checkUnsafeGate(Field.Type.get(), Loc, &Node);
+        Gated = true;
+      }
+      recordGenericFieldInstantiations(Field.Type, Loc, &Node, MonoCollector_);
+    }
+  }
+}
+
 void TypeChecker::visitEnumDecl(EnumDeclExprAST &Node) {
+  if (Node.hasPayloads())
+    checkEnumPayloads(Node);
   setType(&Node, TurfVoid());
 }
 
@@ -806,22 +865,7 @@ void TypeChecker::visitErrorDecl(ErrorDeclExprAST &Node) {
   // field -- `List<string>` -- would otherwise never be recorded as an
   // instantiation request, so its layout would never be built (TYPE-002 S15/D2;
   // see recordGenericFieldInstantiations()).
-  bool Gated = false;
-  // The payloads as resolved (F-S3b): the declaration's own are as written.
-  for (const auto &Variant : resolvedVariantsOf(Node)) {
-    for (const auto &Field : Variant.Fields) {
-      checkUnsizedArrayPlacement(Field.Type.get(), /*AllowAtTop=*/false,
-                                 Node.getLoc(),
-                                 "The payload field `" + Field.Name + "` of `" +
-                                     Node.getName() + "::" + Variant.Name + "`",
-                                 ""); // E140
-      if (!Gated && isRawPointer(Field.Type.get())) {
-        checkUnsafeGate(Field.Type.get(), Node.getLoc(), &Node);
-        Gated = true;
-      }
-      recordGenericFieldInstantiations(Field.Type, Node.getLoc(), &Node, MonoCollector_);
-    }
-  }
+  checkPayloadFields(Node, Node.getName(), resolvedVariantsOf(Node.getName(), Node.getVariantInfos()), Node.getLoc());
 
   // Declaration itself has no value-type, mirroring visitEnumDecl/
   // visitStructDecl.
