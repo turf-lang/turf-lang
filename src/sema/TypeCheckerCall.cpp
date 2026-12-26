@@ -3236,14 +3236,12 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
       return;
     }
   }
-  // BaseTy itself is null here -- the base expression already failed to
-  // resolve/type-check on its own (e.g. an unknown variable), which raised
-  // its own diagnostic earlier in this same visit. DiagnosticEngine::add()'s
-  // one-error-per-line cascade suppression means calling reportError() again
-  // here is harmless (silently dropped) if that's what happened; it's a
-  // cheap safety net against ever reaching Codegen's fatal-error fallback
-  // with zero diagnostic printed at all, in case some future code path
-  // reaches here with a null BaseTy that ISN'T already covered elsewhere.
+  // BaseTy itself is null here: the base expression has no type, because
+  // something it names failed to resolve or type-check (an unknown variable,
+  // a field whose declared type does not exist) and was reported where it is
+  // written. Only when nothing was reported is the missing type the
+  // compiler's own fault, and E121 keeps that from reaching Codegen's
+  // fatal-error fallback with no diagnostic at all.
   //
   // A base reached through a template's open type parameter (`a.f.get()`
   // with `a: T`) has no type in the template on purpose: whether `T` has
@@ -3271,11 +3269,12 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     else
       break;
   }
-  reportError(Node.getLoc(), ErrCode::InternalCompilerError,
-              "I could not work out the type of the expression before `." +
-                  MethodName + "`. This is a compiler bug.",
-              {}, "Report it at https://github.com/turf-lang/turf-lang/issues with "
-                  "this program.");
+  if (!DiagnosticEngine::hasErrors())
+    reportError(Node.getLoc(), ErrCode::InternalCompilerError,
+                "I could not work out the type of the expression before `." +
+                    MethodName + "`. This is a compiler bug.",
+                {}, "Report it at https://github.com/turf-lang/turf-lang/issues with "
+                    "this program.");
   setType(&Node, nullptr);
 }
 
@@ -3931,6 +3930,18 @@ void TypeChecker::visitArrayAccess(ArrayAccessExprAST &Node) {
             if (auto Resolved = Symbols()->LookupType(NT->getName()))
               ElemTy = Resolved;
           }
+        }
+        // `Stack<void>` lays out (it only points at its elements), but reading
+        // an element, as `pop()` does, has no value to give.
+        if (ElemTy->isVoid()) {
+          reportError(Node.getLoc(), ErrCode::VoidTypeNotAllowed,
+                      "I cannot index `" + BaseTy->getName() +
+                          "`: its elements have the type `void`, which is only a "
+                          "function's return type.",
+                      {}, "Use an element type that has values, or a pointer such as `void*`.",
+                      "'void' cannot be an element's type.");
+          setType(&Node, nullptr);
+          return;
         }
       }
       setType(&Node, ElemTy);
