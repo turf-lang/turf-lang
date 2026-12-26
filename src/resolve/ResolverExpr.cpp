@@ -491,7 +491,7 @@ void Resolver::resolveArmPattern(
     // placeholder until TypeChecker::visitCompare() writes the field's real
     // one in -- the contract ForEachExprAST's loop variable already uses.
     ResolverSourceLocation Loc{B->getLoc().Line, B->getLoc().Col};
-    sem::setResolvedVar(*B, SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
+    sem::setResolvedVar(*B, SymTable_.declareVariable(B->getName(), TurfGuess(), Loc,
                                                 /*IsImmutable=*/true));
     ArmNames[B->getName()] = sem::resolvedVar(*B);
     Arm.Bindings.push_back(sem::resolvedVar(*B));
