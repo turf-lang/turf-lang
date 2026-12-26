@@ -260,6 +260,13 @@ std::string TypeChecker::hintForMismatch(const TurfType *A, const TurfType *B,
   if ((A && A->isVoid()) || (B && B->isVoid()))
     return "Call the function as a statement of its own, or give it a return "
            "type and a `return`: a function declared `: void` gives back nothing.";
+  // An array where a `Slice<T>` is wanted: it may be on the stack.
+  if (const auto *To = dynamic_cast<const ArrayType *>(Dest); To && To->isStoredView())
+    if (const auto *From = dynamic_cast<const ArrayType *>(A);
+        From && !From->isStoredView() &&
+        From->getElementType()->isEquivalent(To->getElementType()))
+      return "Copy it with `.copy()`, which gives " + SpanLabels::aType(Dest) +
+             ": a `Slice` may outlive this call, and the array may not.";
   // A `!T` where a `T` is wanted: `to` cannot unwrap it, `recover` or `try` can.
   if (const auto *EU = dynamic_cast<const TurfErrorUnionType *>(A);
       EU && Dest && !Dest->isErrorUnion() && EU->getSuccessType() &&

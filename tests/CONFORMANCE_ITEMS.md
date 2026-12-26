@@ -1,7 +1,7 @@
 # Conformance items: one row per frozen decision
 
 `docs/development/FREEZE.md`'s appendix is the specification of the 2.0 language:
-99 numbered decisions, `F-GEN-1` to `F-RANGE-2`. This file says, for each one,
+101 numbered decisions, `F-GEN-1` to `F-RANGE-2`. This file says, for each one,
 which tests and scripts show it holds. `tests/CONFORMANCE.md` maps *areas* to
 folders; this maps *rules* to evidence, which is the question a conformance
 suite has to answer: "this sentence of the spec: where is it checked?"
@@ -133,3 +133,5 @@ Read the Note, then the test.
 | **F-ITER-3** | N | — | `tests/04_control_flow/for_over_collections_rejected.tr`, `tests/04_control_flow/fail_for_over_type_without_get.tr` | Each missing, misshapen or mutating method is E209 and named. |
 | **F-RANGE-1** | PN | `tests/04_control_flow/range_values.tr` | `tests/04_control_flow/range_values_rejected.tr` | Stored, passed, returned, assigned and empty ranges; `double` and `bool` bounds are E066. |
 | **F-RANGE-2** | PN | `tests/04_control_flow/range_values.tr` | `tests/04_control_flow/fail_array_from_range_runtime_bound.tr`, `tests/04_control_flow/fail_array_from_empty_range.tr`, `tests/04_control_flow/fail_array_from_range_wrong_size.tr` | `int[] = 1..100` is an `int[99]`; bounds not written as numbers are E123, a wrong size E003. |
+| **F-SLICE-1** | PN | `tests/48_unsized_array_params/16_stored_slices.tr`, `tests/41_gc/17_stored_slices_survive_collection.tr`, `tests/38_monomorphization/user_type_named_slice.tr` | `tests/48_unsized_array_params/fail_slice_from_a_local_array.tr`, `tests/48_unsized_array_params/fail_slice_from_a_parameter_in_a_field.tr`, `tests/48_unsized_array_params/fail_slice_from_a_copy_and_a_view_in_one_array.tr`, `tests/48_unsized_array_params/fail_slice_from_a_variable_that_also_views_an_array.tr`, `tests/48_unsized_array_params/fail_slice_from_a_lambda_returning_a_view.tr` | Stored in fields, lists and captures, and returned, under GC stress too. |
+| **F-SLICE-2** | P | `tests/48_unsized_array_params/16_stored_slices.tr`, `tests/41_gc/17_stored_slices_survive_collection.tr` | — | A slice taken before the list grew keeps the old elements. |

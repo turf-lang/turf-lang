@@ -10,9 +10,25 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
+class FuncDefExprAST;
+
+// Where the reference a function returns points, when every `return` that is
+// not `null` returns one parameter or an address reached from it: the
+// parameter's name, and the paths below it ("" for the parameter itself, `.f`,
+// `.a[*]`). Param is empty when there is no such parameter. The paths are not
+// checked against types: one may cross a reference and leave the object.
+struct ReturnedFrom {
+  std::string Param;
+  std::unordered_set<std::string> Paths;
+};
+
 struct AnalysisFacts {
+  // EscapePass's one fact about a callee (F-MEM-5), found once per function.
+  std::unordered_map<const FuncDefExprAST *, ReturnedFrom> Returned;
+
   // AN-6 (E181): an `int` expression converted to `double`, explicitly (`x to
   // double`) or implicitly (stored into, passed as, or returned as a double).
   // The value-range walk warns at each one it cannot prove within +-2^53.

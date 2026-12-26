@@ -119,12 +119,17 @@ Value *CodegenSliceArgument(ExprAST *Arg) {
 // already refused the ranges it can prove wrong (E143). The result is
 // `{ data + start, end - start }`: no element is copied.
 Value *SliceExprAST::codegen() {
-  Value *BaseSlice = CodegenSliceArgument(Base.get());
+  // A raw `T*` has no length: both bounds are written, and only
+  // 0 <= start <= end is checked (TypeChecker::visitSlice()).
+  const TurfType *BaseTy = getExprType(Base.get());
+  const auto *RawPtr = dynamic_cast<const TurfPointerType *>(BaseTy);
+  Value *BaseSlice = RawPtr ? Base->codegen() : CodegenSliceArgument(Base.get());
   if (!BaseSlice)
     return nullptr;
   Type *I64 = Type::getInt64Ty(*TheContext);
-  Value *Data = Builder->CreateExtractValue(BaseSlice, 0, "slice.base");
-  Value *Len = Builder->CreateExtractValue(BaseSlice, 1, "slice.baselen");
+  Value *Data = RawPtr ? BaseSlice : Builder->CreateExtractValue(BaseSlice, 0, "slice.base");
+  Value *Len = RawPtr ? ConstantInt::get(I64, INT64_MAX)
+                      : Builder->CreateExtractValue(BaseSlice, 1, "slice.baselen");
   Value *Zero = ConstantInt::get(I64, 0);
 
   auto Bound = [&](ExprAST *E, Value *Default, const char *Name) -> Value * {
@@ -134,6 +139,8 @@ Value *SliceExprAST::codegen() {
     if (!V)
       return nullptr;
     V = CastToType(V, TurfInt(), Name, Loc);
+    if (RawPtr)
+      return V;
     Value *IsNeg = Builder->CreateICmpSLT(V, Zero, "slice.isneg");
     return Builder->CreateSelect(IsNeg, Builder->CreateAdd(V, Len), V, Name);
   };
@@ -164,8 +171,8 @@ Value *SliceExprAST::codegen() {
   TheFunction->insert(TheFunction->end(), OkBB);
   Builder->SetInsertPoint(OkBB);
 
-  const auto *ArrTy = dynamic_cast<const ::ArrayType *>(getExprType(Base.get()));
-  Type *ElemTy = getLLVMType(ArrTy->getElementType());
+  const auto *ArrTy = dynamic_cast<const ::ArrayType *>(BaseTy);
+  Type *ElemTy = getLLVMType(RawPtr ? RawPtr->getPointee().get() : ArrTy->getElementType());
   Value *NewData = Builder->CreateInBoundsGEP(ElemTy, Data, StartV, "slice.data");
   Value *Result = Builder->CreateInsertValue(PoisonValue::get(getSliceLLVMType()),
                                              NewData, 0);

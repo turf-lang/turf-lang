@@ -751,6 +751,16 @@ bool TypeChecker::matchOperatorOverload(
 
 
 namespace {
+// Whether passing an @p A to a parameter of type @p P is an exact match when
+// overloads are ranked. A `Slice<T>` is a `T[]` as it stands.
+bool ranksExact(const TurfType *P, const TurfType *A) {
+  const auto *PA = dynamic_cast<const ArrayType *>(P);
+  const auto *AA = dynamic_cast<const ArrayType *>(A);
+  if (PA && AA && PA->isBorrowedView() && AA->isStoredView())
+    return PA->getElementType()->getName() == AA->getElementType()->getName();
+  return P->getName() == A->getName();
+}
+
 /// The hint for "no overload matches" when an argument is a reference to the
 /// value a candidate's parameter takes (`&P` passed for a `P`): name the
 /// explicit copy. Parameters are matched from the end, so a method's leading
@@ -769,6 +779,13 @@ std::string copyOutArgHint(const std::vector<CandPtr> &Cands,
                ArgTypes[I]->getName() + "`, which refers to the `" + Param->getName() +
                "` the parameter takes, and `x to " + Param->getName() +
                "` passes an independent copy.";
+      const auto *PA = dynamic_cast<const ArrayType *>(Param);
+      const auto *AA = dynamic_cast<const ArrayType *>(ArgTypes[I].get());
+      if (PA && AA && PA->isStoredView() && !AA->isStoredView() &&
+          PA->getElementType()->isEquivalent(AA->getElementType()))
+        return "Copy argument " + std::to_string(I + 1) + " with `.copy()`, which gives " +
+               SpanLabels::aType(Param) +
+               ": a `Slice` may outlive the call, and the array may not.";
       const auto *EU = dynamic_cast<const TurfErrorUnionType *>(ArgTypes[I].get());
       if (EU && Param && !Param->isErrorUnion() && EU->getSuccessType() &&
           typesCompatible(EU->getSuccessType(), Param))
@@ -1541,7 +1558,7 @@ void TypeChecker::visitFuncCallImpl(FuncCallExprAST &Node) {
         for (int i = 0; i < CheckCount; ++i) {
           const TurfType *P = Cand->Params[i].Type.get();
           const TurfType *A = ArgTypes[i].get();
-          if (P && A && P->getName() != A->getName()) {
+          if (P && A && !ranksExact(P, A)) {
             ExactAll = false;
             break;
           }
@@ -1981,7 +1998,7 @@ bool TypeChecker::tryUFCSFallback(MethodCallExprAST &Node,
     for (int i = 0; i < ArgCount; ++i) {
       const TurfTypePtr P = paramType(C, i + 1);
       const TurfType *A = ArgTypes[i].get();
-      if (P && A && P->getName() != A->getName()) {
+      if (P && A && !ranksExact(P.get(), A)) {
         ExactAll = false;
         break;
       }
@@ -2334,7 +2351,7 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
         for (int i = 0; i < ArgCount; ++i) {
           const TurfType *P = Cand->Params[i].Type.get();
           const TurfType *A = ArgTypes[i].get();
-          if (P && A && P->getName() != A->getName()) {
+          if (P && A && !ranksExact(P, A)) {
             ExactAll = false;
             break;
           }
@@ -2388,14 +2405,15 @@ void TypeChecker::visitMethodCallImpl(MethodCallExprAST &Node) {
     }
     // `arr.copy()` (any array: `T[N]`, a `T[]`, a slice expression) -- a
     // new array holding the same elements in storage of its own, so it can
-    // be edited without touching `arr`. A `T[]`, because a slice's length may
+    // be edited without touching `arr`. A `T[]` that may also become
+    // a `Slice<T>` (kCopiedView), because a slice's length may
     // only be known at run time; its storage is on the GC heap
     // (MethodCallExprAST::codegen()). It is not a view of `arr`, so neither
     // E144 nor E141 follow it back to `arr` (rootVariable() stops at a call).
     if (BaseTy && isArrayType(BaseTy.get()) && MethodName == "copy" &&
         ArgCount == 0) {
       const auto *ArrTy = static_cast<const ArrayType *>(BaseTy.get());
-      setType(&Node, makeArrayType(ArrTy->getElementTypePtr(), -1));
+      setType(&Node, makeArrayType(ArrTy->getElementTypePtr(), ArrayType::kCopiedView));
       return;
     }
 

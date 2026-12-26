@@ -278,7 +278,13 @@ void TypeChecker::visitIf(IfExprAST &Node) {
     TurfTypePtr ThenTy = getType(Node.getThen());
     TurfTypePtr ElseTy = getType(Node.getElse());
     if (ThenTy && ElseTy) {
-      if (ThenTy->getName() == ElseTy->getName()) {
+      if (const auto *TA = dynamic_cast<const ArrayType *>(ThenTy.get()),
+                 *EA = dynamic_cast<const ArrayType *>(ElseTy.get());
+                 TA && EA && TA->getSize() < 0 && EA->getSize() < 0 &&
+                 TA->getElementType()->isEquivalent(EA->getElementType())) {
+        // A `Slice<T>` in one branch and a `T[]` in the other: a `T[]`.
+        setType(&Node, TA->isBorrowedView() ? ThenTy : ElseTy);
+      } else if (ThenTy->getName() == ElseTy->getName()) {
         setType(&Node, ThenTy);
       } else if (ThenTy->isNumeric() && ElseTy->isNumeric()) {
         if (ThenTy->isDouble() || ElseTy->isDouble()) {

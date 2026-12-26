@@ -856,6 +856,10 @@ static llvm::Constant *buildTurfTypeDescInit(llvm::Type *T,
 // single global -- never two, never a forward reference left dangling.
 llvm::GlobalVariable *getOrForwardDeclareTurfTypeDescGlobal(
     llvm::StructType *ST) {
+  // A view or a function value is an unnamed `{ptr, ...}` struct, which
+  // EmitAllTurfTypeDescs() does not visit: described where it is used.
+  if (!ST->hasName())
+    return getOrCreateElementTurfTypeDesc(ST);
   std::string Name = ST->getName().str();
   llvm::StructType *DescTy = getOrCreateTurfTypeDescType();
   return llvm::cast<llvm::GlobalVariable>(

@@ -524,7 +524,9 @@ to its call: `return id(&local)`, `return local.first()` with
 `return &self.n;` in `first`, and `return at(local_array, 1)` with
 `return &xs[i];` in `at` are errors. A path that crosses a reference field
 (`&p.next.val`) is not inside the object and gives no fact. The variable of a
-`for` over a collection is classified as its `get(i)` call. It
+`for` over a collection is classified as its `get(i)` call. The callee's
+`return`s are read through a variable given one value only, a loop variable and
+further calls, and `return null;` is ignored; a recursive call gives no fact. It
 never reports a false positive: a cast into the raw-pointer world (`to ptr`,
 `to T*`) leaves its tracking (`unsafe` is the programmer's own opt-out), an
 element written at a run-time index is not looked into, and a call result whose

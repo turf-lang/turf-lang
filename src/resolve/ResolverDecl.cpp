@@ -709,6 +709,10 @@ TurfTypePtr arrayLike(const ArrayTypeRepr &A, TurfTypePtr Element) {
     return TypeTable::arrayOfSizeParam(std::move(Element), A.sizeParam());
   return makeArrayType(std::move(Element), A.size());
 }
+// `Slice<T>` is built in, and gives way to a type of that name in scope.
+bool namesBuiltinSlice(const NamedTypeRepr &N) {
+  return N.module().empty() && N.name() == "Slice" && N.args().size() == 1;
+}
 } // namespace
 
 TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Context,
@@ -753,6 +757,8 @@ TurfTypePtr Resolver::resolveSilently(const TypeRepr *R, const std::string &Cont
           (*Record)[R] = *Id;
         return Build(*Id);
       }
+    if (namesBuiltinSlice(*N))
+      return makeArrayType(std::move(Args[0]), ArrayType::kStoredView);
     // A spelling that does not resolve here keeps its name; Pass 2 reports
     // it (resolveWritten()), or a later silent resolution resolves it.
     return Build(N->name());
@@ -968,8 +974,25 @@ TurfTypePtr Resolver::resolveWritten(const TypeRepr *R, SourceLocation Loc,
   // before, never "unknown type"), its argument count, and each argument
   // (`List<NoSuchType>` slipped through validation and surfaced as a
   // misattributed overload error).
+  // `Slice` is built in: a wrong number of arguments is that, not an unknown
+  // name.
+  if (N->name() == "Slice" && N->module().empty() && !OwnTypeParam && !ResolvedBefore(N) &&
+      N->args().size() != 1 && SymTable_.identitiesWithBareName("Slice").empty()) {
+    const size_t Given = N->args().size();
+    TypeError(Loc, Given ? ErrCode::WrongTypeArgumentCount : ErrCode::MissingTypeArguments,
+              Given ? "`Slice` takes 1 type argument (T), but I found " +
+                          std::to_string(Given) + "."
+                    : "`Slice` is generic, so I need type arguments here.",
+              "Write its element type, as in `Slice<int>`.")
+        .raise();
+    return Rewrap(Silent(N));
+  }
   if (N->isGeneric()) {
     std::optional<std::string> Id = ResolvedBefore(N);
+    if (!Id && !OwnTypeParam && namesBuiltinSlice(*N) &&
+        !tryResolveTypeSpelling("", N->name(), currentModuleName()))
+      return Rewrap(makeArrayType(resolveWritten(N->args()[0].get(), Loc, TypeParams, false, Already),
+                                  ArrayType::kStoredView));
     if (!Id && !OwnTypeParam) {
       // Candidates are exactly what can be a generic base: a struct or enum.
       std::vector<std::string> Candidates;

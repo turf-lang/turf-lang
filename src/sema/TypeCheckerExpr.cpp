@@ -331,7 +331,7 @@ void TypeChecker::typeCaptureReads(VariableExprAST &Node) {
     Read->accept(*this);
 #ifndef TYPECHECKER_NO_ERRORS
     const TurfTypePtr T = getType(Read.get());
-    if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->getSize() < 0)
+    if (const auto *AT = dynamic_cast<const ::ArrayType *>(T.get()); AT && AT->isBorrowedView())
       StackReferenceCaptureError(SpanLabels::spanOf(&Node, Node.getLoc()), Read->getName(),
                                  /*IsView=*/true)
           .withRelated(toSourceLocation(sem::resolvedSymbol(*Read)->DeclLoc), "declared here")

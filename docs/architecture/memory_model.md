@@ -119,6 +119,15 @@ interior-pointer retention already keeps alive
 (`tests/41_gc/03_interior_pointer_retention.tr`,
 `tests/41_gc/12_slice_into_heap_struct_survives_collection.tr`).
 
+**`Slice<T>` is the same view with no such limit.** It has the layout of a `T[]`
+and is an `ArrayType` whose size is `kStoredView`. It may be stored anywhere,
+because every way to make one gives GC memory: `arr.copy()`, `List.slice`, and
+part of another `Slice<T>`. No array or `T[]` converts to one, so no escape
+analysis is needed for the view; `EscapePass` follows only the references a
+`Slice<&T>` holds. `List.slice` marks the list as viewed, and a `push` that then
+has to grow it copies into a new block instead of calling `gc_realloc`, which
+would free the block the view points into.
+
 ### 1.4 `string`
 
 A `string` is, at the machine level, a raw pointer to a sequence of bytes, the
@@ -210,8 +219,8 @@ memory-model-relevant facts:
   returned, stored into a longer-lived object, pushed into a collection, or
   boxed with `heap()` (E086). It is intraprocedural and conservative (never a
   false positive on safe code), and it is not a general lifetime system: a
-  reference a called function stores somewhere, returns through a call of its
-  own, or reaches by raw pointer arithmetic is uncaught. `pointers_and_references.md` §1.9 has the full
+  reference a called function stores somewhere, or reaches by raw pointer
+  arithmetic, is uncaught. `pointers_and_references.md` §1.9 has the full
   rule and its residual gap. "Safe" means "can't be null and can't, in the cases
   above, provably dangle", never "carries a lifetime".
 

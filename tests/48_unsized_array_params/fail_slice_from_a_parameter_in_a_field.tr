@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E066
+// EXPECT-DIAG: I cannot assign an `int[]` to a place that holds a `Slice<int>`.
+// Not a `Slice<T>`, or not one that may leave: a parameter in a field.
+struct Holder { s: Slice<int> }
+
+fn escapes(h: &Holder, xs: int[]): void {
+    h.s = xs;
+}
+
+fn main(): int { return 0; }

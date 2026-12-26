@@ -501,6 +501,19 @@ class ArrayType : public TurfType {
 
 public:
   static constexpr int kSymbolicSize = -2;
+  // `Slice<T>`: a `T[]` view that may be stored and returned, because it only
+  // ever comes from memory on the GC heap (TDP-2-011). It is laid out, indexed
+  // and sliced as a `T[]`; every `getSize() < 0` test covers both.
+  static constexpr int kStoredView = -3;
+  // What `arr.copy()` gives: spelled `T[]`, but on the GC heap, so it becomes
+  // a `Slice<T>` where one is wanted. Only an expression and the variable
+  // inferred from it have this type; settledType() makes it a `Slice<T>` once
+  // it is part of another type or bound to a type parameter.
+  static constexpr int kCopiedView = -4;
+  bool isStoredView() const { return Size == kStoredView || Size == kCopiedView; }
+  bool isCopiedView() const { return Size == kCopiedView; }
+  // `T[]` itself: borrowed for one call, so never stored (E140).
+  bool isBorrowedView() const { return Size == -1; }
 
   ArrayType(TypeTableKey, TurfTypePtr Elem, int Sz)
       : ElementType(std::move(Elem)), Size(Sz) {}
@@ -535,6 +548,8 @@ public:
     std::string Dims;
     const TurfType *Base = this;
     while (const auto *AT = dynamic_cast<const ArrayType *>(Base)) {
+      if (AT->Size == kStoredView)
+        return "Slice<" + AT->ElementType->getName() + ">" + Dims;
       Dims += AT->hasSymbolicSize() ? "[" + AT->SizeParam + "]"
               : AT->Size < 0        ? "[]"
                                     : "[" + std::to_string(AT->Size) + "]";
@@ -549,6 +564,8 @@ public:
     return Base->getName() + Dims;
   }
   std::string getMangledName() const override {
+    if (isStoredView())
+      return ElementType->getMangledName() + "_slice";
     return ElementType->getMangledName() + "_arr_" +
            (hasSymbolicSize() ? SizeParam : std::to_string(Size));
   }
@@ -1147,6 +1164,8 @@ TurfTypePtr TurfUndecided();
 bool        isArrayType(const TurfType *T);
 const TurfType *getArrayElementType(const TurfType *T);
 TurfTypePtr makeArrayType(TurfTypePtr ElemType, int Size = -1);
+/// @p T, or `Slice<E>` when it is the `E[]` an `arr.copy()` gives.
+TurfTypePtr settledType(TurfTypePtr T);
 
 // ─── Type coercion helper ───────────────────────────────────────────────────
 

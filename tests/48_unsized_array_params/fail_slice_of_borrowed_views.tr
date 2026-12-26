@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E140
+// EXPECT-DIAG: `int[]` (inside `Slice<int[]>`)
+fn escapes(p: Slice<int[]>): void {
+    p.length();
+}
+
+fn main(): int { return 0; }

@@ -17,8 +17,8 @@ INCORRECT:
     // ERROR [E142]: I cannot slice an `int` with `[a..b]`: only an array has slices.
 
 FIX:
-  For a string use `strings::substring(s, start, end)`. For a List, copy the wanted elements
-  into an array or loop over the index range. Only `T[N]` arrays (variables, fields, rows),
+  For a string use `strings::substring(s, start, end)`. For a List use `l.slice(start, end)`,
+  a `Slice<T>` view of its elements. Only `T[N]` arrays (variables, fields, rows),
   `T[]` parameters and other slices can be sliced.
 
 SEE: E143 (slice bounds out of range), E140 (where `T[]` may be written).

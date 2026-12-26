@@ -167,7 +167,7 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
     return;
 
   if (const auto *GP = dynamic_cast<const TurfGenericParamType *>(Pattern.get())) {
-    Subst.emplace(GP->getName(), Concrete);
+    Subst.emplace(GP->getName(), settledType(Concrete));
     return;
   }
   if (const auto *PPtr = dynamic_cast<const TurfPointerType *>(Pattern.get())) {

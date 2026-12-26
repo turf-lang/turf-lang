@@ -18,7 +18,6 @@
 #include <optional>
 
 #include "frontend/AST.h"
-#include "frontend/ASTChildWalker.h"  // ReturnedParamScan
 #include "sema/Builtins.h"        // LookupBuiltin — for skipping bare intrinsics in visitFuncCall
 #include "diagnostics/Errors.h"          // ReferenceError, DuplicateDeclarationError
 #include "diagnostics/ErrorsStruct.h"    // StructLayoutCycleError
@@ -247,106 +246,6 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
     }
   }
   return true; // the assigned slot is inside self's own storage
-}
-
-// ResolverFunctionSymbol::ReturnsParam: the one parameter every `return` in a
-// body names, bare (`p`) or as the root of an address (`&p.f`, `&p.a[i]`),
-// when nothing in the body assigns that name or declares another variable with
-// it. Runs in Pass 1, before names are resolved, so it works on spellings; any
-// doubt (a second name returned, another expression returned, a shadowing
-// declaration, a void `return;`) gives no summary. Whether an address stays
-// inside the object needs field types, so EscapePass decides that from the
-// recorded paths.
-namespace {
-class ReturnedParamScan : public ASTChildWalker {
-public:
-  std::set<std::string> Returned; // names returned, bare or by an address
-  std::set<std::string> Paths;    // where each return points, below its name
-  bool OtherReturn = false;        // something else, or nothing, returned
-  std::set<std::string> Written;   // names assigned or (re)declared
-
-  void visitReturn(ReturnExprAST &Node) override {
-    const ExprAST *E = Node.getVal();
-    std::string Path;
-    if (const auto *AO = dynamic_cast<const AddressOfExprAST *>(E)) {
-      E = AO->getOperand();
-      while (true) {
-        if (const auto *FA = dynamic_cast<const FieldAccessExprAST *>(E)) {
-          Path = "." + FA->getFieldName() + Path;
-          E = FA->getBase();
-        } else if (const auto *AA = dynamic_cast<const ArrayAccessExprAST *>(E)) {
-          Path = "[*]" + Path;
-          E = AA->getBase();
-        } else {
-          break;
-        }
-      }
-      if (Path.empty())
-        E = nullptr; // `&p` is the address of the parameter's own slot
-    }
-    if (const auto *VE = dynamic_cast<const VariableExprAST *>(E)) {
-      Returned.insert(VE->getName());
-      Paths.insert(Path);
-    } else {
-      OtherReturn = true;
-    }
-    ASTChildWalker::visitReturn(Node);
-  }
-  void visitAssignment(AssignmentExprAST &Node) override {
-    if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS()))
-      Written.insert(VE->getName());
-    ASTChildWalker::visitAssignment(Node);
-  }
-  void visitVarDecl(VarDeclExprAST &Node) override {
-    Written.insert(Node.getName());
-    ASTChildWalker::visitVarDecl(Node);
-  }
-  void visitArrayDecl(ArrayDeclExprAST &Node) override {
-    Written.insert(Node.getName());
-    ASTChildWalker::visitArrayDecl(Node);
-  }
-  void visitFor(ForExprAST &Node) override {
-    Written.insert(Node.getVarName());
-    ASTChildWalker::visitFor(Node);
-  }
-  void visitForEach(ForEachExprAST &Node) override {
-    Written.insert(Node.getValueVarName());
-    Written.insert(Node.getIndexVarName());
-    ASTChildWalker::visitForEach(Node);
-  }
-  void visitBindingPattern(BindingPatternExprAST &Node) override {
-    Written.insert(Node.getName());
-  }
-  void visitRecoverExpr(RecoverExprAST &Node) override {
-    Written.insert(Node.getBoundName());
-    ASTChildWalker::visitRecoverExpr(Node);
-  }
-};
-} // namespace
-
-static int ReturnedParamIndex(const FuncDefExprAST &Node,
-                              std::vector<std::string> &Paths) {
-  ReturnedParamScan Scan;
-  Scan.visitChild(Node.getBody());
-  if (Scan.OtherReturn || Scan.Returned.size() != 1)
-    return -1;
-  const std::string &Name = *Scan.Returned.begin();
-  if (Scan.Written.count(Name))
-    return -1;
-  const auto &Params = sem::params(Node);
-  for (size_t I = 0; I < Params.size(); ++I) {
-    const TurfType *T = Params[I].Type.get();
-    if (Params[I].Name != Name || !T)
-      continue;
-    // `self` is a pointer to the receiver, and a `T[]` views the caller's array.
-    const auto *AT = dynamic_cast<const ::ArrayType *>(T);
-    if (!T->isReference() && !T->isNullableReference() &&
-        !(Name == "self" && T->isPointer()) && !(AT && AT->getSize() < 0))
-      return -1;
-    Paths.assign(Scan.Paths.begin(), Scan.Paths.end());
-    return static_cast<int>(I);
-  }
-  return -1;
 }
 
 static bool MutatesSelfField(const ExprAST *E, const StructDeclExprAST *SelfDecl,
@@ -607,7 +506,6 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
         Dot == std::string::npos ? nullptr : FindStructDecl(FnName.substr(0, Dot));
     Sym.MutatesSelf = MutatesSelfField(Node.getBody(), SelfDecl, FindStruct);
   }
-  Sym.ReturnsParam = ReturnedParamIndex(Node, Sym.ReturnsParamPaths);
   CollectReturnedErrorTypeNames(Node.getBody(), Sym.PossibleErrorTypeNames,
                                 Sym.ReturnsReboundError);
   // LEC-004: a `try` returns another call's error, unchanged -- no type name
