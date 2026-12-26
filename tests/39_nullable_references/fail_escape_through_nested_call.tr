@@ -1,0 +1,23 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// `outer` returns what `first` returns, which points into the receiver.
+struct N { val: int }
+struct Box { n: N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn Box.outer(): &N {
+    return self.first();
+}
+
+fn make(): &N {
+    mut b: Box = Box::default();
+    return b.outer();
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return 0;
+}

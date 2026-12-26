@@ -455,7 +455,10 @@ request, not a session's own initiative. Full account:
   `T[N]` passed as `T[]`, a call's struct result) is this frame's storage. The
   variable of a `for` over a collection is its `get(i)` (§6.34) and is
   classified as that call. Programs these rules reject read a dead frame; the
-  2.0 corpus holds.
+  2.0 corpus holds. A `return null;` in the callee is no return for this fact.
+  A returned variable that is given one value only, a loop variable, and a
+  returned call are read through to the parameter they come from, at any depth;
+  a recursive call gives no fact. (#404.)
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 

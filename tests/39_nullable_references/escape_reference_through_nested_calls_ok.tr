@@ -1,0 +1,68 @@
+// A call's result is traced to the argument it points into through `null`
+// returns, a local variable, a loop and further calls. On a heap or caller's
+// object it may be returned; a reference read out of a field (`linked`) points
+// wherever the field was set to, not into the argument.
+import io;
+
+struct N { val: int }
+struct Box { n: N, arr: N[3] }
+struct Holder { r: &N }
+
+fn Box.first(): &N { return &self.n; }
+fn Box.outer(): &N { return self.first(); }
+fn Box.via(): &N {
+    mut r: &N = &self.n;
+    return r;
+}
+fn Box.find(v: int): &?N {
+    if self.n.val == v {
+        return &self.n;
+    }
+    return null;
+}
+fn Box.length(): int { return 3; }
+fn Box.get(i: int): &N { return &self.arr[i]; }
+fn seek(b: &Box, v: int): &?N {
+    for p in b {
+        if p.val == v {
+            return p;
+        }
+    }
+    return null;
+}
+fn Holder.linked(): &N { return self.r; }
+
+fn heap_box(v: int): &Box {
+    mut b: &Box = heap(Box::default());
+    b.n.val = v;
+    b.arr[2].val = v;
+    return b;
+}
+
+fn a(): &N { return heap_box(1).outer(); }
+fn b(): &N {
+    mut x: &Box = heap_box(2);
+    return x.via();
+}
+fn c(x: &Box): &?N { return x.find(3); }
+fn d(x: &Box): &?N { return seek(x, 3); }
+fn e(n: &N): &N {
+    mut h: Holder = Holder::default();
+    h.r = n;
+    return h.linked();
+}
+
+fn main(): int {
+    mut x: &Box = heap_box(3);
+    io::printline(a().val);
+    io::printline(b().val);
+    mut p: &?N = c(x);
+    if p != null { io::printline(p.val); }
+    mut q: &?N = d(x);
+    if q != null { io::printline(q.val); }
+    io::printline(e(x.outer()).val);
+    mut local: Box = Box::default();
+    local.n.val = 6;
+    io::printline(local.outer().val);
+    return 0;
+}

@@ -210,8 +210,8 @@ memory-model-relevant facts:
   returned, stored into a longer-lived object, pushed into a collection, or
   boxed with `heap()` (E086). It is intraprocedural and conservative (never a
   false positive on safe code), and it is not a general lifetime system: a
-  reference a called function stores somewhere, returns through a call of its
-  own, or reaches by raw pointer arithmetic is uncaught. `pointers_and_references.md` §1.9 has the full
+  reference a called function stores somewhere, or reaches by raw pointer
+  arithmetic, is uncaught. `pointers_and_references.md` §1.9 has the full
   rule and its residual gap. "Safe" means "can't be null and can't, in the cases
   above, provably dangle", never "carries a lifetime".
 
