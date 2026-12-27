@@ -27,8 +27,8 @@ CORRECT:
 FIX:
   Wrap the access in `if b != null { ... }`. A method call (`b.grow()`) needs
   the same check as a field read. A deferred use (`defer f(b.val);`) runs
-  when the block ends: if the block later assigns `b`, move the use out of
-  the `defer`. If the value can never be null, declare it
+  at every exit of the block: put the `defer` after the check, or the check in
+  it: `defer if b != null { f(b.val); };`. If the value can never be null, declare it
   `&Box` (no `?`) and no check is needed.
   In a ternary, test in the condition: `b != null give b.val otherwise 0`.
 

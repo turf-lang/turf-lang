@@ -21,6 +21,7 @@
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"
 #include "diagnostics/Errors.h"
+#include <optional>
 #include <algorithm>
 #include <functional>
 #include <iostream>
@@ -604,7 +605,9 @@ std::unique_ptr<CFG> CFGBuilder::buildCFG(const std::string &FunctionName,
 }
 
 std::unique_ptr<CFG> CFGBuilder::buildRegionCFG(const std::string &Name,
-                                                ExprAST *Body, SourceLocation Loc) {
+                                                ExprAST *Body, SourceLocation Loc,
+                                                bool ReportUnreachable) {
+  ReportsUnreachable = ReportUnreachable;
   auto CFGPtr = std::make_unique<CFG>(Name, nullptr, Loc, "");
   CurrentCFG = CFGPtr.get();
   // A region's own `return`/`break` leaves every scope inside it.
@@ -643,6 +646,8 @@ void CFGBuilder::visitExpr(ExprAST *E) {
   // Check if current block already has an explicit terminator or is null
   // If so, statements after it are unreachable - report error immediately
   if (!CurrentBlock || CurrentBlock->hasExplicitTerminator()) {
+    if (!ReportsUnreachable)
+      return;
     // Report the error using the location of the last terminator we encountered
     StatementAfterTerminatorError(LastTerminatorLoc, LastTerminatorWord)
         .raise();
@@ -685,16 +690,15 @@ void CFGBuilder::visitExpr(ExprAST *E) {
     visitContinue(E);
   } else {
     // Regular statement - add to current block. A `defer` stays where it is
-    // written for every pass but EscapePass and LivenessAnalysisPass, and
-    // its statement is also
-    // recorded to run at each exit of the enclosing scope (owner decision
+    // written for every pass but EscapePass, LivenessAnalysisPass and
+    // NullabilityPass, and its statement is also recorded to run at each exit of the enclosing scope (owner decision
     // 2026-10-12: `p = heap(n); defer p = &n; return p;` was a false E086,
     // the return value being computed before the defer runs).
     if (auto *D = dynamic_cast<DeferExprAST *>(E))
       if (!DeferScopes.empty() && D->getStmt())
         DeferScopes.back().push_back(D->getStmt());
     branchToRecoverBlocks(E);
-    CurrentBlock->addStatement(E);
+    addEvaluated(CurrentBlock, E);
   }
 }
 
@@ -750,6 +754,41 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
   setInsertPoint(Ok);
 }
 
+namespace {
+
+// Whether a statement can leave the function through a `try` of its own: not
+// one in a `recover ... run { }` block, whose statements are added themselves.
+class TryFinder : public ASTChildWalker {
+public:
+  std::optional<SourceLocation> Found;
+  void visitTry(TryExprAST &Node) override { Found = Node.getLoc(); }
+  void visitRecoverExpr(RecoverExprAST &Node) override {
+    visitChild(Node.getWrapped());
+    visitChild(Node.getProduceExpr());
+  }
+  void visitDefer(DeferExprAST &) override {}
+  void visitFuncDef(FuncDefExprAST &) override {}
+};
+
+} // namespace
+
+void CFGBuilder::noteTry(TurfBasicBlock *BB, ExprAST *E) {
+  std::vector<ExprAST *> Pending;
+  for (auto Scope = DeferScopes.rbegin(); Scope != DeferScopes.rend(); ++Scope)
+    Pending.insert(Pending.end(), Scope->rbegin(), Scope->rend());
+  if (!E || Pending.empty())
+    return;
+  TryFinder Finder;
+  E->accept(Finder);
+  if (Finder.Found)
+    BB->addTryExit(E, {*Finder.Found, std::move(Pending)});
+}
+
+void CFGBuilder::addEvaluated(TurfBasicBlock *BB, ExprAST *E) {
+  BB->addStatement(E);
+  noteTry(BB, E);
+}
+
 void CFGBuilder::emitDeferredRuns(size_t Depth) {
   if (!CurrentBlock)
     return;
@@ -799,7 +838,7 @@ void CFGBuilder::visitIf(ExprAST *E) {
     // Add the condition expression as a statement so the DAP can detect
     // reads of uninitialized variables used as if/elseif conditions.
     if (Branches[i].Cond)
-      CurrentCondBlock->addStatement(Branches[i].Cond.get());
+      addEvaluated(CurrentCondBlock, Branches[i].Cond.get());
 
     CurrentCFG->addEdge(CurrentCondBlock, ThenBB);
     CurrentCFG->addEdge(CurrentCondBlock, NextBB);
@@ -915,7 +954,7 @@ void CFGBuilder::visitCompare(ExprAST *E) {
   // Add the subject expression as a statement so the DAP can detect reads
   // of uninitialized variables used as the compare subject.
   if (Cmp->getSubject())
-    CmpEntry->addStatement(const_cast<ExprAST *>(Cmp->getSubject()));
+    addEvaluated(CmpEntry, const_cast<ExprAST *>(Cmp->getSubject()));
 
   // LEC-003 (FREEZE.md §6.17): arms are tried in SOURCE ORDER and the first
   // header that matches wins, so the graph is a chain, not the old fan-out
@@ -946,9 +985,9 @@ void CFGBuilder::visitCompare(ExprAST *E) {
       if (PrevIsRealTest)
         Prev->setTerminator(TerminatorKind::Branch, Cmp->getLoc());
 
-      TestBB->addStatement(Arm.Values[K].get());
+      addEvaluated(TestBB, Arm.Values[K].get());
       if (K < Arm.Guards.size() && Arm.Guards[K])
-        TestBB->addStatement(Arm.Guards[K].get());
+        addEvaluated(TestBB, Arm.Guards[K].get());
       CurrentCFG->addEdge(TestBB, ArmBodyBB); // the match edge: successor 0 once a fail edge follows
       TestBB->setTerminator(TerminatorKind::Unconditional, Cmp->getLoc());
 
@@ -1031,7 +1070,7 @@ void CFGBuilder::visitWhile(ExprAST *E) {
   // Add the condition expression as a statement so the DAP can detect reads
   // of uninitialized variables used as while-loop conditions.
   if (While->getCond())
-    CondBB->addStatement(const_cast<ExprAST *>(While->getCond()));
+    addEvaluated(CondBB, const_cast<ExprAST *>(While->getCond()));
   CurrentCFG->addEdge(CondBB, BodyBB);
 
   // Detect `while true`: a literal BoolExprAST(true) condition means the
@@ -1133,7 +1172,7 @@ void CFGBuilder::visitDoWhile(ExprAST *E) {
   // Add the condition expression as a statement so the DAP can detect reads
   // of uninitialized variables used as do-while conditions.
   if (DoWhile->getCond())
-    CondBB->addStatement(const_cast<ExprAST *>(DoWhile->getCond()));
+    addEvaluated(CondBB, const_cast<ExprAST *>(DoWhile->getCond()));
   CurrentCFG->addEdge(CondBB, BodyBB);
 
   // Detect `do { } while(true)`: same literal-true special case as visitWhile
@@ -1178,9 +1217,9 @@ void CFGBuilder::visitFor(ExprAST *E) {
   // Add start/end expressions as statements in for.cond so the DAP can detect
   // reads of uninitialized range variables.
   if (For->getStart())
-    CondBB->addStatement(const_cast<ExprAST *>(For->getStart()));
+    addEvaluated(CondBB, const_cast<ExprAST *>(For->getStart()));
   if (For->getEnd())
-    CondBB->addStatement(const_cast<ExprAST *>(For->getEnd()));
+    addEvaluated(CondBB, const_cast<ExprAST *>(For->getEnd()));
   CurrentCFG->addEdge(CondBB, BodyBB);
   CurrentCFG->addEdge(CondBB, ExitBB);
   CondBB->setTerminator(TerminatorKind::Branch, SourceLocation{});
@@ -1188,6 +1227,7 @@ void CFGBuilder::visitFor(ExprAST *E) {
   CondBB->TrueSucc = BodyBB;
   CondBB->FalseSucc = ExitBB;
   StepBB->ForStep = For;
+  noteTry(StepBB, const_cast<ExprAST *>(For->getStep()));
 
   // Save loop targets for break/continue
   TurfBasicBlock *SavedBreak = LoopBreakTarget;
@@ -1243,7 +1283,7 @@ void CFGBuilder::visitForEach(ExprAST *E) {
   // statement in foreach.cond so the DAP can detect reads of uninitialized
   // variables in it -- mirrors visitFor()'s identical Start/End treatment.
   if (ForEach->getIterable())
-    CondBB->addStatement(const_cast<ExprAST *>(ForEach->getIterable()));
+    addEvaluated(CondBB, const_cast<ExprAST *>(ForEach->getIterable()));
   CurrentCFG->addEdge(CondBB, BodyBB);
   CurrentCFG->addEdge(CondBB, ExitBB);
   CondBB->setTerminator(TerminatorKind::Branch, SourceLocation{});
@@ -1285,7 +1325,7 @@ void CFGBuilder::visitReturn(ExprAST *E) {
     return;
 
   branchToRecoverBlocks(Ret);
-  CurrentBlock->addStatement(Ret);
+  addEvaluated(CurrentBlock, Ret);
   // After the value is computed, every enclosing scope's defers run.
   emitDeferredRuns(0);
   LastTerminatorLoc = Ret->getLoc();

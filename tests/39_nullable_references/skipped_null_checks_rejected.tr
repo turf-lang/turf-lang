@@ -1,0 +1,196 @@
+// Places the null check did not look (#418): a slice, the step of a `for`, and
+// a deferred statement, which is checked at every exit of its block.
+struct P { v: int, arr: int[4], next: &?P }
+error E { Bad }
+fn P.keep(): void { self.v = 1; }
+fn P.assign(n: int): void { self.v = n; }
+fn take(p: &P): int { return p.v; }
+fn first(xs: int[]): int { return xs[0]; }
+fn fail(): !int { return E::Bad; }
+fn maybe(): &?P { return null; }
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_slice_end(): void {
+    immut xs: int[4] = [1, 2, 3, 4];
+    immut p: &?P = maybe();
+    immut n: int = first(xs[0..p.v]);
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_slice_start(): void {
+    immut xs: int[4] = [1, 2, 3, 4];
+    immut p: &?P = maybe();
+    immut n: int = first(xs[p.v..3]);
+}
+
+@test(compile_error, E081, "the field `arr` of `p`")
+fn rejects_slice_base(): void {
+    immut f = fn(p: &?P): int { return first(p.arr[0..2]); };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_for_step(): void {
+    immut f = fn(p: &?P): int {
+        mut t: int = 0;
+        for i in 0..9 step i += p.v {
+            t += i;
+        }
+        return t;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_deferred_read(): void {
+    immut f = fn(p: &?P, q: &P): void {
+        defer q.assign(p.v);
+    };
+}
+
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_deferred_method(): void {
+    immut f = fn(p: &?P): void {
+        defer p.keep();
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_deferred_write(): void {
+    immut f = fn(p: &?P): void {
+        defer p.v = 3;
+    };
+}
+
+@test(compile_error, E082, "in a `defer`")
+fn rejects_deferred_conversion(): void {
+    immut f = fn(p: &?P): void {
+        defer take(p);
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p.next`")
+fn rejects_deferred_field_path(): void {
+    immut f = fn(p: &P): void {
+        if p.next != null {
+            defer p.assign(p.next.v);
+        }
+    };
+}
+
+// The `defer` is registered before the check, so it runs where it failed.
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_return_before_the_check_passes(): void {
+    immut f = fn(p: &?P): void {
+        defer p.keep();
+        if p == null {
+            return;
+        }
+        p.v = 2;
+    };
+}
+
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_break(): void {
+    immut f = fn(p: &?P): void {
+        for i in 0..2 {
+            defer p.keep();
+            if p == null {
+                break;
+            }
+        }
+    };
+}
+
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_continue(): void {
+    immut f = fn(p: &?P): void {
+        for i in 0..2 {
+            defer p.keep();
+            if p == null {
+                continue;
+            }
+            p.v = 1;
+        }
+    };
+}
+
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_try(): void {
+    immut f = fn(q: &P): !int {
+        mut p: &?P = null;
+        defer p.keep();
+        immut n: int = try fail();
+        p = q;
+        return n;
+    };
+}
+
+// Checked at the first exit, and not at the second.
+@test(compile_error, E082, "in a `defer`")
+fn rejects_one_exit_of_two(): void {
+    immut f = fn(p: &?P): int {
+        defer take(p);
+        if p != null {
+            return 1;
+        }
+        return 2;
+    };
+}
+
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_inside_a_deferred_if(): void {
+    immut f = fn(p: &?P, b: bool): void {
+        defer if b {
+            p.keep();
+        };
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_inside_a_deferred_loop(): void {
+    immut f = fn(p: &?P): void {
+        mut i: int = 0;
+        defer while i < 1 {
+            i += p.v;
+        };
+    };
+}
+
+// What a deferred statement assigns holds after its block.
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_variable_a_defer_sets_to_null(): void {
+    immut f = fn(q: &?P, b: bool): int {
+        mut p: &?P = q;
+        if p != null {
+            if b {
+                defer p = null;
+            }
+            return p.v;
+        }
+        return 0;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_variable_a_deferred_if_sets_to_null(): void {
+    immut f = fn(q: &?P, b: bool): int {
+        mut p: &?P = q;
+        if p != null {
+            if b {
+                defer if b {
+                    p = null;
+                };
+            }
+            return p.v;
+        }
+        return 0;
+    };
+}
+
+// Deferred statements run last first.
+@test(compile_error, E081, "the method `keep` of `p`")
+fn rejects_variable_a_later_defer_sets_to_null(): void {
+    mut o: P = P::default();
+    mut p: &?P = &o;
+    defer p.keep();
+    defer p = null;
+}

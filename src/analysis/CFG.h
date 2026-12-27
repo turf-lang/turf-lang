@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 // Forward declarations
@@ -38,10 +39,20 @@ private:
   std::string Name; // Human-readable name (e.g., "entry", "if.then")
   std::vector<ExprAST *> Statements; // Statements in this block (non-owning)
   // Statements plus, interleaved where they run, each `defer`'s statement at
-  // the exits of its scope (CFGBuilder's DeferScopes). Read by EscapePass
-  // and LivenessAnalysisPass; every other pass still sees a `defer` where it
-  // is written.
+  // the exits of its scope (CFGBuilder's DeferScopes). Read by EscapePass,
+  // LivenessAnalysisPass and NullabilityPass; every other pass still sees a
+  // `defer` where it is written.
   std::vector<ExprAST *> StatementsWithDeferredRuns;
+  // For a statement that contains a `try`: the pending deferred statements the
+  // error leaves through, in the order they run. A `try` has no edge of its own.
+public:
+  struct TryExit {
+    SourceLocation Loc;
+    std::vector<ExprAST *> Runs;
+  };
+
+private:
+  std::unordered_map<const ExprAST *, TryExit> TryExits;
   std::vector<TurfBasicBlock *> Predecessors; // Blocks that can jump here
   std::vector<TurfBasicBlock *> Successors;   // Blocks this can jump to
   TerminatorKind Terminator;                  // How this block ends
@@ -93,6 +104,11 @@ public:
   void addStatement(ExprAST *Stmt) {
     Statements.push_back(Stmt);
     StatementsWithDeferredRuns.push_back(Stmt);
+  }
+  void addTryExit(const ExprAST *Stmt, TryExit Exit) { TryExits[Stmt] = std::move(Exit); }
+  const TryExit *getTryExit(const ExprAST *Stmt) const {
+    auto It = TryExits.find(Stmt);
+    return It == TryExits.end() ? nullptr : &It->second;
   }
   // A deferred statement running here, at an exit of its scope.
   void addDeferredRun(ExprAST *Stmt) { StatementsWithDeferredRuns.push_back(Stmt); }
@@ -262,8 +278,10 @@ public:
   // `recover run { }` block this way). A `break`/`continue` aimed at a loop
   // outside the block leaves the region: an edge to its exit, like `return`,
   // instead of the "outside of a loop" error a whole function would get.
+  // @p ReportUnreachable: whether a statement after a `break` or `return` is
+  // the E012 it is in a function's own CFG.
   std::unique_ptr<CFG> buildRegionCFG(const std::string &Name, ExprAST *Body,
-                                      SourceLocation Loc);
+                                      SourceLocation Loc, bool ReportUnreachable = true);
 
 private:
   // Visit methods for different AST nodes
@@ -287,6 +305,10 @@ private:
   // Records, in the current block, the deferred statements of every scope
   // from the innermost down to (not including) depth Depth, LIFO.
   void emitDeferredRuns(size_t Depth);
+  bool ReportsUnreachable = true;
+  // Adds a statement or a condition to @p BB, with what runs if a `try` in it fails.
+  void addEvaluated(TurfBasicBlock *BB, ExprAST *E);
+  void noteTry(TurfBasicBlock *BB, ExprAST *E);
 
   // Utility methods
   TurfBasicBlock *createBlock(std::string Name);

@@ -35,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 
 // ─── Control flow visitors ────────────────────────────────────────────────────
@@ -61,6 +62,17 @@ struct DeferredNullableUse {
 class DeferredNullableUses : public ASTChildWalker {
 public:
   std::vector<DeferredNullableUse> Uses;
+  // Tested against `null` in the deferred statement itself, whose flow
+  // NullabilityPass follows.
+  std::unordered_set<const VariableSymbol *> Tested;
+  void visitBinary(BinaryExprAST &N) override {
+    if (N.getOp() == TOK_EQ || N.getOp() == TOK_NEQ) {
+      const bool Left = dynamic_cast<const NullExprAST *>(N.getLHS());
+      if (Left || dynamic_cast<const NullExprAST *>(N.getRHS()))
+        Tested.insert(nullableVar(Left ? N.getRHS() : N.getLHS()));
+    }
+    ASTChildWalker::visitBinary(N);
+  }
   void visitFieldAccess(FieldAccessExprAST &N) override {
     if (const VariableSymbol *S = nullableVar(N.getBase()))
       Uses.push_back({S, S->Name, N.getFieldName(), N.getLoc(), DeferredNullableUse::Field});
@@ -119,7 +131,7 @@ void TypeChecker::rejectDeferredNullableUse(const BlockExprAST &Block) {
       Later.visitChild(Stmts[J].get());
     for (const auto &U : Uses.Uses) {
       auto It = Later.First.find(U.Sym);
-      if (It == Later.First.end())
+      if (It == Later.First.end() || Uses.Tested.count(U.Sym))
         continue;
 #ifndef TYPECHECKER_NO_ERRORS
       if (U.Kind == DeferredNullableUse::Cast) {
