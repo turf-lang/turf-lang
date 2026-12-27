@@ -905,7 +905,7 @@ missing return.
   `RefProvenance` (`Stack`, `Param`, `Heap`, `Unknown`, `MayStack`). The meet keeps
   an entry where every reached predecessor agrees, except that `Stack` on any path
   makes the place `MayStack` (`mergeProv()`); a predecessor not yet computed is
-  skipped, not met as empty, since an empty map would turn every provenance
+  skipped (`ReachedProv`), not met as empty, since an empty map would turn every provenance
   Unknown around a loop and silently disable the check. The transfer function runs
   each statement through `EscapeCheckVisitor`, an `ASTChildWalker` (so a node it
   does not special-case is recursed into rather than skipped: this pass enforces
@@ -921,8 +921,11 @@ missing return.
   `enqueue`; **a new collection or mutator needs an entry added by hand** or the
   pass will not check it. A statement list includes each `defer` where it runs,
   at its scope's exits (`getStatementsWithDeferredRuns()`, built by the CFG
-  builder's `emitDeferredRuns()`), and the dataflow reports only after reaching a
-  fixed point.
+  builder's `emitDeferredRuns()`), a `for`'s step in its step block, and what a
+  failing `try` runs (`getTryExit()`). `runEscapeDataflow()` uses the fixed point of
+  `NullabilityPass` (`runForwardDataflow()`), also for the `recover` block of a
+  condition and for a deferred statement with branches, each a region of the CFG.
+  The dataflow reports only after reaching a fixed point.
 - **Diagnostics** (`src/diagnostics/ErrorsMemory.h`, `ErrorCodes.h`):
   `DanglingReferenceEscapeError` (E086, memory-error category), parameterised by
   a short sink description so one class covers every sink.

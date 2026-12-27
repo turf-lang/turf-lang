@@ -197,6 +197,10 @@ fn first_or(n: &?Node, fallback: int): int {
 }
 ```
 
+A `for` over a nullable collection needs the test too: `for x in l` with an `l` that
+may be null is `E081`. Assigning a variable ends what was tested of it, also inside an
+expression: after `(q = p) == null`, `q` is as unproven as `p`.
+
 To turn a `&?T` into a `&T` you may cast with `to &T`, but only where the
 compiler has seen the null test; elsewhere it is `E082`:
 

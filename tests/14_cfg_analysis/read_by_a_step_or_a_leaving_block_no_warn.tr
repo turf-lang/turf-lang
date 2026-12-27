@@ -1,0 +1,45 @@
+// What a `for`'s step reads is used, and so is what a `defer` reads when the
+// `recover` block of a condition leaves (#420). `by` was called unused (E163) and
+// `x = 2` a value nobody reads (E160).
+// LINT: --warn E160 --warn E163
+// EXPECT-NO-DIAG: E160
+// EXPECT-NO-DIAG: E163
+import test;
+
+error Oops {
+    Bad,
+}
+
+struct Log {
+    last: int,
+}
+
+fn fails(): !int {
+    return Oops::Bad;
+}
+
+fn steps(by: int): int {
+    mut add: int = by + 1;
+    mut n: int = 0;
+    for i in 0..6 step i += add {
+        n++;
+    }
+    return n;
+}
+
+fn leaves(log: &Log): int {
+    mut x: int = log.last;
+    defer log.last = x;
+    if (fails() recover run { x = 2; return 1; }) > 0 {
+        return 3;
+    }
+    x = 4;
+    return x;
+}
+
+fn main(): int {
+    mut log: Log = Log::default();
+    test::assert(steps(1) == 3, "steps by 2");
+    test::assert(leaves(&log) == 1 && log.last == 2, "the `defer` ran with 2");
+    return 0;
+}
