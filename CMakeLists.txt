@@ -421,6 +421,7 @@ add_library(turfcore STATIC
   src/tooling/AnalysisFacade.cpp
   src/sema/Builtins.cpp
   src/analysis/CFG.cpp
+  src/analysis/CFGExpr.cpp
   src/codegen/CodegenCore.cpp
   src/codegen/CodegenExpr.cpp
   src/codegen/CodegenVar.cpp
