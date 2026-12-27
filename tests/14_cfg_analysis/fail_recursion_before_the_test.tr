@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E010
+// EXPECT-DIAG: I found infinite recursion in `down`
+// The call is on the left of `&&`, so it runs before the test can stop it (#422).
+fn down(n: int): bool {
+    return down(n - 1) && n > 0;
+}
+
+fn main(): int {
+    if down(3) {
+        return 1;
+    }
+    return 0;
+}

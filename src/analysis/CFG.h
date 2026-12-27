@@ -3,6 +3,7 @@
 
 #include "frontend/Lexer.h"
 #include "sema/Types.h"
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -18,6 +19,7 @@ class BinaryExprAST;
 class CompareExprAST;
 class ForEachExprAST;
 class ForExprAST;
+class FuncCallExprAST;
 class IfExprAST;
 class RecoverExprAST;
 class TryExprAST;
@@ -236,7 +238,7 @@ private:
   // Mangled identity of this function (e.g. "turf_assert_bool_string"),
   // distinct from FunctionName ("assert") whenever overloading is in play.
   // Empty when the caller didn't supply one (buildCFG's mangled-name param
-  // defaults to ""). Exists solely so allPathsRecurse()/blockContainsSelfCall
+  // defaults to ""). Exists solely so isSelfCall()
   // can tell "this function calls ITSELF" apart from "this function calls a
   // same-named sibling overload" -- see that function's doc comment for the
   // false-positive this fixes. FunctionName stays the plain, user-facing
@@ -358,7 +360,12 @@ public:
   std::unordered_set<const TurfBasicBlock *> blocksReachingExitWithoutSelfCall() const;
 
 private:
+  bool isSelfCall(const FuncCallExprAST *Call) const;
   std::unordered_set<const TurfBasicBlock *> selfCallBlocks() const;
+  // Whether every path from entry to exit makes a call IsTarget is true for,
+  // never following an edge in Dead.
+  bool allPathsCall(const std::function<bool(const FuncCallExprAST *)> &IsTarget,
+                    const std::set<Edge> &Dead = {}) const;
   // allPathsRecurse()'s walk, for any set of "calls into the cycle" blocks,
   // never following an edge in Dead.
   bool allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &Blocks,

@@ -1,0 +1,46 @@
+// A function that calls itself in a part of a statement that may not run has a
+// base case (#422): the right side of `&&` or `||`, or what follows a `try` that
+// fails. All four were rejected with E010, and `even`/`odd` warned with E182.
+// LINT: --warn E182
+// EXPECT-NO-DIAG: E182
+import test;
+
+error Oops {
+    Bad,
+}
+
+fn below_ten(n: int): !int {
+    if n > 9 {
+        return Oops::Bad;
+    }
+    return n;
+}
+
+fn down(n: int): bool {
+    return n > 0 && down(n - 1);
+}
+
+fn climb(n: int): bool {
+    return n > 0 || climb(n + 1);
+}
+
+fn up(n: int): !int {
+    mut x: int = try below_ten(n);
+    return try up(x + 1);
+}
+
+fn even(n: int): bool {
+    return n == 0 || odd(n - 1);
+}
+
+fn odd(n: int): bool {
+    return n != 0 && even(n - 1);
+}
+
+fn main(): int {
+    test::assert(!down(3), "ends at 0");
+    test::assert(climb(-3), "ends above 0");
+    test::assert((up(3) recover produce 77) == 77, "ends when the `try` fails");
+    test::assert(even(4) && !even(5), "mutual recursion");
+    return 0;
+}
