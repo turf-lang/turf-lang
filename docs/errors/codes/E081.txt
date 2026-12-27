@@ -27,7 +27,16 @@ The same goes for a ternary: each value is checked with what the condition prove
 
 Calling a method counts as a use, exactly like reading a field: `b.grow()` needs the same check.
 
-A `defer`red use happens when the block ends, not where it is written: `defer io::printline(b.val);` followed later in the same block by `b = b.next;` is rejected, because `b` may be null by the time the deferred line runs.
+A `defer`red use happens when the block ends, not where it is written: `defer io::printline(b.val);` followed later in the same block by `b = b.next;` is rejected, because `b` may be null by the time the deferred line runs. It is checked at every way out of the block, so a `return` between the `defer` and the null check is one too:
+
+    fn bad_too(b: &?Box): void {
+        defer io::printline(b.val);  // also runs at the return below
+        if b == null {
+            return;
+        }
+    }
+
+Write the `defer` after the check, or put the check in it: `defer if b != null { io::printline(b.val); };`.
 
 The check works on a variable, and on a field reached from one (`n.next`, `n.next.next`):
 

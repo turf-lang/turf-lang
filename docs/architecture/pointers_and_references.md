@@ -436,10 +436,12 @@ fn maybeVal(p: &?Node): int {
 - A **loop keeps a proof it does not disturb.** `if (p == null) { return; }`
   followed by a loop that never assigns `p` leaves `p` non-null inside the loop
   and after it; a loop that may assign `p` ends the proof.
-- A **deferred use is checked where it runs.** `defer use(q.val);` runs when its
-  block exits, so a later statement of that block that may set `q` to null
-  (anything but `&x` or a `&T` value; a later `defer` too) makes it E081
-  (`TypeChecker::rejectDeferredNullableUse()`).
+- A **deferred use is checked where it runs.** `defer use(q.val);` runs at every
+  exit of its block, and `q` has to be proven at each (`runDeferred()`). A later
+  statement of that block that may set `q` to null (anything but `&x` or a `&T`
+  value; a later `defer` too) is E081 with a note at the assignment
+  (`TypeChecker::rejectDeferredNullableUse()`), unless the deferred statement
+  tests `q` itself.
 
 Tests: `tests/39_nullable_references/` (`03_narrowing_shapes.tr`,
 `04_narrowed_cast.tr`, `08_narrowing_survives_loops.tr`,
@@ -883,7 +885,10 @@ missing return.
   call through an unproven `&?T` and E082 for an unproven `to &T` cast. The
   dataflow runs silently to a fixed point first and reports only afterwards, so an
   unconverged set never produces a user-facing diagnostic. A `recover run { }`
-  block is analysed with its own entry set.
+  block is analysed with its own entry set. A deferred statement is evaluated at
+  its scope's exits (`getStatementsWithDeferredRuns()`), and at each statement
+  with a `try`, which has no edge (`getTryExit()`). One with blocks of its own
+  gets a CFG (`buildRegionCFG()`).
 - **Generics**: `TypeWalk::substitute()` as in 2.4.
 - **Codegen**: nothing (2.6).
 

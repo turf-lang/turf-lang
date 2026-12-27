@@ -15,6 +15,7 @@
 #include "sema/NullablePlace.h"
 #include "sema/Monomorphize.h" // instantiatedDeclName(): a generic struct's registered layout
 
+#include <utility>
 #include <algorithm>
 #include <queue>
 #include <unordered_map>
@@ -1009,6 +1010,18 @@ public:
   }
 };
 
+// Set while a deferred statement is checked at one of the exits of its block
+// (runDeferred()), with the place of that exit when it is a statement.
+thread_local bool InDeferredRun = false;
+thread_local SourceLocation DeferredRunAt{};
+
+// A check around the `defer` may not hold where its statement runs.
+void hintInDefer(PossibleNullDereferenceError &Err, const std::string &Name) {
+  if (InDeferredRun)
+    Err.withHint("Check it inside the deferred statement, which runs when the block ends: "
+                 "`defer if " + Name + " != null { ... };`.");
+}
+
 // Reports a marked node no reporting walk reached.
 class UncheckedMarkFinder : public ASTChildWalker {
 public:
@@ -1073,7 +1086,12 @@ void reportUnprovenDereference(const VariableSymbol *Sym, const std::string &Nam
                                PossibleNullDereferenceError::Member Kind) {
   if (isTrackedNullableRef(Sym)) {
     PossibleNullDereferenceError Err(Loc, Name, Member, Kind);
-    Err.withRelated({Sym->DeclLoc.Line, Sym->DeclLoc.Col, Loc.Filename}, "declared here");
+    hintInDefer(Err, Name);
+    if (InDeferredRun && DeferredRunAt.Line)
+      Err.withRelated(DeferredRunAt, "the deferred statement runs when this leaves its block, and `" +
+                                         Name + "` may be `null` then");
+    else
+      Err.withRelated({Sym->DeclLoc.Line, Sym->DeclLoc.Col, Loc.Filename}, "declared here");
     Err.raise();
     return;
   }
@@ -1293,8 +1311,11 @@ class NarrowingVisitor : public ASTVisitor {
     if (!Key)
       return;
     markChecked(Base);
-    if (DoReport && !OnTrue.hasPath(*Key))
-      PossibleNullDereferenceError(Loc, NullablePlace::spelling(Base), Member, Kind).raise();
+    if (DoReport && !OnTrue.hasPath(*Key)) {
+      PossibleNullDereferenceError Err(Loc, NullablePlace::spelling(Base), Member, Kind);
+      hintInDefer(Err, NullablePlace::spelling(Base));
+      Err.raise();
+    }
   }
 
   // AN-4: @p E, a marked variable or field path, is used as a `&T`.
@@ -1312,7 +1333,9 @@ class NarrowingVisitor : public ASTVisitor {
                OnTrue.count(sem::getResolvedSymbol(*V));
     if (!Proven)
       UnnarrowedNullableCastError(NullablePlace::location(&E), NullablePlace::spelling(&E),
-                                  UnnarrowedNullableCastError::Use::Converted)
+                                  InDeferredRun ? UnnarrowedNullableCastError::Use::Deferred
+                                                : UnnarrowedNullableCastError::Use::Converted,
+                                  UncheckedMarkFinder::nonNullSpelling(&E))
           .raise();
   }
 
@@ -1554,6 +1577,11 @@ public:
                                   PossibleNullDereferenceError::Member::Field);
     }
   }
+  void visitSlice(SliceExprAST &Node) override { // #418
+    sub(Node.getBase());
+    sub(Node.getStart());
+    sub(Node.getEnd());
+  }
   void visitArrayLiteral(ArrayLiteralExprAST &Node) override {
     for (const auto &E : Node.getElements())
       sub(E.get());
@@ -1650,7 +1678,7 @@ public:
     if (!DoReport || !Node.getBlock() || recoverBlockInCFG(Node.getNodeID()))
       return;
     auto BlockCfg = CFGBuilder().buildRegionCFG("recover", Node.getBlock(),
-                                                Node.getLoc());
+                                                Node.getLoc(), !InDeferredRun);
     runNullabilityDataflow(*BlockCfg, Tracked, OnTrue);
   }
 };
@@ -1676,6 +1704,78 @@ NarrowedStatement evalStatement(const ExprAST *Stmt, const NonNullSet &In,
     V.OnFalse.clearPaths();
   }
   return {V.OnTrue, V.OnFalse};
+}
+
+// The variables a statement assigns, at any depth.
+class AssignedVariables : public ASTChildWalker {
+public:
+  std::unordered_set<const VariableSymbol *> Found;
+  void visitAssignment(AssignmentExprAST &N) override {
+    if (const auto *V = dynamic_cast<const VariableExprAST *>(N.getLHS()))
+      Found.insert(sem::getResolvedSymbol(*V));
+    ASTChildWalker::visitAssignment(N);
+  }
+};
+
+// Whether a deferred statement has blocks of its own, which evalStatement()
+// does not look into.
+bool hasOwnFlow(const ExprAST *E) {
+  return dynamic_cast<const IfExprAST *>(E) || dynamic_cast<const WhileExprAST *>(E) ||
+         dynamic_cast<const DoWhileExprAST *>(E) || dynamic_cast<const ForExprAST *>(E) ||
+         dynamic_cast<const ForEachExprAST *>(E) || dynamic_cast<const CompareExprAST *>(E) ||
+         dynamic_cast<const BlockExprAST *>(E) || dynamic_cast<const UnsafeBlockExprAST *>(E);
+}
+
+// A `defer`'s statement, run at one exit of its block with @p In proven there;
+// returns what is proven after it (#418). A field proven before it does not
+// count inside it (FREEZE.md 6.6).
+NonNullSet runDeferred(ExprAST *Stmt, const NonNullSet &In,
+                       const std::unordered_set<const VariableSymbol *> &Tracked, bool DoReport,
+                       SourceLocation At) {
+  const bool OwnFlow = hasOwnFlow(Stmt);
+  if (DoReport) {
+    // It is checked again at each exit, so what an earlier one marked as
+    // checked does not count here. The blocks this marks as held by a CFG are
+    // held by one only this function sees.
+    std::unordered_set<const ExprAST *> Fresh;
+    auto *SavedMarks = std::exchange(CheckedMarks, &Fresh);
+    const bool SavedRun = std::exchange(InDeferredRun, true);
+    const SourceLocation SavedAt = std::exchange(DeferredRunAt, At);
+    AnalysisFacts *F = Facts();
+    const auto SavedBlocks = F ? F->RecoverBlockInCFG : std::unordered_set<uint64_t>();
+    struct Restore {
+      std::function<void()> Do;
+      ~Restore() { Do(); }
+    } OnExit{[&] {
+      if (F)
+        F->RecoverBlockInCFG = SavedBlocks;
+      DeferredRunAt = SavedAt;
+      InDeferredRun = SavedRun;
+      CheckedMarks = SavedMarks;
+      if (SavedMarks)
+        SavedMarks->insert(Fresh.begin(), Fresh.end());
+    }};
+    NonNullSet Inside = In;
+    Inside.clearPaths();
+    if (OwnFlow) {
+      auto Region = CFGBuilder().buildRegionCFG("defer", Stmt, At, /*ReportUnreachable=*/false);
+      runNullabilityDataflow(*Region, Tracked, Inside);
+    } else {
+      evalStatement(Stmt, Inside, Tracked, true);
+    }
+  }
+  if (!OwnFlow)
+    return evalStatement(Stmt, In, Tracked, false).OnTrue;
+  NonNullSet Out = In;
+  AssignedVariables Assigned;
+  Stmt->accept(Assigned);
+  for (const VariableSymbol *Sym : Assigned.Found)
+    Out.erase(Sym);
+  HiddenCallFinder Changes;
+  Stmt->accept(Changes);
+  if (Changes.Assigns || Changes.Call || Changes.Hidden)
+    Out.clearPaths();
+  return Out;
 }
 
 void runNullabilityDataflow(CFG &Cfg,
@@ -1721,25 +1821,43 @@ void runNullabilityDataflow(CFG &Cfg,
 
   auto computeBlockOutputs = [&](size_t b, bool DoReport) {
     NonNullSet Cur = IN[b];
+    // Each statement, and each deferred one where it runs: at the exits of its
+    // block, with what is proven there.
     const auto &Stmts = Blocks[b]->getStatements();
-    for (size_t s = 0; s < Stmts.size(); ++s) {
-      bool IsLast = (s + 1 == Stmts.size());
-      auto Result = evalStatement(Stmts[s], Cur, Tracked, DoReport);
-      if (IsLast) {
-        SingleOut[b] = Result.OnTrue;
-        bool Split = Blocks[b]->getTerminator() == TerminatorKind::Branch &&
-                     Blocks[b]->getSuccessors().size() == 2;
-        HasEdgeSplit[b] = Split;
-        if (Split) {
-          TrueOut[b] = Result.OnTrue;
-          FalseOut[b] = Result.OnFalse;
-        }
+    NarrowedStatement Last{Cur, Cur};
+    SourceLocation At{};
+    size_t Next = 0;
+    auto Evaluate = [&](ExprAST *Stmt) {
+      if (const auto *Exit = DoReport ? Blocks[b]->getTryExit(Stmt) : nullptr) {
+        NonNullSet Leaving = Cur;
+        for (ExprAST *Run : Exit->Runs)
+          Leaving = runDeferred(Run, Leaving, Tracked, true, Exit->Loc);
       }
-      Cur = Result.OnTrue;
+      Last = evalStatement(Stmt, Cur, Tracked, DoReport);
+      Cur = Last.OnTrue;
+    };
+    for (ExprAST *Stmt : Blocks[b]->getStatementsWithDeferredRuns()) {
+      if (Next < Stmts.size() && Stmts[Next] == Stmt) {
+        ++Next;
+        if (dynamic_cast<const DeferExprAST *>(Stmt))
+          continue;
+        Evaluate(Stmt);
+        if (const auto *Ret = dynamic_cast<const ReturnExprAST *>(Stmt))
+          At = Ret->getLoc();
+      } else if (Stmt) {
+        Cur = runDeferred(Stmt, Cur, Tracked, DoReport, At);
+        Last = {Cur, Cur};
+      }
     }
-    if (Stmts.empty()) {
-      SingleOut[b] = Cur;
-      HasEdgeSplit[b] = false;
+    // A `for`'s step is in no block's statements.
+    if (const ForExprAST *For = Blocks[b]->ForStep; For && For->getStep())
+      Evaluate(const_cast<ExprAST *>(For->getStep()));
+    SingleOut[b] = Last.OnTrue;
+    HasEdgeSplit[b] = !Stmts.empty() && Blocks[b]->getTerminator() == TerminatorKind::Branch &&
+                      Blocks[b]->getSuccessors().size() == 2;
+    if (HasEdgeSplit[b]) {
+      TrueOut[b] = Last.OnTrue;
+      FalseOut[b] = Last.OnFalse;
     }
   };
 
@@ -1797,9 +1915,14 @@ void NullabilityPass::runOnCFG(CFG &Cfg) {
   // "AllBodyDeclared" set (Step 0 above), just keyed on type instead of "was
   // this declared here" (see NullableRefCollector's own doc comment).
   NullableRefCollector Collector;
+  auto collectNullable = [](const TurfBasicBlock &BB, NullableRefCollector &Into) {
+    for (ExprAST *Stmt : BB.getStatements())
+      if (Stmt) Stmt->accept(Into);
+    if (BB.ForStep && BB.ForStep->getStep())
+      const_cast<ExprAST *>(BB.ForStep->getStep())->accept(Into);
+  };
   for (const auto &BB : Cfg.getBlocks())
-    for (ExprAST *Stmt : BB->getStatements())
-      if (Stmt) Stmt->accept(Collector);
+    collectNullable(*BB, Collector);
   if (Collector.Tracked.empty() && !Collector.HasMarks)
     return; // nothing this pass could possibly flag -- skip the walk entirely
   std::unordered_set<const ExprAST *> Checked;
