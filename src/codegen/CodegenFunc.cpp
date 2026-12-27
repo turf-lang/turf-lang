@@ -423,7 +423,7 @@ Value *FuncDefExprAST::codegen() {
     return Constant::getNullValue(Type::getInt64Ty(*TheContext));
 
   std::string MangledName = Name;
-  const bool CompileErrorTest = TestAnnotation::isCompileErrorTest(*this);
+  const bool CompileErrorTest = TestRegistry::isExpectedToFail(*this);
   std::string Prefix = "";
   if (Symbols() && Symbols()->IsInModule()) {
     Prefix = Symbols()->GetCurrentModule() + "_";

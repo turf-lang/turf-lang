@@ -1,7 +1,7 @@
 #include "analysis/Analysis.h"
 #include "sema/Decisions.h"
 #include "analysis/Lint.h"
-#include "frontend/TestAnnotation.h"
+#include "frontend/TestRegistry.h"
 #include "analysis/AnalysisFacts.h"
 #include "analysis/AliasAnalysis.h"
 #include "diagnostics/Errors.h"
@@ -4340,7 +4340,7 @@ public:
   void visitFuncDef(FuncDefExprAST &Node) override {
     if (!Node.getTypeParams().empty())
       return; // a template: only its clones are compiled
-    if (!TestAnnotation::isCompileErrorTest(Node) && !sem::fact(Node, SemanticModel::Fact::TestBodyFailed) &&
+    if (!TestRegistry::isExpectedToFail(Node) && !sem::fact(Node, SemanticModel::Fact::TestBodyFailed) &&
         Node.getBodyMut() && sem::getResolvedDef(Node))
       Functions.push_back(&Node);
     ASTChildWalker::visitFuncDef(Node);
@@ -4374,7 +4374,7 @@ class ShadowWalker : public ASTChildWalker {
 public:
   void visitFuncDef(FuncDefExprAST &Node) override {
     // What Codegen never generates a body for declares nothing either.
-    if (!Node.getTypeParams().empty() || TestAnnotation::isCompileErrorTest(Node) ||
+    if (!Node.getTypeParams().empty() || TestRegistry::isExpectedToFail(Node) ||
         sem::fact(Node, SemanticModel::Fact::TestBodyFailed) ||
         (sem::getResolvedDef(Node) && sem::getResolvedDef(Node)->Lowering != LoweredFunction::None))
       return;

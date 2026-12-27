@@ -83,8 +83,7 @@ None
 
 ## Known pitfalls
 
-- A `compile_error` test whose function value has a rejected `defer` can stop the
-  test build with an internal error (#427). Write such a test without one.
+None
 
 ## Handbook impact
 
