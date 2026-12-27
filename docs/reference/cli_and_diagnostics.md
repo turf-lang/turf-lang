@@ -1185,7 +1185,7 @@ Writing one element of an array, `x[0] = 1;`, keeps the rest of the array, so it
 
 ### Infinite loops (warning)
 
-A loop whose condition is a literal `true` and that has no way out is a warning, because the code after it can never run. A `break`, `continue` or `return` anywhere in the body is a way out, including one inside a `recover` block, a `compare` arm or an `unsafe` block:
+A loop whose condition is a literal `true` and that has no way out is a warning, because the code after it can never run. A `break`, `continue` or `return` anywhere in the body is a way out, including one inside a `recover` block, a `compare` arm or an `unsafe` block, and so is a `try`, which leaves when it fails:
 
 ```turflang
 fn spin(): int {
@@ -1230,7 +1230,7 @@ fn main(): int {
   Read this one in full before you patch it: turf explain E010
 ```
 
-A call to a different overload of the same name is not self-recursion.
+A call to a different overload of the same name is not self-recursion. A call that may not run leaves a way to stop: `return n > 0 && down(n - 1);` ends when `n` is 0.
 
 ### Double free and use after free (E017, E018)
 
