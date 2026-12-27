@@ -132,6 +132,14 @@ public:
   // this block leaves it, in order. The region's own are in
   // StatementsWithDeferredRuns.
   std::vector<ExprAST *> OuterDeferredRuns;
+  // The edges out of this block that start in a region (CFGRegion) inside one of
+  // its statements: a `return`, or a `break` or `continue` of a loop around it, in
+  // the `recover` block of a condition. They leave while the statement is
+  // evaluated, so nothing its outcome proves holds on them. A pass that follows
+  // Successors for what can run next has to follow these too, or it takes the
+  // loop's test for the only way out.
+  std::vector<TurfBasicBlock *> InnerSuccessors;
+  std::vector<TurfBasicBlock *> InnerPredecessors;
   // The first and the last of the FlowBlocks this block is made of. An edge
   // between two TurfBasicBlocks joins the last of one to the first of the other.
   FlowBlock *FlowEntry = nullptr;
@@ -155,6 +163,17 @@ public:
   }
   const std::vector<TurfBasicBlock *> &getSuccessors() const {
     return Successors;
+  }
+  // Every block that can run next: Successors, then InnerSuccessors.
+  std::vector<TurfBasicBlock *> getAllSuccessors() const {
+    std::vector<TurfBasicBlock *> All = Successors;
+    All.insert(All.end(), InnerSuccessors.begin(), InnerSuccessors.end());
+    return All;
+  }
+  std::vector<TurfBasicBlock *> getAllPredecessors() const {
+    std::vector<TurfBasicBlock *> All = Predecessors;
+    All.insert(All.end(), InnerPredecessors.begin(), InnerPredecessors.end());
+    return All;
   }
   TerminatorKind getTerminator() const { return Terminator; }
   const SourceLocation &getTerminatorLoc() const { return TerminatorLoc; }
@@ -191,8 +210,9 @@ inline std::string FlowBlock::getName() const { return Part ? Part : Host->getNa
 // it runs at. CFG::getBlocks() does not list their blocks, since the statement
 // they are inside is one entry there; their FlowBlocks are in the graph like
 // any other. An edge that leaves the region (a `return`, a `break` of a loop
-// around it) exists between FlowBlocks only.
+// around it) is one of Host's InnerSuccessors.
 struct CFGRegion {
+  TurfBasicBlock *Host; // the block whose statement it is inside
   std::vector<TurfBasicBlock *> Blocks; // the first is where it is entered
   // The place and the word of the `return`, `break` or `continue` that a
   // statement in the region follows, when one does (E012). That statement
@@ -374,7 +394,7 @@ private:
   // ── The FlowBlock side (CFGExpr.cpp) ──────────────────────────────────────
   const ExprAST *Evaluating = nullptr;  // the statement or condition Flow is in
   FlowBlock *Flow = nullptr;            // where the next step goes
-  const TurfBasicBlock *Host = nullptr; // the block Flow is part of
+  TurfBasicBlock *Host = nullptr;       // the block Flow is part of
   // The nodes that branch, or hold an operand that does.
   std::unordered_set<const ExprAST *> Branching;
   // The region being built, null in the function itself, and DeferScopes.size()
@@ -435,7 +455,7 @@ private:
   }
   void evaluateIn(TurfBasicBlock *BB, ExprAST *E);
   // An edge between two blocks and between the FlowBlocks they end and start
-  // with; only the second when it leaves a region.
+  // with. One that leaves a region belongs to the block the region is inside.
   void link(TurfBasicBlock *From, TurfBasicBlock *To);
   // From's two successors are decided by Tested.
   static void decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *Tested);

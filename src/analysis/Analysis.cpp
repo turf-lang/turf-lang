@@ -718,7 +718,7 @@ void LivenessAnalysisPass::runOnCFG(
     for (size_t b = N; b-- > 0;) {
       // LiveOut[B] = union of LiveIn of all successors
       LiveSet NewOut;
-      for (const TurfBasicBlock *Succ : Blocks[b]->getSuccessors()) {
+      for (const TurfBasicBlock *Succ : Blocks[b]->getAllSuccessors()) {
         auto It = IndexOf.find(Succ);
         if (It == IndexOf.end()) continue;
         for (const VariableSymbol *V : LiveIn[It->second])
@@ -4083,8 +4083,7 @@ void EscapePass::runOnCFG(CFG &Cfg) {
       for (size_t p = 0; p < N; ++p) {
         if (!Reached[p])
           continue;
-        const auto &Succs = Blocks[p]->getSuccessors();
-        for (auto *S : Succs) {
+        for (auto *S : Blocks[p]->getAllSuccessors()) {
           if (!index.count(S) || index.at(S) != b)
             continue;
           newIN = first ? OUT[p] : meetProv(newIN, OUT[p]);

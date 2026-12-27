@@ -77,7 +77,7 @@ void CFG::computeReachability() {
     TurfBasicBlock *Current = Worklist.front();
     Worklist.pop();
 
-    for (TurfBasicBlock *Successor : Current->getSuccessors()) {
+    for (TurfBasicBlock *Successor : Current->getAllSuccessors()) {
       if (!Successor->isReachable()) {
         Successor->setReachable(true);
         Worklist.push(Successor);
@@ -194,7 +194,7 @@ bool CFG::hasUnbreakableLoop() const {
     Stack.push_back(V);
     OnStack[V] = true;
 
-    for (TurfBasicBlock *W : V->getSuccessors()) {
+    for (TurfBasicBlock *W : V->getAllSuccessors()) {
       if (Found || !W || !W->isReachable())
         continue;
       if (!DiscIdx.count(W)) {
@@ -221,7 +221,7 @@ bool CFG::hasUnbreakableLoop() const {
       if (SCC.size() == 1) {
         TurfBasicBlock *Sole = *SCC.begin();
         bool SelfLoop = false;
-        for (TurfBasicBlock *S : Sole->getSuccessors())
+        for (TurfBasicBlock *S : Sole->getAllSuccessors())
           if (S == Sole) {
             SelfLoop = true;
             break;
@@ -233,7 +233,7 @@ bool CFG::hasUnbreakableLoop() const {
       // Check whether the SCC has any exit edge to a block outside itself.
       // If it does, the loop has a reachable exit path and is not unbreakable.
       for (TurfBasicBlock *BB : SCC) {
-        for (TurfBasicBlock *S : BB->getSuccessors()) {
+        for (TurfBasicBlock *S : BB->getAllSuccessors()) {
           if (S && S->isReachable() && !SCC.count(S))
             return; // exit edge found — loop can terminate
         }

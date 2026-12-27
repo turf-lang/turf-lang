@@ -130,8 +130,15 @@ void CFGBuilder::decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *
 void CFGBuilder::link(TurfBasicBlock *From, TurfBasicBlock *To) {
   if (!From || !To)
     return;
-  if (From->Region == To->Region)
+  if (From->Region == To->Region) {
     CurrentCFG->addEdge(From, To);
+  } else {
+    TurfBasicBlock *At = From;
+    while (At->Region && At->Region != To->Region)
+      At = At->Region->Host;
+    At->InnerSuccessors.push_back(To);
+    To->InnerPredecessors.push_back(At);
+  }
   flowEdge(From->FlowEnd, To->FlowEntry);
 }
 
@@ -354,13 +361,14 @@ FlowBlock *CFGBuilder::buildRegion(const ExprAST *Of, const char *Name,
   TurfBasicBlock *const SavedBlock = CurrentBlock;
   CFGRegion *const SavedRegion = Region;
   const size_t SavedDepth = RegionDeferDepth;
-  const TurfBasicBlock *const SavedHost = Host;
+  TurfBasicBlock *const SavedHost = Host;
   const ExprAST *const SavedStatement = Evaluating;
   const SourceLocation SavedLoc = LastTerminatorLoc;
   const std::string SavedWord = LastTerminatorWord;
 
   CurrentCFG->Regions.push_back(std::make_unique<CFGRegion>());
   Region = CurrentCFG->Regions.back().get();
+  Region->Host = Host;
   CurrentCFG->RegionOf[Of] = Region;
   RegionDeferDepth = DeferScopes.size();
   CurrentBlock = createBlock(Name);
