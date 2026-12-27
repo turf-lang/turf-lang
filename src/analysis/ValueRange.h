@@ -11,26 +11,19 @@
 // values when they can be determined; otherwise marks them as unknown.
 class ValueRangePass {
 public:
-  // Run the pass on the CFG. `InitialAssigned` contains symbol IDs considered
-  // initialized (e.g. parameters). The pass populates an internal map of
-  // per-block constant maps (not exposed). Currently used for diagnostics
-  // and later passes.
+  // Run the pass on the CFG: its warnings and errors, then the checks it
+  // proves can never fire (AnalysisFacts::ProvenInBounds / ProvenNoOverflow),
+  // which Codegen does not emit -- F-OPT-2: removal by proof only,
+  // independent of the `-O` level. Both read one solution of the ranges.
+  // `InitialAssigned` contains symbol IDs considered initialized (e.g.
+  // parameters).
   void runOnCFG(CFG &Cfg, const std::vector<SymbolID> &InitialAssigned);
 
-  // OPT-002 (ARCHITECTURE_OVERHAUL.md §8, DESIGN_NOTES.md §1): the SAME
-  // constant-propagation dataflow as runOnCFG(), run a second time on a
-  // throwaway CFG built BEFORE Body->codegen() (FuncDefExprAST::codegen(),
-  // CodegenFunc.cpp -- see that call site's own comment for why a second,
-  // earlier CFG is unavoidable: runOnCFG() itself only ever runs AFTER
-  // Body->codegen() has already emitted the LLVM IR for every runtime
-  // check, so its results arrive too late to suppress anything this
-  // compile emits). Never raises a diagnostic -- out-of-range constant
-  // indices are still caught only by the existing, untouched runOnCFG()
-  // call, at the same point it always has. The only effect here is adding
-  // the nodes this dataflow proves safe to AnalysisFacts::ProvenInBounds /
-  // ProvenNoOverflow, so Codegen can skip emitting the corresponding runtime
-  // check -- F-OPT-2: removal by proof only, independent of `-O` level.
-  void markElidableChecks(CFG &Cfg, const std::vector<SymbolID> &InitialAssigned);
+  // The second half alone, raising nothing: for a function the flow phase
+  // left to Codegen (runProgramFlowPasses()), whose warnings and errors are
+  // reported after its body is generated but whose proofs the body needs.
+  // runOnCFG() on the same CFG then does not record them again.
+  void markElidableChecks(CFG &Cfg);
 };
 
 #endif

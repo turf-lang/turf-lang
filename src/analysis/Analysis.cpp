@@ -963,6 +963,9 @@ NonNullSet meetNonNull(const NonNullSet &A, const NonNullSet &B) {
 // mark goes unchecked.
 thread_local std::unordered_set<const ExprAST *> *CheckedMarks = nullptr;
 
+// The CFG NullabilityPass is analysing, for the regions it holds.
+thread_local const CFG *AnalysedCFG = nullptr;
+
 // A call the visitor does not see in evaluation order: an overloaded
 // operator, `[]` or `[]=`, or a `for ... in` loop's iteration. A statement
 // with one is evaluated with no field facts and forgets them after; a plain
@@ -1225,10 +1228,11 @@ bool classifyRHSNonNull(const ExprAST *RHS, const NonNullSet &In,
   return false;
 }
 
-// The fixed-point dataflow and the reporting walk over one CFG, starting
-// from `EntryIn` (empty for a function body). Defined after NarrowingVisitor,
+// The fixed-point dataflow and the reporting walk over the blocks of a function
+// or of one region of it, entered at the first with `EntryIn` (empty for a
+// function body). Defined after NarrowingVisitor,
 // which also runs it on a `recover run` block.
-void runNullabilityDataflow(CFG &Cfg,
+void runNullabilityDataflow(const std::vector<TurfBasicBlock *> &Blocks,
                             const std::unordered_set<const VariableSymbol *> &Tracked,
                             const NonNullSet &EntryIn);
 
@@ -1658,28 +1662,32 @@ public:
     }
   }
 
-  // `g() recover run { return p.val; }`: the CFG holds the whole statement
-  // as one node, so the block's own control flow (an `if (p != null)` guard,
-  // a `return`) is invisible here. Recursing into the block with the
-  // incoming facts would reject correctly guarded code, because a nested
-  // `if` narrows nothing without its edges; so the block gets a CFG of its
-  // own and the same dataflow, entered with the facts that hold where the
-  // wrapped expression failed. A `recover run` block must diverge (E066), so
-  // nothing it does reaches the code after the statement: OnTrue/OnFalse
-  // stay those of the wrapped expression's success path. Run only in the
-  // reporting walk, which sees the converged IN sets. LEC-005 left this
-  // unchecked (tests/99_known_bugs, now tests/39_nullable_references).
+  // `if (g() recover run { return p.val; })`: the block is inside a condition,
+  // so its statements are a region of the CFG (CFGRegion), entered with the
+  // facts that hold where the wrapped expression failed. A `recover run`
+  // block must diverge (E066), so nothing it does reaches the code after it:
+  // OnTrue/OnFalse stay those of the wrapped expression's success path. Run
+  // only in the reporting walk, which sees the converged IN sets. LEC-005
+  // left this unchecked (tests/99_known_bugs, now
+  // tests/39_nullable_references).
   //
-  // A block the CFG already holds (RecoverExprAST::BlockInCFG) is analysed
-  // there, on its own edge.
+  // The block of a statement (recoverBlockInCFG()) is a branch of the
+  // statement graph and is analysed there.
   void visitRecoverExpr(RecoverExprAST &Node) override {
     sub(Node.getWrapped());
     sub(Node.getProduceExpr());
     if (!DoReport || !Node.getBlock() || recoverBlockInCFG(Node.getNodeID()))
       return;
-    auto BlockCfg = CFGBuilder().buildRegionCFG("recover", Node.getBlock(),
-                                                Node.getLoc(), !InDeferredRun);
-    runNullabilityDataflow(*BlockCfg, Tracked, OnTrue);
+    const CFGRegion *Region = AnalysedCFG->regionOf(&Node);
+    if (!Region)
+      llvm::report_fatal_error("Internal error: a `recover ... run` block in a condition has no "
+                               "region in its function's CFG.");
+    if (Region->Unreachable && !InDeferredRun)
+      StatementAfterTerminatorError(Region->Unreachable->first, Region->Unreachable->second)
+          .raise();
+    for (uint64_t Id : Region->RecoverBlocks)
+      markRecoverBlockInCFG(Id);
+    runNullabilityDataflow(Region->Blocks, Tracked, OnTrue);
   }
 };
 
@@ -1758,8 +1766,10 @@ NonNullSet runDeferred(ExprAST *Stmt, const NonNullSet &In,
     NonNullSet Inside = In;
     Inside.clearPaths();
     if (OwnFlow) {
-      auto Region = CFGBuilder().buildRegionCFG("defer", Stmt, At, /*ReportUnreachable=*/false);
-      runNullabilityDataflow(*Region, Tracked, Inside);
+      const CFGRegion *Region = AnalysedCFG->regionOf(Stmt); // the same at each exit
+      for (uint64_t Id : Region->RecoverBlocks)
+        markRecoverBlockInCFG(Id);
+      runNullabilityDataflow(Region->Blocks, Tracked, Inside);
     } else {
       evalStatement(Stmt, Inside, Tracked, true);
     }
@@ -1778,17 +1788,16 @@ NonNullSet runDeferred(ExprAST *Stmt, const NonNullSet &In,
   return Out;
 }
 
-void runNullabilityDataflow(CFG &Cfg,
+void runNullabilityDataflow(const std::vector<TurfBasicBlock *> &Blocks,
                             const std::unordered_set<const VariableSymbol *> &Tracked,
                             const NonNullSet &EntryIn) {
-  const auto &Blocks = Cfg.getBlocks();
   size_t N = Blocks.size();
   if (N == 0)
     return;
 
   std::unordered_map<const TurfBasicBlock *, size_t> index;
   for (size_t i = 0; i < N; ++i)
-    index[Blocks[i].get()] = i;
+    index[Blocks[i]] = i;
 
   // ── Step 1: silent dataflow (no diagnostics) ──────────────────────────────
   // Transfer: process a block's statements sequentially from IN[b], threading
@@ -1802,8 +1811,7 @@ void runNullabilityDataflow(CFG &Cfg,
   // regardless of which one a given successor index actually reads).
   // Meet at merge points: set intersection (meetNonNull), same shape as
   // DefiniteAssignmentPass's own fixed point above.
-  TurfBasicBlock *Entry = Cfg.getEntryBlock();
-  size_t entryIdx = Entry ? index[Entry] : 0;
+  const size_t entryIdx = 0;
 
   // A must-analysis starts every block but the entry at the top of the
   // lattice ("everything proven") and only ever removes. Starting them empty,
@@ -1828,7 +1836,7 @@ void runNullabilityDataflow(CFG &Cfg,
     SourceLocation At{};
     size_t Next = 0;
     auto Evaluate = [&](ExprAST *Stmt) {
-      if (const auto *Exit = DoReport ? Blocks[b]->getTryExit(Stmt) : nullptr) {
+      if (const TryExit *Exit = DoReport ? AnalysedCFG->getTryExit(Stmt) : nullptr) {
         NonNullSet Leaving = Cur;
         for (ExprAST *Run : Exit->Runs)
           Leaving = runDeferred(Run, Leaving, Tracked, true, Exit->Loc);
@@ -1927,10 +1935,17 @@ void NullabilityPass::runOnCFG(CFG &Cfg) {
     return; // nothing this pass could possibly flag -- skip the walk entirely
   std::unordered_set<const ExprAST *> Checked;
   CheckedMarks = &Checked;
+  AnalysedCFG = &Cfg;
   struct Reset {
-    ~Reset() { CheckedMarks = nullptr; }
+    ~Reset() {
+      CheckedMarks = nullptr;
+      AnalysedCFG = nullptr;
+    }
   } ResetOnExit;
-  runNullabilityDataflow(Cfg, Collector.Tracked, NonNullSet());
+  std::vector<TurfBasicBlock *> Blocks;
+  for (const auto &BB : Cfg.getBlocks())
+    Blocks.push_back(BB.get());
+  runNullabilityDataflow(Blocks, Collector.Tracked, NonNullSet());
   // AN-4: a mark the walk never reached, such as one inside a `defer`.
   if (Collector.HasMarks) {
     UncheckedMarkFinder Unchecked;
@@ -4159,9 +4174,11 @@ void runProgramFlowPasses(const std::vector<const ExprAST *> &Decls) {
       // The flow diagnostics about a function (a missing return, recursion
       // with no base case) point at its name.
       const SourceLocation FnAt = FD->getNameLoc().Line > 0 ? FD->getNameLoc() : FD->getLoc();
+      F->MalformedFlow.insert(FD->getNodeID()); // until buildCFG() returns
       GlobalCFGs.push_back(CFGBuilder().buildCFG(sem::sourceName(*FD), sem::returnTypePtr(*FD),
                                                  FD->getBodyMut(), FnAt,
                                                  sem::getResolvedDef(*FD)->mangledName()));
+      F->MalformedFlow.erase(FD->getNodeID());
       runFunctionFlowPasses(*GlobalCFGs.back(), sem::functionName(*FD), FnAt, {});
     } catch (const RecoverUnwind &) {
     }

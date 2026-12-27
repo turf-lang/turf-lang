@@ -79,7 +79,7 @@ struct AnalysisFacts {
   }
   bool isInt(uint64_t Id) const { return IntExprs.count(Id) > 0; }
 
-  // OPT-002 / NM-2: checks ValueRangePass::markElidableChecks() proved can
+  // OPT-002 / NM-2: checks ValueRangePass proved can
   // never fire, so Codegen emits none (F-OPT-2: removal by proof only, never
   // by `-O` level). ProvenNoOverflow: a checked `int` `+`, `-`, `*`, `<<`,
   // unary `-`, `op=` or `++`/`--`, emitted as plain `nsw` arithmetic.
@@ -92,6 +92,9 @@ struct AnalysisFacts {
   // F-S4a: the functions (FuncDefExprAST node ids) whose flow passes the
   // phase before Codegen already ran (runProgramFlowPasses()).
   std::unordered_set<uint64_t> FlowChecked;
+  // Those among them whose CFG could not be built: a statement after a
+  // `return`, or a `break` outside a loop. Codegen generates no body for one.
+  std::unordered_set<uint64_t> MalformedFlow;
   // F-S4a: the `mut`/`immut` declarations whose shadowing (E152) the phase
   // before Codegen already checked.
   std::unordered_set<uint64_t> ShadowChecked;
@@ -126,6 +129,10 @@ inline bool shadowChecked(uint64_t Id) {
 inline bool flowChecked(uint64_t Id) {
   const AnalysisFacts *F = Facts();
   return F && F->FlowChecked.count(Id);
+}
+inline bool malformedFlow(uint64_t Id) {
+  const AnalysisFacts *F = Facts();
+  return F && F->MalformedFlow.count(Id);
 }
 inline bool needsNonNull(uint64_t Id) {
   const AnalysisFacts *F = Facts();

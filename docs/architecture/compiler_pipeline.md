@@ -636,13 +636,26 @@ without Codegen: the query facade calls the same `runFunctionFlowPasses()`
 
 ### The CFG
 
-`src/analysis/CFG.h`, `CFG.cpp`. A `CFG` is a set of `TurfBasicBlock`s (a
+`src/analysis/CFG.h`, `CFG.cpp`, `CFGExpr.cpp`. Each function's graph is built
+once, by the flow phase (F-S4a), and has two levels.
+
+A `CFG` is a set of `TurfBasicBlock`s (a
 name, a list of `ExprAST *` statements, predecessors, successors, and a
 `TerminatorKind` of `None`, `Return`, `Break`, `Continue`, `Branch` or
 `Unconditional`), an entry block, and a virtual exit block that every return
 path and fallthrough reaches. `CFGBuilder::buildCFG()` walks the body once,
 starting a new block at every branch point, and finishes with
-`computeReachability()` (a breadth-first search from the entry).
+`computeReachability()` (a breadth-first search from the entry). A branch
+inside a statement (`a && b`, a ternary, `try`) does not split one.
+
+Each `TurfBasicBlock` is made of one or more `FlowBlock`s, the basic blocks of
+the code that is emitted (`CFG::getFlowBlocks()`). They have the edges a
+statement hides: the short circuit of `&&` and `||`, both arms of a ternary,
+the exit a failing `try` takes through the pending `defer`s, a `recover`'s
+block, and the tests of a `compare` used as a value. `CFGExpr.cpp` builds them
+in the order Codegen evaluates, so a change to how Codegen branches belongs
+there too. The passes below read `TurfBasicBlock`s; a pass that asks what holds
+at a point inside an expression needs the `FlowBlock`s (F-S4b, #416).
 
 Two diagnostics come out of construction itself:
 
@@ -680,11 +693,12 @@ allPathsRecurse()                  RecursionWithoutBaseError
 ConstructorFieldAssignmentPass     only for `fn S.new`
 ```
 
-A fatal error raises and ends the sequence for that function. Before the body
-is generated, `FuncDefExprAST::codegen()` also lints it (`LintExpression()`)
-and builds a throwaway early CFG for `ValueRangePass::markElidableChecks()`,
-so Codegen can leave out bounds and overflow checks the analysis proves
-redundant. That early pass never raises a diagnostic.
+A fatal error raises and ends the sequence for that function.
+`ValueRangePass` also records the bounds and overflow checks it proves
+redundant in `AnalysisFacts`, and Codegen leaves those out. For a function the
+flow phase left to Codegen, `FuncDefExprAST::codegen()` lints the body, builds
+the CFG and calls `ValueRangePass::markElidableChecks()` before generating it,
+then runs the sequence on the same graph.
 
 ### Cyclomatic complexity
 
@@ -724,7 +738,9 @@ block therefore sees only what was assigned before the statement. It records
 that in `AnalysisFacts` (`RecoverBlockInCFG`), and the statement walkers (`AnalysisVisitor` for
 liveness and definite assignment, `EscapeCheckVisitor`, `NarrowingVisitor`)
 skip a block the CFG holds. A `recover` block in a loop condition, and a
-`defer`'s statement, are not split; they are walked inside their statement.
+`defer`'s statement, do not split the statement they are in. The first is a
+`CFGRegion` (`CFG::regionOf()`), which `NullabilityPass` analyses with its own
+entry set; the other statement walkers walk both inside their statement.
 
 ### Dead stores and unused variables: `LivenessAnalysisPass`
 
@@ -1154,7 +1170,7 @@ directory (`#include "frontend/Parser.h"`).
 | Type system | `src/sema/Types.h`, `Types.cpp` |
 | Monomorphizer, type walker | `src/sema/Monomorphize.h`, `Monomorphize.cpp`; `src/sema/TypeWalk.h`, `TypeWalk.cpp` |
 | Codegen | `src/codegen/Codegen.h`, `CodegenInternal.h`, `CodegenCore.cpp`, `CodegenFunc.cpp`, `CodegenExpr.cpp`, `CodegenStruct.cpp`, `CodegenVar.cpp`, `CodegenArray.cpp`, `CodegenControlFlow.cpp`, `CodegenPattern.cpp` |
-| CFG subsystem | `src/analysis/CFG.h`, `CFG.cpp`; `Analysis.h`, `Analysis.cpp`; `AliasAnalysis.cpp`; `ValueRange.h`, `ValueRange.cpp`; `Lint.h`, `Lint.cpp`; `Algorithms.h` |
+| CFG subsystem | `src/analysis/CFG.h`, `CFG.cpp`, `CFGExpr.cpp`; `Analysis.h`, `Analysis.cpp`; `AliasAnalysis.cpp`; `ValueRange.h`, `ValueRange.cpp`; `Lint.h`, `Lint.cpp`; `Algorithms.h` |
 | Diagnostics | `src/diagnostics/Errors.h` and the `Errors*.h` family, `ErrorCodes.h`, `ErrorCategory.h` |
 | Driver | `src/driver/main.cpp` |
 | Query facade | `include/turf/Analysis.h`, `include/turf/FrontEndIsolation.h`, `src/tooling/AnalysisFacade.cpp`; tests in `tests/api/analysis_test.cpp` |

@@ -37,12 +37,18 @@ void ClearGlobalCFGs() { GlobalCFGs.clear(); }
  * @brief Creates a new basic block within the CFG.
  *
  * @param Name The debugging name of the basic block (e.g., "entry", "if.then").
+ * @param In The region the block belongs to, null for the function itself.
  * @return TurfBasicBlock* A pointer to the newly created basic block.
  */
-TurfBasicBlock *CFG::createBlock(std::string Name) {
+TurfBasicBlock *CFG::createBlock(std::string Name, CFGRegion *In) {
   auto BB = std::make_unique<TurfBasicBlock>(NextID++, std::move(Name));
   TurfBasicBlock *Ptr = BB.get();
-  Blocks.push_back(std::move(BB));
+  FlowBlocks.push_back(std::make_unique<FlowBlock>(Ptr, nullptr));
+  Ptr->FlowEntry = Ptr->FlowEnd = FlowBlocks.back().get();
+  Ptr->Region = In;
+  if (In)
+    In->Blocks.push_back(Ptr);
+  (In ? RegionBlocks : Blocks).push_back(std::move(BB));
   return Ptr;
 }
 
@@ -595,7 +601,7 @@ std::unique_ptr<CFG> CFGBuilder::buildCFG(const std::string &FunctionName,
 
   // If current block doesn't have a terminator, link to exit
   if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-    CurrentCFG->addEdge(CurrentBlock, Exit);
+    link(CurrentBlock, Exit);
   }
 
   // Compute reachability
@@ -604,33 +610,8 @@ std::unique_ptr<CFG> CFGBuilder::buildCFG(const std::string &FunctionName,
   return CFGPtr;
 }
 
-std::unique_ptr<CFG> CFGBuilder::buildRegionCFG(const std::string &Name,
-                                                ExprAST *Body, SourceLocation Loc,
-                                                bool ReportUnreachable) {
-  ReportsUnreachable = ReportUnreachable;
-  auto CFGPtr = std::make_unique<CFG>(Name, nullptr, Loc, "");
-  CurrentCFG = CFGPtr.get();
-  // A region's own `return`/`break` leaves every scope inside it.
-  DeferScopes.clear();
-  LoopDeferDepth = 0;
-  TurfBasicBlock *Entry = CurrentCFG->createBlock("entry");
-  TurfBasicBlock *Exit = CurrentCFG->createBlock("exit");
-  CurrentCFG->setEntryBlock(Entry);
-  CurrentCFG->setExitBlock(Exit);
-  setInsertPoint(Entry);
-  // The enclosing function's loops are outside the region: jumping to one
-  // leaves it. A loop inside the region sets (and restores) its own targets.
-  LoopBreakTarget = Exit;
-  LoopContinueTarget = Exit;
-  visitExpr(Body);
-  if (CurrentBlock && !CurrentBlock->hasExplicitTerminator())
-    CurrentCFG->addEdge(CurrentBlock, Exit);
-  CurrentCFG->computeReachability();
-  return CFGPtr;
-}
-
 TurfBasicBlock *CFGBuilder::createBlock(std::string Name) {
-  return CurrentCFG->createBlock(std::move(Name));
+  return CurrentCFG->createBlock(std::move(Name), Region);
 }
 
 void CFGBuilder::finishBlock(TerminatorKind Kind, SourceLocation Loc) {
@@ -646,8 +627,11 @@ void CFGBuilder::visitExpr(ExprAST *E) {
   // Check if current block already has an explicit terminator or is null
   // If so, statements after it are unreachable - report error immediately
   if (!CurrentBlock || CurrentBlock->hasExplicitTerminator()) {
-    if (!ReportsUnreachable)
+    if (Region) { // reported by the pass that analyses the region, or not at all
+      if (!Region->Unreachable)
+        Region->Unreachable = {LastTerminatorLoc, LastTerminatorWord};
       return;
+    }
     // Report the error using the location of the last terminator we encountered
     StatementAfterTerminatorError(LastTerminatorLoc, LastTerminatorWord)
         .raise();
@@ -698,7 +682,10 @@ void CFGBuilder::visitExpr(ExprAST *E) {
       if (!DeferScopes.empty() && D->getStmt())
         DeferScopes.back().push_back(D->getStmt());
     branchToRecoverBlocks(E);
-    addEvaluated(CurrentBlock, E);
+    if (dynamic_cast<DeferExprAST *>(E))
+      CurrentBlock->addStatement(E); // runs at the exits, not here
+    else
+      addEvaluated(CurrentBlock, E);
   }
 }
 
@@ -728,7 +715,9 @@ public:
 // statements once, on the path where they run. The branch is placed before
 // the statement: on B's path nothing the statement defines is assigned yet
 // (`v = g() recover run { use(v); ... }` reads the old v). What the wrapped
-// call reads is read on the statement's path, from the same state.
+// call reads is read on the statement's path, from the same state. Between
+// FlowBlocks the branch is where it really is, after the wrapped call
+// (evaluateRecover()).
 void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
   if (dynamic_cast<DeferExprAST *>(Stmt))
     return;
@@ -738,63 +727,40 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
     return;
   TurfBasicBlock *Pre = CurrentBlock;
   TurfBasicBlock *Ok = createBlock("recover.ok");
-  CurrentCFG->addEdge(Pre, Ok);
+  Ok->FlowEntry->Part = "recover.call"; // the call is still to come here
+  link(Pre, Ok);
   for (RecoverExprAST *R : Finder.Found) {
-    markRecoverBlockInCFG(R->getNodeID());
+    // One in a region is marked when that region is analysed: the passes
+    // before that one still walk the statement the region is in.
+    if (Region)
+      Region->RecoverBlocks.push_back(R->getNodeID());
+    else
+      markRecoverBlockInCFG(R->getNodeID());
     TurfBasicBlock *Run = createBlock("recover.run");
     CurrentCFG->addEdge(Pre, Run);
     setInsertPoint(Run);
     visitExpr(R->getBlock());
     // A run block diverges (E066); an analysis that goes on past that error
     // lets it fall through to the statement.
-    if (CurrentBlock && !CurrentBlock->hasExplicitTerminator())
+    const bool GoesOn = CurrentBlock && !CurrentBlock->hasExplicitTerminator();
+    if (GoesOn)
       CurrentCFG->addEdge(CurrentBlock, Ok);
+    RunBlocks[R] = {Run, GoesOn ? CurrentBlock->FlowEnd : nullptr};
   }
   Pre->setTerminator(TerminatorKind::Unconditional, Finder.Found.front()->getLoc());
   setInsertPoint(Ok);
 }
 
-namespace {
-
-// Whether a statement can leave the function through a `try` of its own: not
-// one in a `recover ... run { }` block, whose statements are added themselves.
-class TryFinder : public ASTChildWalker {
-public:
-  std::optional<SourceLocation> Found;
-  void visitTry(TryExprAST &Node) override { Found = Node.getLoc(); }
-  void visitRecoverExpr(RecoverExprAST &Node) override {
-    visitChild(Node.getWrapped());
-    visitChild(Node.getProduceExpr());
-  }
-  void visitDefer(DeferExprAST &) override {}
-  void visitFuncDef(FuncDefExprAST &) override {}
-};
-
-} // namespace
-
-void CFGBuilder::noteTry(TurfBasicBlock *BB, ExprAST *E) {
-  std::vector<ExprAST *> Pending;
-  for (auto Scope = DeferScopes.rbegin(); Scope != DeferScopes.rend(); ++Scope)
-    Pending.insert(Pending.end(), Scope->rbegin(), Scope->rend());
-  if (!E || Pending.empty())
-    return;
-  TryFinder Finder;
-  E->accept(Finder);
-  if (Finder.Found)
-    BB->addTryExit(E, {*Finder.Found, std::move(Pending)});
-}
-
-void CFGBuilder::addEvaluated(TurfBasicBlock *BB, ExprAST *E) {
-  BB->addStatement(E);
-  noteTry(BB, E);
-}
-
 void CFGBuilder::emitDeferredRuns(size_t Depth) {
   if (!CurrentBlock)
     return;
-  for (size_t S = DeferScopes.size(); S > Depth; --S)
+  for (size_t S = DeferScopes.size(); S > std::max(Depth, RegionDeferDepth); --S)
     for (auto It = DeferScopes[S - 1].rbegin(); It != DeferScopes[S - 1].rend(); ++It)
       CurrentBlock->addDeferredRun(*It);
+  Host = CurrentBlock;
+  Flow = CurrentBlock->FlowEnd;
+  runDeferred(Depth);
+  CurrentBlock->FlowEnd = Flow;
 }
 
 void CFGBuilder::visitBlock(ExprAST *E) {
@@ -840,8 +806,9 @@ void CFGBuilder::visitIf(ExprAST *E) {
     if (Branches[i].Cond)
       addEvaluated(CurrentCondBlock, Branches[i].Cond.get());
 
-    CurrentCFG->addEdge(CurrentCondBlock, ThenBB);
-    CurrentCFG->addEdge(CurrentCondBlock, NextBB);
+    link(CurrentCondBlock, ThenBB);
+    link(CurrentCondBlock, NextBB);
+    decide(CurrentCondBlock->FlowEnd, FlowBlock::Branch::Condition, Branches[i].Cond.get());
     CurrentCondBlock->setTerminator(TerminatorKind::Branch, Branches[i].Loc);
     if (Branches[i].Cond) {
       CurrentCondBlock->BranchCond = Branches[i].Cond.get();
@@ -853,7 +820,7 @@ void CFGBuilder::visitIf(ExprAST *E) {
     setInsertPoint(ThenBB);
     visitExpr(Branches[i].Body.get());
     if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-      CurrentCFG->addEdge(CurrentBlock, MergeBB);
+      link(CurrentBlock, MergeBB);
     } else {
       // This branch terminates (return/break/continue)
     }
@@ -873,7 +840,7 @@ void CFGBuilder::visitIf(ExprAST *E) {
     bool ElseTerminates =
         !CurrentBlock || CurrentBlock->hasExplicitTerminator();
     if (!ElseTerminates) {
-      CurrentCFG->addEdge(CurrentBlock, MergeBB);
+      link(CurrentBlock, MergeBB);
       AllTerminate = false;
     }
   } else {
@@ -972,23 +939,39 @@ void CFGBuilder::visitCompare(ExprAST *E) {
   //
   // `Prev` is the block whose FAIL edge leads to the next test. The match edge
   // is added before the fail edge, so successor 0 is always the match.
+  //
+  // Between FlowBlocks a header with a guard has two ways to fail, before the
+  // guard and after it (evaluateHeader()): FailsFrom holds where Prev's leave.
   TurfBasicBlock *Prev = CmpEntry;
   CmpEntry->setTerminator(TerminatorKind::Unconditional, Cmp->getLoc());
   bool PrevIsRealTest = false;
+  std::vector<FlowBlock *> FailsFrom{CmpEntry->FlowEnd};
+  auto FailTo = [&](TurfBasicBlock *To) {
+    CurrentCFG->addEdge(Prev, To);
+    for (FlowBlock *From : FailsFrom)
+      flowEdge(From, To->FlowEntry);
+  };
 
   for (const auto &Arm : Cmp->getArms()) {
     TurfBasicBlock *ArmBodyBB = createBlock("compare.arm");
 
     for (size_t K = 0; K < Arm.Values.size(); ++K) {
       TurfBasicBlock *TestBB = createBlock("compare.test");
-      CurrentCFG->addEdge(Prev, TestBB); // Prev's fail edge (or the entry's only one)
+      FailTo(TestBB); // Prev's fail edge (or the entry's only one)
       if (PrevIsRealTest)
         Prev->setTerminator(TerminatorKind::Branch, Cmp->getLoc());
 
-      addEvaluated(TestBB, Arm.Values[K].get());
+      TestBB->addStatement(Arm.Values[K].get());
       if (K < Arm.Guards.size() && Arm.Guards[K])
-        addEvaluated(TestBB, Arm.Guards[K].get());
+        TestBB->addStatement(Arm.Guards[K].get());
       CurrentCFG->addEdge(TestBB, ArmBodyBB); // the match edge: successor 0 once a fail edge follows
+      const ExprAST *Guard = K < Arm.Guards.size() ? Arm.Guards[K].get() : nullptr;
+      findBranches(Arm.Values[K].get());
+      findBranches(Guard);
+      Host = TestBB;
+      Flow = TestBB->FlowEnd;
+      FailsFrom = evaluateHeader(Arm.Values[K].get(), Guard, ArmBodyBB->FlowEntry);
+      TestBB->FlowEnd = Flow;
       TestBB->setTerminator(TerminatorKind::Unconditional, Cmp->getLoc());
 
       Prev = TestBB;
@@ -998,13 +981,13 @@ void CFGBuilder::visitCompare(ExprAST *E) {
     setInsertPoint(ArmBodyBB);
     visitExpr(Arm.Body.get());
     if (CurrentBlock && !CurrentBlock->hasExplicitTerminator())
-      CurrentCFG->addEdge(CurrentBlock, MergeBB);
+      link(CurrentBlock, MergeBB);
   }
 
   // Where a failed last header goes. The fail edge of a test was appended AFTER
   // its match edge, which is the order NullabilityPass reads as (true, false).
   auto linkFail = [&](TurfBasicBlock *To) {
-    CurrentCFG->addEdge(Prev, To);
+    FailTo(To);
     if (PrevIsRealTest)
       Prev->setTerminator(TerminatorKind::Branch, Cmp->getLoc());
   };
@@ -1016,7 +999,7 @@ void CFGBuilder::visitCompare(ExprAST *E) {
     setInsertPoint(OtherBB);
     visitExpr(Cmp->getOtherBodyMut());
     if (CurrentBlock && !CurrentBlock->hasExplicitTerminator())
-      CurrentCFG->addEdge(CurrentBlock, MergeBB);
+      link(CurrentBlock, MergeBB);
   } else if (!sem::fact(*Cmp, SemanticModel::Fact::Exhaustive)) {
     // No `otherwise`, and the TypeChecker could not prove the arms cover every
     // value (an enum/bool with every value listed, or an unguarded header
@@ -1063,7 +1046,7 @@ void CFGBuilder::visitWhile(ExprAST *E) {
   TurfBasicBlock *ExitBB = createBlock("while.end");
 
   // Entry jumps to condition
-  CurrentCFG->addEdge(WhileEntry, CondBB);
+  link(WhileEntry, CondBB);
   WhileEntry->setTerminator(TerminatorKind::Unconditional, While->getLoc());
 
   // Condition branches to body or exit
@@ -1071,7 +1054,7 @@ void CFGBuilder::visitWhile(ExprAST *E) {
   // of uninitialized variables used as while-loop conditions.
   if (While->getCond())
     addEvaluated(CondBB, const_cast<ExprAST *>(While->getCond()));
-  CurrentCFG->addEdge(CondBB, BodyBB);
+  link(CondBB, BodyBB);
 
   // Detect `while true`: a literal BoolExprAST(true) condition means the
   // false-exit branch from the cond block can never be taken at runtime.
@@ -1088,7 +1071,8 @@ void CFGBuilder::visitWhile(ExprAST *E) {
   CondBB->TrueSucc = BodyBB;
   CondBB->FalseSucc = IsLiteralTrue ? nullptr : ExitBB;
   if (!IsLiteralTrue) {
-    CurrentCFG->addEdge(CondBB, ExitBB);
+    link(CondBB, ExitBB);
+    decide(CondBB->FlowEnd, FlowBlock::Branch::Condition, While->getCond());
     CondBB->setTerminator(TerminatorKind::Branch, While->getLoc());
   } else {
     // while(true): cond only reaches the body; there is no reachable exit
@@ -1113,7 +1097,7 @@ void CFGBuilder::visitWhile(ExprAST *E) {
   }
   // Loop back to condition if no explicit terminator
   if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-    CurrentCFG->addEdge(CurrentBlock, CondBB);
+    link(CurrentBlock, CondBB);
   }
 
   // Restore loop targets
@@ -1141,7 +1125,7 @@ void CFGBuilder::visitDoWhile(ExprAST *E) {
 
   // Entry jumps straight into the body — no condition check on first entry,
   // unlike while's entry->cond edge.
-  CurrentCFG->addEdge(DoWhileEntry, BodyBB);
+  link(DoWhileEntry, BodyBB);
   DoWhileEntry->setTerminator(TerminatorKind::Unconditional, DoWhile->getLoc());
 
   // Save loop targets for break/continue: continue re-checks the condition,
@@ -1161,7 +1145,7 @@ void CFGBuilder::visitDoWhile(ExprAST *E) {
   }
   // Fall through to the condition check if no explicit terminator
   if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-    CurrentCFG->addEdge(CurrentBlock, CondBB);
+    link(CurrentBlock, CondBB);
   }
 
   // Restore loop targets
@@ -1173,7 +1157,7 @@ void CFGBuilder::visitDoWhile(ExprAST *E) {
   // of uninitialized variables used as do-while conditions.
   if (DoWhile->getCond())
     addEvaluated(CondBB, const_cast<ExprAST *>(DoWhile->getCond()));
-  CurrentCFG->addEdge(CondBB, BodyBB);
+  link(CondBB, BodyBB);
 
   // Detect `do { } while(true)`: same literal-true special case as visitWhile
   // — omitting the cond→exit edge makes the cycle structurally closed, which
@@ -1186,7 +1170,8 @@ void CFGBuilder::visitDoWhile(ExprAST *E) {
   CondBB->TrueSucc = BodyBB;
   CondBB->FalseSucc = IsLiteralTrue ? nullptr : ExitBB;
   if (!IsLiteralTrue) {
-    CurrentCFG->addEdge(CondBB, ExitBB);
+    link(CondBB, ExitBB);
+    decide(CondBB->FlowEnd, FlowBlock::Branch::Condition, DoWhile->getCond());
     CondBB->setTerminator(TerminatorKind::Branch, DoWhile->getLoc());
   } else {
     CondBB->setTerminator(TerminatorKind::Unconditional, DoWhile->getLoc());
@@ -1209,25 +1194,30 @@ void CFGBuilder::visitFor(ExprAST *E) {
   TurfBasicBlock *StepBB = createBlock("for.step");
   TurfBasicBlock *ExitBB = createBlock("for.end");
 
-  // Entry jumps to condition
-  CurrentCFG->addEdge(ForEntry, CondBB);
+  // Entry jumps to condition. The bounds are evaluated once, before the loop,
+  // and that is where their FlowBlocks are; the statements below list them in
+  // for.cond.
+  evaluateIn(ForEntry, const_cast<ExprAST *>(For->getStart()));
+  evaluateIn(ForEntry, const_cast<ExprAST *>(For->getEnd()));
+  link(ForEntry, CondBB);
   ForEntry->setTerminator(TerminatorKind::Unconditional, SourceLocation{});
 
   // Condition branches to body or exit
   // Add start/end expressions as statements in for.cond so the DAP can detect
   // reads of uninitialized range variables.
   if (For->getStart())
-    addEvaluated(CondBB, const_cast<ExprAST *>(For->getStart()));
+    CondBB->addStatement(const_cast<ExprAST *>(For->getStart()));
   if (For->getEnd())
-    addEvaluated(CondBB, const_cast<ExprAST *>(For->getEnd()));
-  CurrentCFG->addEdge(CondBB, BodyBB);
-  CurrentCFG->addEdge(CondBB, ExitBB);
+    CondBB->addStatement(const_cast<ExprAST *>(For->getEnd()));
+  link(CondBB, BodyBB);
+  link(CondBB, ExitBB);
+  decide(CondBB->FlowEnd, FlowBlock::Branch::Loop, nullptr);
   CondBB->setTerminator(TerminatorKind::Branch, SourceLocation{});
   CondBB->ForTest = For;
   CondBB->TrueSucc = BodyBB;
   CondBB->FalseSucc = ExitBB;
   StepBB->ForStep = For;
-  noteTry(StepBB, const_cast<ExprAST *>(For->getStep()));
+  evaluateIn(StepBB, const_cast<ExprAST *>(For->getStep()));
 
   // Save loop targets for break/continue
   TurfBasicBlock *SavedBreak = LoopBreakTarget;
@@ -1245,11 +1235,11 @@ void CFGBuilder::visitFor(ExprAST *E) {
   }
   // Fall through to step if no explicit terminator
   if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-    CurrentCFG->addEdge(CurrentBlock, StepBB);
+    link(CurrentBlock, StepBB);
   }
 
   // Step block loops back to condition
-  CurrentCFG->addEdge(StepBB, CondBB);
+  link(StepBB, CondBB);
   StepBB->setTerminator(TerminatorKind::Unconditional, SourceLocation{});
 
   // Restore loop targets
@@ -1275,17 +1265,20 @@ void CFGBuilder::visitForEach(ExprAST *E) {
   ForEachEntry->ForEachEntered = ForEach;
   BodyBB->ForEachBound = ForEach;
 
-  // Entry jumps to condition
-  CurrentCFG->addEdge(ForEachEntry, CondBB);
+  // Entry jumps to condition. Like a range's bounds, the iterable is evaluated
+  // once, before the loop.
+  evaluateIn(ForEachEntry, const_cast<ExprAST *>(ForEach->getIterable()));
+  link(ForEachEntry, CondBB);
   ForEachEntry->setTerminator(TerminatorKind::Unconditional, SourceLocation{});
 
   // Condition branches to body or exit. Add the iterable expression as a
   // statement in foreach.cond so the DAP can detect reads of uninitialized
   // variables in it -- mirrors visitFor()'s identical Start/End treatment.
   if (ForEach->getIterable())
-    addEvaluated(CondBB, const_cast<ExprAST *>(ForEach->getIterable()));
-  CurrentCFG->addEdge(CondBB, BodyBB);
-  CurrentCFG->addEdge(CondBB, ExitBB);
+    CondBB->addStatement(const_cast<ExprAST *>(ForEach->getIterable()));
+  link(CondBB, BodyBB);
+  link(CondBB, ExitBB);
+  decide(CondBB->FlowEnd, FlowBlock::Branch::Loop, nullptr);
   CondBB->setTerminator(TerminatorKind::Branch, SourceLocation{});
 
   // Save loop targets for break/continue
@@ -1304,11 +1297,11 @@ void CFGBuilder::visitForEach(ExprAST *E) {
   }
   // Fall through to step if no explicit terminator
   if (CurrentBlock && !CurrentBlock->hasExplicitTerminator()) {
-    CurrentCFG->addEdge(CurrentBlock, StepBB);
+    link(CurrentBlock, StepBB);
   }
 
   // Step block loops back to condition
-  CurrentCFG->addEdge(StepBB, CondBB);
+  link(StepBB, CondBB);
   StepBB->setTerminator(TerminatorKind::Unconditional, SourceLocation{});
 
   // Restore loop targets
@@ -1333,7 +1326,7 @@ void CFGBuilder::visitReturn(ExprAST *E) {
   CurrentBlock->setTerminator(TerminatorKind::Return, LastTerminatorLoc);
 
   // Link to exit block
-  CurrentCFG->addEdge(CurrentBlock, CurrentCFG->getExitBlock());
+  link(CurrentBlock, CurrentCFG->getExitBlock());
 
   // No further statements in this block
   CurrentBlock = nullptr;
@@ -1344,7 +1337,9 @@ void CFGBuilder::visitBreak(ExprAST *E) {
   if (!Brk || !CurrentBlock)
     return;
 
-  if (!LoopBreakTarget) {
+  // One in a region with no loop around it leaves the function (Codegen reports it).
+  TurfBasicBlock *Target = LoopBreakTarget ? LoopBreakTarget : Region ? CurrentCFG->getExitBlock() : nullptr;
+  if (!Target) {
     ControlFlowError(Brk->getLoc(), "I cannot use `break` outside of a loop.",
                      "Move the `break` into the loop it should leave, or remove it.")
         .raise();
@@ -1352,11 +1347,11 @@ void CFGBuilder::visitBreak(ExprAST *E) {
   }
 
   emitDeferredRuns(LoopDeferDepth); // the loop body's scopes, then jump
-  CurrentBlock->addStatement(Brk);
+  addEvaluated(CurrentBlock, Brk);
   LastTerminatorLoc = Brk->getLoc();
   LastTerminatorWord = "break";
   CurrentBlock->setTerminator(TerminatorKind::Break, LastTerminatorLoc);
-  CurrentCFG->addEdge(CurrentBlock, LoopBreakTarget);
+  link(CurrentBlock, Target);
 
   // No further statements in this block
   CurrentBlock = nullptr;
@@ -1367,7 +1362,9 @@ void CFGBuilder::visitContinue(ExprAST *E) {
   if (!Cont || !CurrentBlock)
     return;
 
-  if (!LoopContinueTarget) {
+  // One in a region with no loop around it leaves the function (Codegen reports it).
+  TurfBasicBlock *Target = LoopContinueTarget ? LoopContinueTarget : Region ? CurrentCFG->getExitBlock() : nullptr;
+  if (!Target) {
     ControlFlowError(Cont->getLoc(), "I cannot use `continue` outside of a loop.",
                      "Move the `continue` into the loop whose next round it should start, "
                      "or remove it.")
@@ -1376,11 +1373,11 @@ void CFGBuilder::visitContinue(ExprAST *E) {
   }
 
   emitDeferredRuns(LoopDeferDepth);
-  CurrentBlock->addStatement(Cont);
+  addEvaluated(CurrentBlock, Cont);
   LastTerminatorLoc = Cont->getLoc();
   LastTerminatorWord = "continue";
   CurrentBlock->setTerminator(TerminatorKind::Continue, LastTerminatorLoc);
-  CurrentCFG->addEdge(CurrentBlock, LoopContinueTarget);
+  link(CurrentBlock, Target);
 
   // No further statements in this block
   CurrentBlock = nullptr;
