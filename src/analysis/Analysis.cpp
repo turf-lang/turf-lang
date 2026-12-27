@@ -670,6 +670,18 @@ void LivenessAnalysisPass::runOnCFG(
   // "was this ever read" without disturbing Gen[]'s dataflow semantics.
   LiveSet EverRead;
 
+  // What the deferred statements read when a `try` in Stmt fails: the values
+  // there are live, though the code after Stmt may overwrite them (#423).
+  const auto readIfTryFails = [&](const ExprAST *Stmt) {
+    LiveSet Read;
+    if (const TryExit *Exit = Cfg.getTryExit(Stmt))
+      for (const ExprAST *Run : Exit->Runs)
+        collectReadsAndDefs(
+            Run, [&](SourceLocation, const VariableSymbol *Sym) { Read.insert(Sym); },
+            [](SourceLocation, const VariableSymbol *) {});
+    return Read;
+  };
+
   // A `defer`'s statement counts where it runs, at its scope's exits
   // (getStatementsWithDeferredRuns(), CFGBuilder::emitDeferredRuns()), not
   // where it is written: `mut p = a; defer p = b; return p;` reads the `a`
@@ -685,6 +697,9 @@ void LivenessAnalysisPass::runOnCFG(
           [](SourceLocation, const VariableSymbol *) {});
         continue;
       }
+      for (const VariableSymbol *Sym : readIfTryFails(Stmt))
+        if (!WrittenSoFar.count(Sym))
+          Gen[b].insert(Sym);
       collectReadsAndDefs(Stmt,
         [&](SourceLocation, const VariableSymbol *Sym) {
           EverRead.insert(Sym);
@@ -840,6 +855,8 @@ void LivenessAnalysisPass::runOnCFG(
         }
         LiveAfter.erase(Ev.Sym);
       }
+      for (const VariableSymbol *Sym : readIfTryFails(Stmts[s]))
+        LiveAfter.insert(Sym);
     }
   }
 }
@@ -1857,9 +1874,6 @@ public:
     if (!Region)
       llvm::report_fatal_error("Internal error: a `recover ... run` block in a condition has no "
                                "region in its function's CFG.");
-    if (DoReport && Region->Unreachable && !InDeferredRun)
-      StatementAfterTerminatorError(Region->Unreachable->first, Region->Unreachable->second)
-          .raise();
     for (uint64_t Id : Region->RecoverBlocks)
       markRecoverBlockInCFG(Id);
     runNullabilityDataflow(Region->Blocks, Tracked, OnTrue, DoReport, RegionExits);

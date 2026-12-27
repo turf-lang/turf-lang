@@ -136,10 +136,10 @@ public:
   std::vector<ExprAST *> OuterDeferredRuns;
   // The edges out of this block that start in a region (CFGRegion) inside one of
   // its statements: a `return`, or a `break` or `continue` of a loop around it, in
-  // the `recover` block of a condition. They leave while the statement is
-  // evaluated, so nothing its outcome proves holds on them. A pass that follows
-  // Successors for what can run next has to follow these too, or it takes the
-  // loop's test for the only way out.
+  // the `recover` block of a condition, or a `try` that fails (to the exit
+  // block). They leave while the statement is evaluated, so nothing its outcome
+  // proves holds on them. A pass that follows Successors for what can run next
+  // has to follow these too, or it takes the loop's test for the only way out.
   std::vector<TurfBasicBlock *> InnerSuccessors;
   std::vector<TurfBasicBlock *> InnerPredecessors;
   // The first and the last of the FlowBlocks this block is made of. An edge
@@ -214,7 +214,8 @@ inline std::string FlowBlock::getName() const { return Part ? Part : Host->getNa
 // any other. An edge that leaves the region (a `return`, a `break` of a loop
 // around it) is one of Host's InnerSuccessors.
 struct CFGRegion {
-  TurfBasicBlock *Host; // the block whose statement it is inside
+  TurfBasicBlock *Host;  // the block whose statement it is inside
+  bool Deferred = false; // in a deferred statement
   std::vector<TurfBasicBlock *> Blocks; // the first is where it is entered
   // The place and the word of the `return`, `break` or `continue` that a
   // statement in the region follows, when one does (E012). That statement
@@ -409,6 +410,7 @@ private:
   // are not the region's own.
   CFGRegion *Region = nullptr;
   size_t RegionDeferDepth = 0;
+  bool InDeferred = false; // building what a `defer` runs
   // A `recover` whose run block branchToRecoverBlocks() already built: its
   // first block, and the FlowBlock that goes on to the statement (null when,
   // as E066 asks, none does).
@@ -464,6 +466,9 @@ private:
   // An edge between two blocks and between the FlowBlocks they end and start
   // with. One that leaves a region belongs to the block the region is inside.
   void link(TurfBasicBlock *From, TurfBasicBlock *To);
+  // An edge out of the middle of a statement of From: To is one of the
+  // InnerSuccessors of the block around it that To can see.
+  static void leave(TurfBasicBlock *From, TurfBasicBlock *To);
   // From's two successors are decided by Tested.
   static void decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *Tested);
 

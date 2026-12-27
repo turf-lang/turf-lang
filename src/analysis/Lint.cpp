@@ -110,6 +110,7 @@ public:
   void visitBreak(BreakExprAST &) override { Found = true; }
   void visitContinue(ContinueExprAST &) override { Found = true; }
   void visitReturn(ReturnExprAST &) override { Found = true; }
+  void visitTry(TryExprAST &) override { Found = true; } // leaves when it fails
 };
 
 static bool ContainsLoopExit(const ExprAST *E) {

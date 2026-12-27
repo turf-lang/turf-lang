@@ -15,6 +15,7 @@
 #include "frontend/AST.h"
 #include "frontend/ASTChildWalker.h"
 #include "sema/Decisions.h"
+#include <algorithm>
 
 namespace {
 
@@ -130,16 +131,21 @@ void CFGBuilder::decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *
 void CFGBuilder::link(TurfBasicBlock *From, TurfBasicBlock *To) {
   if (!From || !To)
     return;
-  if (From->Region == To->Region) {
+  if (From->Region == To->Region)
     CurrentCFG->addEdge(From, To);
-  } else {
-    TurfBasicBlock *At = From;
-    while (At->Region && At->Region != To->Region)
-      At = At->Region->Host;
-    At->InnerSuccessors.push_back(To);
-    To->InnerPredecessors.push_back(At);
-  }
+  else
+    leave(From, To);
   flowEdge(From->FlowEnd, To->FlowEntry);
+}
+
+void CFGBuilder::leave(TurfBasicBlock *From, TurfBasicBlock *To) {
+  while (From->Region && From->Region != To->Region)
+    From = From->Region->Host;
+  auto &Out = From->InnerSuccessors;
+  if (std::find(Out.begin(), Out.end(), To) != Out.end())
+    return;
+  Out.push_back(To);
+  To->InnerPredecessors.push_back(From);
 }
 
 // ── Evaluating an expression ────────────────────────────────────────────────
@@ -276,6 +282,7 @@ void CFGBuilder::evaluateTry(TryExprAST &E) {
     CurrentCFG->TryExits[Evaluating] = {E.getLoc(), std::move(Pending)};
   runDeferred(0);
   flowEdge(Flow, CurrentCFG->getExitBlock()->FlowEntry);
+  leave(Host, CurrentCFG->getExitBlock());
   Flow = Ok;
 }
 
@@ -369,6 +376,7 @@ FlowBlock *CFGBuilder::buildRegion(const ExprAST *Of, const char *Name,
   CurrentCFG->Regions.push_back(std::make_unique<CFGRegion>());
   Region = CurrentCFG->Regions.back().get();
   Region->Host = Host;
+  Region->Deferred = InDeferred;
   CurrentCFG->RegionOf[Of] = Region;
   RegionDeferDepth = DeferScopes.size();
   CurrentBlock = createBlock(Name);
@@ -398,6 +406,7 @@ void CFGBuilder::runDeferred(size_t Depth) {
   std::vector<std::vector<ExprAST *>> Pending;
   std::swap(Pending, DeferScopes);
   const size_t SavedDepth = std::exchange(LoopDeferDepth, 0);
+  const bool SavedDeferred = std::exchange(InDeferred, true);
   for (ExprAST *Run : Runs) {
     if (isControlFlow(Run)) {
       Flow = buildRegion(Run, "defer", Run);
@@ -408,6 +417,7 @@ void CFGBuilder::runDeferred(size_t Depth) {
     findBranches(Run);
     evaluate(Run);
   }
+  InDeferred = SavedDeferred;
   LoopDeferDepth = SavedDepth;
   std::swap(Pending, DeferScopes);
 }

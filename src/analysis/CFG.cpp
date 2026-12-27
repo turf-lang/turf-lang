@@ -448,6 +448,12 @@ bool CFG::allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &Self
 }
 
 void CFG::reportFlowDiagnostics() const {
+  // A statement after a `return` in the `recover` block of a condition. One in a
+  // block of the function itself was reported while the graph was built.
+  for (const auto &R : Regions)
+    if (R->Unreachable && !R->Deferred)
+      StatementAfterTerminatorError(R->Unreachable->first, R->Unreachable->second).raise();
+
   // Report unreachable code
   auto Unreachable = getUnreachableBlocks();
   for (TurfBasicBlock *BB : Unreachable) {
