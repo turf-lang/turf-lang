@@ -308,8 +308,8 @@ static void collectReadsAndDefs(
 
 // ─── Facts proven on every path ──────────────────────────────────────────────
 //
-// DefiniteAssignmentPass and NullabilityPass both ask what holds on every path
-// to a point. They share the fixed point below and differ in the facts and in
+// DefiniteAssignmentPass, NullabilityPass and EscapePass all ask what holds on
+// every path to a point. They share the fixed point below and differ in the facts and in
 // what a statement does to them.
 
 namespace {
@@ -572,6 +572,11 @@ void runAssignmentDataflow(const CFG &Cfg, const std::vector<TurfBasicBlock *> &
       Last = Visitor.evaluate(Stmt);
       Cur = meetAssigned(Last.True, Last.False);
     }
+    // A `for`'s step is in no block's statements.
+    if (BB.ForStep && BB.ForStep->getStep()) {
+      Last = Visitor.evaluate(const_cast<ExprAST *>(BB.ForStep->getStep()));
+      Cur = meetAssigned(Last.True, Last.False);
+    }
     noteRegionExits(BB, Cur, Out.Exits, meetAssigned);
     Out.Split = endsInTest(BB);
     Out.True = Out.Split ? std::move(Last.True) : Cur;
@@ -670,15 +675,45 @@ void LivenessAnalysisPass::runOnCFG(
   // "was this ever read" without disturbing Gen[]'s dataflow semantics.
   LiveSet EverRead;
 
+  const auto addReads = [](const ExprAST *E, LiveSet &Read) {
+    collectReadsAndDefs(
+        E, [&](SourceLocation, const VariableSymbol *Sym) { Read.insert(Sym); },
+        [](SourceLocation, const VariableSymbol *) {});
+  };
   // What the deferred statements read when a `try` in Stmt fails: the values
   // there are live, though the code after Stmt may overwrite them (#423).
   const auto readIfTryFails = [&](const ExprAST *Stmt) {
     LiveSet Read;
     if (const TryExit *Exit = Cfg.getTryExit(Stmt))
       for (const ExprAST *Run : Exit->Runs)
-        collectReadsAndDefs(
-            Run, [&](SourceLocation, const VariableSymbol *Sym) { Read.insert(Sym); },
-            [](SourceLocation, const VariableSymbol *) {});
+        addReads(Run, Read);
+    return Read;
+  };
+  // The same for a block that ends in a condition whose `recover` block leaves,
+  // by a `return`, `break` or `continue` or by a `try` of its own (#420).
+  std::vector<LiveSet> ReadInTest(N);
+  std::unordered_map<const TurfBasicBlock *, size_t> HostIndex;
+  for (size_t b = 0; b < N; ++b)
+    HostIndex[Blocks[b].get()] = b;
+  for (const auto &Region : Cfg.getRegions()) {
+    const TurfBasicBlock *Host = Region->Host;
+    while (Host->Region)
+      Host = Host->Region->Host;
+    LiveSet &Read = ReadInTest[HostIndex.at(Host)];
+    for (const TurfBasicBlock *BB : Region->Blocks) {
+      for (const ExprAST *Run : BB->OuterDeferredRuns)
+        addReads(Run, Read);
+      for (const ExprAST *Stmt : BB->getStatements())
+        for (const VariableSymbol *Sym : readIfTryFails(Stmt))
+          Read.insert(Sym);
+    }
+  }
+  // A `for`'s step is in no block's statements. Only what it reads counts: the
+  // loop itself reads the variable it steps.
+  const auto readByStep = [&](const TurfBasicBlock &BB) {
+    LiveSet Read;
+    if (BB.ForStep && BB.ForStep->getStep())
+      addReads(BB.ForStep->getStep(), Read);
     return Read;
   };
 
@@ -697,7 +732,11 @@ void LivenessAnalysisPass::runOnCFG(
           [](SourceLocation, const VariableSymbol *) {});
         continue;
       }
-      for (const VariableSymbol *Sym : readIfTryFails(Stmt))
+      LiveSet Leaving = readIfTryFails(Stmt);
+      const auto &Own = Blocks[b]->getStatements();
+      if (!Own.empty() && Stmt == Own.back())
+        Leaving.insert(ReadInTest[b].begin(), ReadInTest[b].end());
+      for (const VariableSymbol *Sym : Leaving)
         if (!WrittenSoFar.count(Sym))
           Gen[b].insert(Sym);
       collectReadsAndDefs(Stmt,
@@ -712,6 +751,11 @@ void LivenessAnalysisPass::runOnCFG(
           Kill[b].insert(Sym);
           WrittenSoFar.insert(Sym);
         });
+    }
+    for (const VariableSymbol *Sym : readByStep(*Blocks[b])) {
+      EverRead.insert(Sym);
+      if (!WrittenSoFar.count(Sym))
+        Gen[b].insert(Sym);
     }
   }
 
@@ -797,6 +841,9 @@ void LivenessAnalysisPass::runOnCFG(
     // re-walk in statement order, maintaining a "live after" set that
     // shrinks when we pass a def and grows when we pass a use.
     LiveSet LiveAfter = LiveOut[b];
+    LiveAfter.insert(ReadInTest[b].begin(), ReadInTest[b].end());
+    for (const VariableSymbol *Sym : readByStep(*Blocks[b]))
+      LiveAfter.insert(Sym);
     for (size_t s = Stmts.size(); s-- > 0;) {
       if (dynamic_cast<DeferExprAST *>(Stmts[s]))
         continue;
@@ -1219,6 +1266,9 @@ void hintInDefer(PossibleNullDereferenceError &Err, const std::string &Name) {
                  "`defer if " + Name + " != null { ... };`.");
 }
 
+// The tracked variables assigned so far in the statement being evaluated.
+thread_local std::vector<const VariableSymbol *> Reassigned;
+
 // Reports a marked node no reporting walk reached.
 class UncheckedMarkFinder : public ASTChildWalker {
 public:
@@ -1460,17 +1510,28 @@ class NarrowingVisitor : public ASTVisitor {
 
   // Evaluates sub-expression @p E (not itself a condition here): checks
   // it, and keeps what it does to the field facts (a call in it forgets
-  // them; a `&&`/`||` inside it holds either outcome, so the meet). Its
-  // narrowing of variables is not kept: only a statement or a condition
-  // changes those.
+  // them; a `&&`/`||` inside it holds either outcome, so the meet). What it
+  // tests of a variable is not kept, what it assigns is.
   void sub(const ExprAST *E) {
     if (!E)
       return;
+    const size_t From = Reassigned.size();
     NarrowingVisitor V(OnTrue, Tracked, DoReport);
     const_cast<ExprAST *>(E)->accept(V);
-    const NonNullSet After = meetNonNull(V.OnTrue, V.OnFalse);
+    keepEffects(meetNonNull(V.OnTrue, V.OnFalse), From);
+  }
+
+  // What evaluating a sub-expression, from @p From on in Reassigned, leaves:
+  // the field facts @p After has, and no fact of a variable it assigned that
+  // After lacks (`(q = p) == null`, #420).
+  void keepEffects(const NonNullSet &After, size_t From) {
     OnTrue.takePaths(After);
     OnFalse.takePaths(After);
+    for (size_t I = From; I < Reassigned.size(); ++I)
+      if (!After.count(Reassigned[I])) {
+        OnTrue.erase(Reassigned[I]);
+        OnFalse.erase(Reassigned[I]);
+      }
   }
 
   // What is proven here and stays true however @p E evaluates: only an
@@ -1701,6 +1762,7 @@ public:
     if (const auto *LV = dynamic_cast<const VariableExprAST *>(Node.getLHS())) {
       const VariableSymbol *Sym = sem::getResolvedSymbol(*LV);
       if (Sym && Tracked.count(Sym)) {
+        Reassigned.push_back(Sym);
         NonNullSet Updated = OnTrue;
         if (classifyRHSNonNull(Node.getRHS(), OnTrue, Tracked))
           Updated.insert(Sym);
@@ -1714,8 +1776,8 @@ public:
   }
 
   void visitCompoundAssignment(CompoundAssignmentExprAST &Node) override {
+    sub(Node.getRHS()); // runs first, as in a plain assignment (codegen)
     sub(Node.getLHS());
-    sub(Node.getRHS());
   }
   void visitPostfixExpr(PostfixExprAST &Node) override {
     sub(Node.getOperand());
@@ -1827,6 +1889,7 @@ public:
     sub(Node.getSubject());
     if (!Node.isValue())
       return;
+    const size_t From = Reassigned.size();
     NonNullSet Next = OnTrue;
     std::optional<NonNullSet> After;
     for (const auto &Arm : Node.getArms()) {
@@ -1849,10 +1912,8 @@ public:
       const NonNullSet Out = meetNonNull(Body.OnTrue, Body.OnFalse);
       After = After ? meetNonNull(*After, Out) : Out;
     }
-    if (After) {
-      OnTrue.takePaths(*After);
-      OnFalse.takePaths(*After);
-    }
+    if (After)
+      keepEffects(*After, From);
   }
 
   // `if (g() recover run { return p.val; })`: the block is inside a condition,
@@ -1894,13 +1955,37 @@ NarrowedStatement evalStatement(const ExprAST *Stmt, const NonNullSet &In,
   NonNullSet Start = In;
   if (Calls.Hidden)
     Start.clearPaths();
+  // A `recover` block's own statements are evaluated inside this one.
+  auto Outer = std::exchange(Reassigned, {});
   NarrowingVisitor V(Start, Tracked, DoReport);
   const_cast<ExprAST *>(Stmt)->accept(V);
+  Reassigned = std::move(Outer);
   if (Calls.Hidden) {
     V.OnTrue.clearPaths();
     V.OnFalse.clearPaths();
   }
   return {V.OnTrue, V.OnFalse};
+}
+
+// `for x in l` reads through a `&?` collection once, on the way in.
+void checkIterated(const ExprAST *E, const NonNullSet &In) {
+  const TurfTypePtr T = E ? ReadModel().typeOf(E->getNodeID()) : nullptr;
+  if (!T || !T->isNullableReference())
+    return;
+  bool Proven = false;
+  if (auto Key = NullablePlace::fieldPathKey(E))
+    Proven = In.hasPath(*Key);
+  else if (const auto *V = dynamic_cast<const VariableExprAST *>(E))
+    Proven = In.count(sem::getResolvedSymbol(*V)) != 0;
+  if (Proven)
+    return;
+  PossibleNullDereferenceError Err(E->hasSpan() ? E->getSpan() : NullablePlace::location(E),
+                                   PossibleNullDereferenceError::Iterated{},
+                                   NullablePlace::isPlace(E) ? NullablePlace::spelling(E) : "",
+                                   T->getName());
+  if (NullablePlace::isPlace(E))
+    hintInDefer(Err, NullablePlace::spelling(E));
+  Err.raise();
 }
 
 // The variables a statement assigns, at any depth.
@@ -1929,18 +2014,25 @@ NonNullSet keptBy(ExprAST *Stmt, const NonNullSet &In) {
   return Kept;
 }
 
-// What a statement did by the time the call its `recover ... run { }` wraps
-// failed. The block itself has not run, and neither has an assignment of the
-// result (`p = next(p) recover run { p.val; ... }` still has the old `p`).
+// What a statement did by the time it failed: the call its `recover ... run { }`
+// wraps, or (OfTry) the operand of a `try`. The `recover` block itself has not
+// run, and neither has an assignment of the result (`p = next(p) recover run {
+// p.val; ... }` still has the old `p`).
 class EffectsBeforeFailure : public HiddenCallFinder {
+  const bool OfTry;
   size_t Handlers = 0;
 
 public:
+  explicit EffectsBeforeFailure(bool OfTry) : OfTry(OfTry) {}
   std::vector<const VariableSymbol *> Assigned;
+  void visitTry(TryExprAST &N) override {
+    HiddenCallFinder::visitTry(N);
+    Handlers += OfTry;
+  }
   void visitRecoverExpr(RecoverExprAST &N) override {
     visitChild(N.getWrapped());
     visitChild(N.getProduceExpr());
-    Handlers += N.getBlock() != nullptr;
+    Handlers += !OfTry && N.getBlock();
   }
   void visitAssignment(AssignmentExprAST &N) override {
     const size_t Before = Handlers;
@@ -2016,14 +2108,18 @@ void runNullabilityDataflow(const std::vector<TurfBasicBlock *> &Blocks,
     } Restore{std::exchange(RegionExits, &Out.Exits)};
 
     NonNullSet Cur = In;
-    if (BB.FailedStatement) {
-      EffectsBeforeFailure Failed;
-      const_cast<ExprAST *>(BB.FailedStatement)->accept(Failed);
+    const auto WhereItFails = [&](const ExprAST *Stmt, bool OfTry) {
+      NonNullSet Left = Cur;
+      EffectsBeforeFailure Failed(OfTry);
+      const_cast<ExprAST *>(Stmt)->accept(Failed);
       for (const VariableSymbol *Sym : Failed.Assigned)
-        Cur.erase(Sym);
+        Left.erase(Sym);
       if (Failed.Assigns || Failed.Call || Failed.Hidden)
-        Cur.clearPaths();
-    }
+        Left.clearPaths();
+      return Left;
+    };
+    if (BB.FailedStatement)
+      Cur = WhereItFails(BB.FailedStatement, false);
     // Each statement, and each deferred one where it runs: at the exits of its
     // block, with what is proven there.
     const auto &Stmts = BB.getStatements();
@@ -2032,7 +2128,7 @@ void runNullabilityDataflow(const std::vector<TurfBasicBlock *> &Blocks,
     size_t Next = 0;
     const auto Evaluate = [&](ExprAST *Stmt) {
       if (const TryExit *Exit = DoReport ? AnalysedCFG->getTryExit(Stmt) : nullptr) {
-        NonNullSet Leaving = Cur;
+        NonNullSet Leaving = WhereItFails(Stmt, true);
         for (ExprAST *Run : Exit->Runs)
           Leaving = runDeferred(Run, Leaving, Tracked, true, Exit->Loc);
       }
@@ -2068,6 +2164,8 @@ void runNullabilityDataflow(const std::vector<TurfBasicBlock *> &Blocks,
         Leaving = runDeferred(Run, Leaving, Tracked, DoReport, BB.getTerminatorLoc());
       noteRegionExits(BB, Leaving, Out.Exits, meetNonNull);
     }
+    if (const ForEachExprAST *Loop = DoReport ? BB.ForEachEntered : nullptr)
+      checkIterated(Loop->getIterable(), Cur);
     // The two edges of a test start from its two outcomes. A `compare` header is
     // one too: its guard is the block's last statement.
     Out.Split = endsInTest(BB);
@@ -3508,6 +3606,9 @@ ProvMap meetProv(const ProvMap &A, const ProvMap &B);
 class EscapeCheckVisitor : public ASTChildWalker {
   ProvMap &Map;
   bool DoReport;
+  // Analyses the `recover` block of a condition, entered with Map; false when
+  // the block is no region of the CFG.
+  const std::function<bool(const RecoverExprAST &, const ProvMap &)> *RunRegion;
 
   void recurse(const ExprAST *E) {
     if (!E)
@@ -3767,7 +3868,10 @@ class EscapeCheckVisitor : public ASTChildWalker {
   }
 
 public:
-  EscapeCheckVisitor(ProvMap &Map, bool DoReport) : Map(Map), DoReport(DoReport) {}
+  EscapeCheckVisitor(
+      ProvMap &Map, bool DoReport,
+      const std::function<bool(const RecoverExprAST &, const ProvMap &)> *RunRegion = nullptr)
+      : Map(Map), DoReport(DoReport), RunRegion(RunRegion) {}
 
   // A loop over a collection reads it through a hidden reference, taken once
   // on the way in (`seq`, F-2): it refers to the iterable, or to a temporary
@@ -3957,7 +4061,8 @@ public:
   void visitRecoverExpr(RecoverExprAST &Node) override {
     recurse(Node.getWrapped());
     recurse(Node.getProduceExpr());
-    if (Node.getBlock() && !recoverBlockInCFG(Node.getNodeID())) {
+    if (Node.getBlock() && !recoverBlockInCFG(Node.getNodeID()) &&
+        !(RunRegion && (*RunRegion)(Node, Map))) {
       ProvMap Before = Map;
       recurse(Node.getBlock());
       Map = Before;
@@ -4036,89 +4141,121 @@ ProvMap meetProv(const ProvMap &A, const ProvMap &B) {
   return R;
 }
 
+// Nothing for a block no path has reached yet. Meeting one as an empty map would
+// turn what a loop's back edge brings into Unknown, which is never flagged.
+using ReachedProv = std::optional<ProvMap>;
+
+ReachedProv meetReached(const ReachedProv &A, const ReachedProv &B) {
+  if (!A || !B)
+    return A ? A : B;
+  return meetProv(*A, *B);
+}
+
+struct EscapeContext {
+  const CFG &Cfg;
+  // The `recover` blocks of statements that are blocks of a region.
+  std::unordered_set<uint64_t> InRegion;
+};
+
+void runEscapeDataflow(EscapeContext &Ctx, const std::vector<TurfBasicBlock *> &Blocks,
+                       const ReachedProv &EntryIn, bool Report, ExitFacts<ReachedProv> *Outer) {
+  const auto Evaluate = [&](const TurfBasicBlock &BB, const ReachedProv &In, bool DoReport) {
+    BlockFacts<ReachedProv> Out;
+    if (!In && !DoReport)
+      return Out;
+    ProvMap Cur = In ? *In : ProvMap();
+
+    const auto Walk = [&](const ExprAST *E, ProvMap &Map, bool Reporting) {
+      const std::function<bool(const RecoverExprAST &, const ProvMap &)> RunRegion =
+          [&](const RecoverExprAST &Node, const ProvMap &At) {
+            if (Ctx.InRegion.count(Node.getNodeID()))
+              return true;
+            const CFGRegion *Region = Ctx.Cfg.regionOf(&Node);
+            if (!Region)
+              return false;
+            Ctx.InRegion.insert(Region->RecoverBlocks.begin(), Region->RecoverBlocks.end());
+            runEscapeDataflow(Ctx, Region->Blocks, At, Reporting, &Out.Exits);
+            return true;
+          };
+      EscapeCheckVisitor V(Map, Reporting, &RunRegion);
+      const_cast<ExprAST *>(E)->accept(V);
+    };
+    // A deferred statement, where it runs. One with branches of its own is
+    // checked along them.
+    const auto RunDeferred = [&](const ExprAST *Run, ProvMap &Map) {
+      const CFGRegion *Region = hasOwnFlow(Run) ? Ctx.Cfg.regionOf(Run) : nullptr;
+      if (Region && DoReport) {
+        Ctx.InRegion.insert(Region->RecoverBlocks.begin(), Region->RecoverBlocks.end());
+        runEscapeDataflow(Ctx, Region->Blocks, Map, true, nullptr);
+      }
+      Walk(Run, Map, DoReport && !Region);
+    };
+    // What holds where Stmt fails: what it stored and assigned by then may be
+    // there, but not an assignment of its own result.
+    const auto WhereItFails = [&](const ExprAST *Stmt, bool OfTry) {
+      EffectsBeforeFailure Failed(OfTry);
+      const_cast<ExprAST *>(Stmt)->accept(Failed);
+      if (!Failed.Assigns && !Failed.Call && !Failed.Hidden)
+        return Cur;
+      if (const auto *A = dynamic_cast<const AssignmentExprAST *>(Stmt))
+        Stmt = A->getRHS();
+      ProvMap After = Cur;
+      Walk(Stmt, After, false);
+      return meetProv(Cur, After);
+    };
+    const auto Run = [&](const ExprAST *Stmt) {
+      if (const TryExit *Exit = DoReport ? Ctx.Cfg.getTryExit(Stmt) : nullptr) {
+        ProvMap Leaving = WhereItFails(Stmt, true);
+        for (const ExprAST *Deferred : Exit->Runs)
+          RunDeferred(Deferred, Leaving);
+      }
+      Walk(Stmt, Cur, DoReport);
+    };
+
+    if (BB.FailedStatement)
+      Cur = WhereItFails(BB.FailedStatement, false);
+    if (const ForEachExprAST *Loop = BB.ForEachBound)
+      EscapeCheckVisitor(Cur, DoReport).bindForEach(*Loop);
+    // The block's statements, with each `defer`'s statement where it runs, at the
+    // exits of its scope (CFGBuilder::emitDeferredRuns()); the `defer` itself,
+    // where it is written, does nothing yet.
+    const auto &Stmts = BB.getStatements();
+    size_t Next = 0;
+    for (const ExprAST *Stmt : BB.getStatementsWithDeferredRuns()) {
+      const bool Own = Next < Stmts.size() && Stmts[Next] == Stmt;
+      Next += Own;
+      if (!Stmt || (Own && dynamic_cast<const DeferExprAST *>(Stmt)))
+        continue;
+      if (Own)
+        Run(Stmt);
+      else
+        RunDeferred(Stmt, Cur);
+    }
+    // A `for`'s step is in no block's statements.
+    if (BB.ForStep && BB.ForStep->getStep())
+      Run(BB.ForStep->getStep());
+    if (const ForEachExprAST *Loop = BB.ForEachEntered)
+      EscapeCheckVisitor(Cur, DoReport).enterForEach(*Loop);
+    if (BB.Region) {
+      ProvMap Leaving = Cur;
+      for (const ExprAST *Deferred : BB.OuterDeferredRuns)
+        RunDeferred(Deferred, Leaving);
+      noteRegionExits(BB, ReachedProv(std::move(Leaving)), Out.Exits, meetReached);
+    }
+    Out.True = std::move(Cur);
+    return Out;
+  };
+  runForwardDataflow(Blocks, EntryIn, ReachedProv(), meetReached, Evaluate, Report, Outer);
+}
+
 } // namespace
 
 void EscapePass::runOnCFG(CFG &Cfg) {
-  const auto &Blocks = Cfg.getBlocks();
-  size_t N = Blocks.size();
-  if (N == 0)
-    return;
-
-  std::unordered_map<const TurfBasicBlock *, size_t> index;
-  for (size_t i = 0; i < N; ++i)
-    index[Blocks[i].get()] = i;
-
-  TurfBasicBlock *Entry = Cfg.getEntryBlock();
-  size_t entryIdx = Entry ? index[Entry] : 0;
-
-  std::vector<ProvMap> IN(N), OUT(N);
-  // A block's OUT is meaningful only once the block has been computed from a
-  // real IN. The meet ("keep an entry where every predecessor agrees") then
-  // skips predecessors not yet reached, which is the top of this lattice.
-  // Meeting an uncomputed predecessor as an empty map instead, as this pass
-  // first did, is the same mistake NullabilityPass had (fixed in d896209): a
-  // loop header met its not-yet-processed back edge, came out empty, and the
-  // emptiness went round the loop for good. Every provenance became Unknown,
-  // which is never flagged, so `mut p: &N = &n; while ... { } return p;`
-  // returned a reference into a dead frame and compiled clean.
-  std::vector<bool> Reached(N, false);
-
-  // A block's statements with each `defer`'s statement where it runs, at the
-  // exits of its scope (CFGBuilder::emitDeferredRuns()); the `defer` itself,
-  // where it is written, does nothing yet.
-  auto computeOut = [&](size_t b, bool DoReport) {
-    ProvMap Cur = IN[b];
-    if (const ForEachExprAST *Loop = Blocks[b]->ForEachBound)
-      EscapeCheckVisitor(Cur, DoReport).bindForEach(*Loop);
-    for (ExprAST *Stmt : Blocks[b]->getStatementsWithDeferredRuns()) {
-      if (!Stmt || dynamic_cast<DeferExprAST *>(Stmt))
-        continue;
-      EscapeCheckVisitor V(Cur, DoReport);
-      const_cast<ExprAST *>(static_cast<const ExprAST *>(Stmt))->accept(V);
-    }
-    if (const ForEachExprAST *Loop = Blocks[b]->ForEachEntered)
-      EscapeCheckVisitor(Cur, DoReport).enterForEach(*Loop);
-    OUT[b] = std::move(Cur);
-  };
-
-  // ── Step 1: silent dataflow to a fixed point ──────────────────────────────
-  computeOut(entryIdx, /*DoReport=*/false);
-  Reached[entryIdx] = true;
-
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (size_t b = 0; b < N; ++b) {
-      if (b == entryIdx)
-        continue;
-
-      ProvMap newIN;
-      bool first = true;
-      for (size_t p = 0; p < N; ++p) {
-        if (!Reached[p])
-          continue;
-        for (auto *S : Blocks[p]->getAllSuccessors()) {
-          if (!index.count(S) || index.at(S) != b)
-            continue;
-          newIN = first ? OUT[p] : meetProv(newIN, OUT[p]);
-          first = false;
-        }
-      }
-      if (first)
-        continue; // no reached predecessor yet (or unreachable)
-
-      if (!Reached[b] || newIN != IN[b]) {
-        IN[b] = std::move(newIN);
-        computeOut(b, /*DoReport=*/false);
-        Reached[b] = true;
-        changed = true;
-      }
-    }
-  }
-
-  // ── Step 2: report, using the fixed-point IN sets ─────────────────────────
-  for (size_t b = 0; b < N; ++b)
-    computeOut(b, /*DoReport=*/true);
+  std::vector<TurfBasicBlock *> Blocks;
+  for (const auto &BB : Cfg.getBlocks())
+    Blocks.push_back(BB.get());
+  EscapeContext Ctx{Cfg, {}};
+  runEscapeDataflow(Ctx, Blocks, ProvMap(), /*Report=*/true, nullptr);
 }
 
 // ── The per-function flow sequence ──────────────────────────────────────────

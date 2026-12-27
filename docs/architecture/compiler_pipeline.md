@@ -772,7 +772,8 @@ LiveIn[B]  = Gen[B] union (LiveOut[B] - Kill[B])
 ```
 
 to a fixed point. What the pending `defer`s read is live at a `try`, which runs
-them when it fails. A body-declared variable that is never read anywhere is
+them when it fails, and in a condition whose `recover` block leaves. What a `for`'s
+step reads is live at the end of its body. A body-declared variable that is never read anywhere is
 `UnusedVariableWarning`. That test uses a separate `EverRead` set, because
 `Gen` records only upward-exposed reads and a declare-then-use inside one block
 is never upward-exposed. A write whose target is not live afterwards is

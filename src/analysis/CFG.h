@@ -292,6 +292,7 @@ public:
     return Blocks;
   }
 
+  const std::vector<std::unique_ptr<CFGRegion>> &getRegions() const { return Regions; }
   // The graph of the emitted code. Its entry is getEntryBlock()->FlowEntry
   // and its exit getExitBlock()->FlowEntry.
   const std::vector<std::unique_ptr<FlowBlock>> &getFlowBlocks() const { return FlowBlocks; }

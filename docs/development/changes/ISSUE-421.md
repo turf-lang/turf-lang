@@ -83,9 +83,8 @@ None
 
 ## Known pitfalls
 
-- An assignment nested in an expression still does not end what was proven of a
-  nullable variable (`q != null && (q = p) == null`). That is #420, with a `for`'s
-  step, which definite assignment does not read.
+- An assignment nested in an expression, and a `for`'s step, were left to
+  [ISSUE-420](ISSUE-420.md).
 
 ## Handbook impact
 

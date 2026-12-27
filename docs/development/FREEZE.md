@@ -165,6 +165,8 @@ otherwise each answer differently, producing an incoherent language.
   the `recover` block of a condition is a path like any other, and what a `defer`
   assigns is not assigned for the code after it. These compiled before 2.5.0 and
   read zero, or null through a `&T`.
+- **Clarified 2026-12-28 (#420).** A `for`'s `step` runs after the body: what it
+  reads must be assigned on every path to the end of the body.
 - The eager auto-default (Mechanism B) is **removed**. `T::default()` is the
   explicit replacement and already exists.
 - `immut`/`immutable` still require an initializer.
@@ -248,6 +250,11 @@ otherwise each answer differently, producing an incoherent language.
   proven before it is unproven there, as after any call. A `break` or `continue`
   in the `recover` block of a condition carries what holds at that point to where
   it goes. All three compiled before 2.5.0 and read through null.
+- **Amended 2026-12-28 (#420).** An assignment inside an expression ends what was
+  proven of the variable, from where it runs: `q != null && (q = p) == null` leaves
+  `q` unproven unless `p` is non-null. `for x in l` over a `&?` collection reads
+  through `l`, so `l` must be proven there (`E081`). The body may let go of it,
+  since the loop reads the variable once, on the way in.
 - `self` remains a raw `StructName*` internally and remains exempt. Do not
   change this.
 
@@ -507,6 +514,10 @@ request, not a session's own initiative. Full account:
   that handles the error itself (`recover`) does not count as storing it, unless
   its handler lets the error, or a reference unpacked from it, out. A `heap()`
   reference, or one the caller was itself given, is accepted.
+- **Clarified 2026-12-28 (#420).** The rule holds wherever a store runs: in a
+  `for`'s `step`, on each branch of a deferred statement, and in a `defer` run
+  because a `try` failed or because the `recover` block of a condition left, with
+  what its references point at there. These compiled before 2.5.0.
 
 ### 6.14 String indexing — FROZEN (FDN-004, 2026-09-28)
 

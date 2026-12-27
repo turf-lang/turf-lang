@@ -1,0 +1,232 @@
+// Shapes the null, escape and definite-assignment checks missed (#420): an
+// assignment inside an expression, a `for` over a nullable collection, the step
+// of a `for`, and a `defer` that runs because a `try` failed or because the
+// `recover` block of a condition leaves.
+import list::List;
+
+struct P { v: int, next: &?P }
+error E { Bad }
+fn fail(): !int { return E::Bad; }
+fn store(h: &P, p: &P): int {
+    h.next = p;
+    return 1;
+}
+fn both(b: bool, n: int): int { return n; }
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_in_a_condition(): void {
+    immut f = fn(p: &?P): int {
+        mut q: &?P = heap(P::default());
+        if q != null && (q = p) == null {
+            return q.v;
+        }
+        return 0;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_before_an_or(): void {
+    immut f = fn(p: &?P): bool {
+        mut q: &?P = heap(P::default());
+        if q == null {
+            return false;
+        }
+        return (q = p) != null || q.v == 1;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_in_an_earlier_argument(): void {
+    immut f = fn(p: &?P): int {
+        mut q: &?P = heap(P::default());
+        if q == null {
+            return 0;
+        }
+        return both((q = p) == null, q.v);
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_in_a_ternary(): void {
+    immut f = fn(p: &?P, b: bool): int {
+        mut q: &?P = heap(P::default());
+        if q == null {
+            return 0;
+        }
+        immut c: bool = (b give (q = p) == null otherwise false);
+        return q.v;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_in_a_compare_value(): void {
+    immut f = fn(p: &?P, n: int): int {
+        mut q: &?P = heap(P::default());
+        if q == null {
+            return 0;
+        }
+        immut c: bool = compare n { 1 => (q = p) == null, _ => false };
+        return q.v;
+    };
+}
+
+@test(compile_error, E081, "loop over `l`")
+fn rejects_for_over_a_nullable_list(): void {
+    immut f = fn(l: &?List<int>): int {
+        mut t: int = 0;
+        for x in l {
+            t += x;
+        }
+        return t;
+    };
+}
+
+@test(compile_error, E008, "use `q`")
+fn rejects_unset_variable_in_a_step(): void {
+    mut q: &P;
+    mut n: int = 0;
+    for i in 0..3 step i += q.v {
+        n++;
+    }
+}
+
+@test(compile_error, E086, "stored by `store`")
+fn rejects_local_stored_by_a_step(): void {
+    immut f = fn(h: &P): void {
+        mut n: P = P::default();
+        for i in 0..3 step i += store(h, &n) {
+            n.v++;
+        }
+    };
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_as_a_try_leaves(): void {
+    immut f = fn(h: &P): !int {
+        mut n: P = P::default();
+        mut q: &P = &n;
+        defer h.next = q;
+        immut r: int = try fail();
+        q = heap(n);
+        return r;
+    };
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_as_a_try_in_a_condition_leaves(): void {
+    immut f = fn(h: &P): !int {
+        mut n: P = P::default();
+        mut q: &P = &n;
+        defer h.next = q;
+        if (try fail()) == 1 {
+            n.v = 1;
+        }
+        q = heap(n);
+        return 1;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_assignment_before_the_try_that_leaves(): !void {
+    mut p: &?P = null;
+    immut z: &P = heap(P::default());
+    mut q: &?P = z;
+    mut t: int = 0;
+    if q == null {
+        return;
+    }
+    defer t = q.v;
+    immut r: int = both((q = p) == null, try fail());
+    q = z;
+    t = r;
+}
+
+@test(compile_error, E081, "loop over `l`")
+fn rejects_for_over_a_nullable_list_in_a_recover_block(): void {
+    immut f = fn(l: &?List<int>): int {
+        mut t: int = 0;
+        if (fail() recover run { for x in l { t += x; } return t; }) > 0 {
+            t = 1;
+        }
+        return t;
+    };
+}
+
+@test(compile_error, E008, "use `q`")
+fn rejects_unset_variable_in_a_step_in_a_recover_block(): void {
+    mut q: &P;
+    mut n: int = 0;
+    if (fail() recover run { for i in 0..3 step i += q.v { n++; } return; }) > 0 {
+        n = 1;
+    }
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_as_a_recover_block_returns(): void {
+    immut f = fn(h: &P): int {
+        mut n: P = P::default();
+        mut q: &P = &n;
+        defer h.next = q;
+        if (fail() recover run { return 1; }) > 0 {
+            n.v = 1;
+        }
+        q = heap(n);
+        return 2;
+    };
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_as_a_recover_block_breaks(): void {
+    immut f = fn(h: &P): void {
+        mut n: P = P::default();
+        for i in 0..2 {
+            mut q: &P = &n;
+            defer h.next = q;
+            if (fail() recover run { break; }) > 0 {
+                n.v = 1;
+            }
+            q = heap(n);
+        }
+    };
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_as_a_try_in_a_step_leaves(): void {
+    immut f = fn(h: &P): !int {
+        mut n: P = P::default();
+        mut q: &P = &n;
+        defer h.next = q;
+        for i in 0..3 step i += try fail() {
+            n.v++;
+        }
+        q = heap(n);
+        return 1;
+    };
+}
+
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_assigned_before_the_try_that_leaves(): void {
+    immut f = fn(h: &P): !int {
+        mut n: P = P::default();
+        mut q: &?P = heap(n);
+        defer h.next = q;
+        immut r: int = both((q = &n) == null, try fail());
+        q = heap(n);
+        return r;
+    };
+}
+
+// The `else` side still has the local.
+@test(compile_error, E086, "stored into a field")
+fn rejects_local_stored_on_one_side_of_a_deferred_if(): void {
+    immut f = fn(h: &P, b: bool): void {
+        mut n: P = P::default();
+        mut q: &P = &n;
+        defer if b {
+            q = heap(n);
+        } else {
+            h.next = q;
+        };
+        n.v = 1;
+    };
+}

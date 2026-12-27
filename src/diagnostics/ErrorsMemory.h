@@ -89,6 +89,24 @@ public:
     Category_ = SLM::ErrorCategory::MEMORY_ERROR;
   }
 
+  /// Selects the constructor for a collection a `for` goes through.
+  struct Iterated {};
+  /// `for x in l` with `l` a `&?List<T>`. @p Name is empty for a value that is
+  /// neither a variable nor a field path.
+  PossibleNullDereferenceError(SourceLocation Loc, Iterated, const std::string &Name,
+                               const std::string &TypeName)
+      : TurfError(Loc,
+                  Colors::BRIGHT_RED + "I cannot loop over " + (Name.empty() ? "this `" : "`") +
+                      Colors::CYAN + (Name.empty() ? TypeName : Name) + Colors::BRIGHT_RED +
+                      "`, which might be `null`" + (Name.empty() ? "." : " here.") +
+                      Colors::RESET,
+                  Name.empty() ? "Store it in a variable and check that: `mut r: " + TypeName +
+                                     " = ...; if r != null { for x in r { ... } }`."
+                               : "Add a null check first, for example `if " + Name +
+                                     " != null { ... }`, and loop only inside it.") {
+    Category_ = SLM::ErrorCategory::MEMORY_ERROR;
+  }
+
   /// A `&?T` value that is neither a variable nor a field path: `get().val`,
   /// `list[i].val`. Only a variable or a field path compared with `null` is
   /// ever narrowed (NullabilityPass, AN-4), so no check written around such
