@@ -638,11 +638,12 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
   // one still without a type is in a statement that was reported.
   if (Node.IsLambda && (SettledLambdas_.count(&Node) || hasOmittedTypes(Node)))
     return;
-  if (!TestAnnotation::isCompileErrorTest(Node)) {
+  if (!TestRegistry::isExpectedToFail(Node)) {
     checkFuncDef(Node);
     return;
   }
   const auto SavedReturns = ReturnTypeStack_;
+  const auto SavedFuncs = FuncStack_;
   const auto SavedNarrow = MachineNarrowStack_;
   const auto SavedLoopVars = LoopVarTypes_;
   const int SavedUnsafe = UnsafeDepth_;
@@ -664,6 +665,7 @@ void TypeChecker::visitFuncDef(FuncDefExprAST &Node) {
     if (!TestRegistry::lastErrorCaptured())
       throw;
     ReturnTypeStack_ = SavedReturns;
+    FuncStack_ = SavedFuncs;
     MachineNarrowStack_ = SavedNarrow;
     LoopVarTypes_ = SavedLoopVars;
     UnsafeDepth_ = SavedUnsafe;

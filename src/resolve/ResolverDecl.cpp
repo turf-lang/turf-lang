@@ -157,7 +157,7 @@ static void checkAnnotations(const ExternFuncDeclExprAST &Node) {
 // (TestBodyFailed). An error the registry did not take is an ordinary one
 // and unwinds as before.
 void Resolver::visitFuncDef(FuncDefExprAST &Node) {
-  if (!TestAnnotation::isCompileErrorTest(Node)) {
+  if (!TestRegistry::isExpectedToFail(Node)) {
     resolveFuncDef(Node);
     return;
   }

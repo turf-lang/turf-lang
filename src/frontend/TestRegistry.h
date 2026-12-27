@@ -28,7 +28,9 @@
 // The passes that take an error stop checking that test, as a compile stops
 // after the pass that rejected a program: the Resolver and the TypeChecker
 // recover around a compile_error test's own declaration and mark it
-// (FuncDefExprAST::TestBodyFailed), and code generation never emits one.
+// (Fact::TestBodyFailed), and code generation never emits one. A function value
+// written inside such a test is hoisted by the Parser and is treated the same
+// (isExpectedToFail()).
 
 #include "frontend/Lexer.h"
 #include "frontend/TestAnnotation.h"
@@ -89,6 +91,11 @@ void setMode(Mode M);
 /// Called by the Parser for every function carrying `@test`, in every file it
 /// parses. A file parsed twice registers once.
 void noteTest(const FuncDefExprAST &F);
+
+/// Whether @p F is a compile_error test or a function value written inside one,
+/// which the Parser hoists into a declaration of its own. Its errors are the
+/// test's, so they end only this declaration, and it is never emitted.
+bool isExpectedToFail(const FuncDefExprAST &F);
 
 /// Whether error @p D, about to be recorded, belongs to a compile_error test
 /// (see the file comment); if so it is kept with that test and the caller
