@@ -244,7 +244,9 @@ name anywhere (`o.next = null` may write the very node `h` refers to), an
 assignment to the variable the path starts from, or a write to a whole struct
 or an array element. After that, or where it was never tested, using it as a
 `&T` is `E082`, and reading through it is `E081`. Inside a `defer`, whose
-statement runs at the end of the scope, no earlier test counts. To keep a
+statement runs at the end of the scope, no earlier test of a field counts. A
+variable has to be proven at every way out of the scope after the `defer`. To be
+independent of both, test inside it: `defer if h.next != null { ... };`. To keep a
 checked value across a call, give it a name: `immut n: &Node = h.next;`.
 
 A `&T` converts to a `&?T` by itself. A reference never turns into the value

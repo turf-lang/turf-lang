@@ -99,7 +99,5 @@ note names.
 
 ## Known pitfalls
 
-`NarrowingVisitor` still has no method for a slice, and the statement of a
-`defer` is not checked for an unproven variable: `xs[0..p.v]` and
-`defer printline(p.v)` compile and fault on a null `p`. Fixing either rejects
-programs that compile today, which this issue's decision does not cover.
+A node `NarrowingVisitor` has no method for is not checked, and nothing says so.
+#418 closed the ones left here: a slice, a `for`'s step and a `defer`.

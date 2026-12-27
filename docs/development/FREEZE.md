@@ -227,6 +227,13 @@ otherwise each answer differently, producing an incoherent language.
   `b give p.v otherwise 0` read through a null `p`; it is `E081` from 2.5.0. A
   call in either value ends what was proven of a field, as it does anywhere
   else. `!x` proves what `x` does the other way round, in an `if` too.
+- **Amended 2026-12-27 (#418).** A slice's base and bounds and a `for`'s `step`
+  are checked like any other expression. A `defer`'s statement is checked where
+  it runs: at every exit of its block after it (the end, `return`, `break`,
+  `continue`, a `try` that fails), with what is proven of variables there, so
+  `defer p.keep(); if p == null { return; }` is `E081`. A test inside the deferred
+  statement counts inside it. What was proven of a field before still does not.
+  What a deferred statement assigns holds after its block.
 - `self` remains a raw `StructName*` internally and remains exempt. Do not
   change this.
 
