@@ -772,24 +772,22 @@ Value *FuncDefExprAST::codegen() {
   if (!flowChecked(getNodeID()))
     LintExpression(Body.get());
 
-  // OPT-002 (ARCHITECTURE_OVERHAUL.md §8, §17.3): a THROWAWAY, EARLY CFG,
-  // built and analyzed here purely so Codegen (about to run, right below)
-  // can consult its results while emitting THIS function's bounds/overflow
-  // checks. The "real" CFG build + full analysis suite a few dozen lines
-  // below (ValueRangePass::runOnCFG() included) necessarily runs AFTER
-  // Body->codegen() -- it needs the LLVM IR nowhere near ready yet -- which
-  // means its own constant-propagation results always arrive one compile
-  // too late to suppress anything: by the time it runs, every runtime
-  // check for this function is already baked into the IR. Building a
-  // second CFG from the same (not-yet-codegenned) Body AST costs a cheap
-  // AST walk, is thrown away immediately after, and is the only way this
-  // group's proofs can actually reach Codegen in time. ValueRangePass::
-  // markElidableChecks() never raises a diagnostic (see its own doc
-  // comment, ValueRange.cpp) -- the LATER runOnCFG() call remains the only
-  // place ArrayBoundsError fires, completely unaffected by this.
-  if (Body) {
-    auto ElisionCFG = CFGBuilder().buildCFG(Name, sem::returnTypePtr(*this), Body.get(), Loc, MangledName);
-    ValueRangePass().markElidableChecks(*ElisionCFG, ParamIDs);
+  // A function's CFG is built once. The phase before Codegen built it and
+  // recorded which runtime checks can never fire (OPT-002); for a function it
+  // left to Codegen that happens here, since the body about to be generated
+  // reads those facts, and the flow passes run on the same graph below.
+  CFG *FuncCFG = nullptr;
+  if (!flowChecked(getNodeID())) {
+    // Kept in GlobalCFGs, so it outlives an error the passes raise.
+    GlobalCFGs.push_back(CFGBuilder().buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this),
+                                               Body.get(), NameLoc.Line > 0 ? NameLoc : Loc,
+                                               MangledName));
+    FuncCFG = GlobalCFGs.back().get();
+    ValueRangePass().markElidableChecks(*FuncCFG);
+  } else if (malformedFlow(getNodeID())) {
+    // No graph could be built (a statement after a `return`), so no body can
+    // be generated either. The error is already reported.
+    throw RecoverUnwind{};
   }
 
   // Codegen the body -- or, for a kind-5 standard-library function
@@ -801,20 +799,11 @@ Value *FuncDefExprAST::codegen() {
   else
     Body->codegen();
 
-  // Build and analyze CFG for flow diagnostics, unless the phase before
-  // Codegen (runProgramFlowPasses(), F-S4a) already did.
-  if (Body && !flowChecked(getNodeID())) {
-    CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this), Body.get(),
-                                       NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
-
-    // Store CFG for later use (push before analyses so it survives raises)
-    GlobalCFGs.push_back(std::move(FuncCFG));
-
-    // Every flow check (missing return, definite assignment, E017/E018, ...),
-    // shared with the query facade (Analysis.h).
-    runFunctionFlowPasses(*GlobalCFGs.back(), Name, Loc, ParamIDs);
-  }
+  // Every flow check (missing return, definite assignment, E017/E018, ...),
+  // shared with the query facade (Analysis.h), unless the phase before
+  // Codegen (runProgramFlowPasses(), F-S4a) already ran them.
+  if (FuncCFG)
+    runFunctionFlowPasses(*FuncCFG, Name, Loc, ParamIDs);
 
   // Emit a return if the block has no terminator yet.
   // IMPORTANT: ReturnExprAST::codegen() leaves the builder pointing at a

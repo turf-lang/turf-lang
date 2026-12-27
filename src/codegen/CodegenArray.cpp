@@ -709,9 +709,8 @@ Value *ArrayAccessExprAST::codegenLValue() {
         return nullptr;
       IndexVal = ConstantInt::get(Type::getInt64Ty(*TheContext), *Folded);
     } else if (!provenInBounds(getNodeID())) {
-      // OPT-002: provenInBounds() (AnalysisFacts) is filled by ValueRangePass::markElidableChecks()
-      // (ValueRange.cpp), which runs on a throwaway CFG BEFORE Body->codegen()
-      // -- see that call site's own comment (CodegenFunc.cpp). F-OPT-2
+      // OPT-002: provenInBounds() (AnalysisFacts) is filled by ValueRangePass
+      // (ValueRange.cpp) before the body is generated. F-OPT-2
       // (ARCHITECTURE_OVERHAUL.md §17.3): removal by proof only, independent
       // of `-O` level -- this is not gated on any optimization flag.
       IndexVal = EmitRuntimeBoundsCheck(

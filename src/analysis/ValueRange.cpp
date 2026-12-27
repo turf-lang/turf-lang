@@ -356,7 +356,7 @@ static std::vector<ConstMap> solveConstants(const CFG &Cfg, const TrackedVars &T
 // ─── NM-2: intervals ───────────────────────────────────────────────────────
 // (TDP-2-002, issue #348). A second dataflow over the same CFG and the same
 // TrackedVars, keeping a closed interval [Lo, Hi] for each Ranged variable
-// instead of one constant. It is what check elision (markElidableChecks),
+// instead of one constant. It is what check elision (recordElidableChecks),
 // E181 and AN-3 (b) read; E001 keeps the constant dataflow above, so no
 // program is rejected on a range.
 //
@@ -1231,6 +1231,9 @@ static void reportUnreachableBaseCase(const CFG &Cfg, const RangeSolution &RS) {
   }
 }
 
+// Records the checks RS proves can never fire (check elision, below).
+static void recordElidableChecks(CFG &Cfg, const RangeSolution &RS, const TrackedVars &TV);
+
 void ValueRangePass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*InitialAssigned*/) {
   // InitialAssigned (parameter SymbolIDs from the codegen-time SymbolTable)
   // is intentionally unused: the constant dataflow never tracks a
@@ -1254,15 +1257,13 @@ void ValueRangePass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*InitialA
   }
   reportUnreachableBaseCase(Cfg, RS);
   reportEndlessLoops(Cfg, RS, TV);
+  recordElidableChecks(Cfg, RS, TV);
 }
 
-// ─── OPT-002: check-elision pre-pass ───────────────────────────────────────
+// ─── OPT-002: check elision ────────────────────────────────────────────────
 // (ARCHITECTURE_OVERHAUL.md §8 OPT-002, DESIGN_NOTES.md §1 "Bounds Check
-// Elimination"). markElidableChecks() runs the same dataflow as runOnCFG() on
-// a throwaway CFG built BEFORE Body->codegen() -- see that call site's own
-// comment (CodegenFunc.cpp) for why runOnCFG(), which only ever runs AFTER
-// Body->codegen(), cannot be reused for this: its results would describe
-// checks Codegen has already emitted.
+// Elimination"). The nodes whose check can never fire, from the same solved
+// ranges runOnCFG() reports from, recorded before the body is generated.
 
 // Whether checked `op` (`+`/`-`/`*`) gives an `int` for every pair of
 // operands in L x R: the extreme results are at the corners.
@@ -1297,7 +1298,7 @@ static bool negProvablySafe(const Range &V) {
 }
 
 namespace {
-// What markElidableChecks() proved in the function being marked, printed
+// What recordElidableChecks() proved in the function being marked, printed
 // with TURF_ELISION_STATS=1 (BENCHMARKS.md counts them over the corpus).
 struct ElisionStats {
   unsigned long Overflow = 0, Bounds = 0;
@@ -1423,20 +1424,17 @@ static void markNode(ExprAST *N, const RangeMap &Cur, const TrackedVars &TV,
   }
 }
 
-void ValueRangePass::markElidableChecks(CFG &Cfg,
-                                        const std::vector<SymbolID> & /*InitialAssigned*/) {
-  const auto &Blocks = Cfg.getBlocks();
-  if (Blocks.empty()) return;
+static void recordElidableChecks(CFG &Cfg, const RangeSolution &RS, const TrackedVars &TV) {
   // TURF_NO_ELISION=1 keeps every check: the differential fuzz
   // (scripts/dev/fuzz/elision_diff.py) compares a program built with and
   // without, since a wrong range would silently drop a needed check.
-  if (std::getenv("TURF_NO_ELISION") || !Facts()) return;
-  TrackedVars TV = computeTrackedVars(Cfg);
-  // Converge first, then mark in one walk per block from the converged IN[],
-  // so every mark comes from dataflow state proven on EVERY path, never a
-  // not-yet-converged intermediate estimate. A block the analysis never
-  // reaches is walked with nothing known, which proves only literals.
-  RangeSolution RS = solveRanges(Cfg, TV);
+  if (Cfg.ElidableChecksRecorded || std::getenv("TURF_NO_ELISION") || !Facts()) return;
+  Cfg.ElidableChecksRecorded = true;
+  // One walk per block from the converged IN[], so every mark comes from
+  // dataflow state proven on EVERY path, never a not-yet-converged
+  // intermediate estimate. A block the analysis never reaches is walked with
+  // nothing known, which proves only literals.
+  const auto &Blocks = Cfg.getBlocks();
   RangeEval Ev(TV);
   Stats = {};
   for (size_t i = 0; i < Blocks.size(); ++i) {
@@ -1449,4 +1447,10 @@ void ValueRangePass::markElidableChecks(CFG &Cfg,
   if (std::getenv("TURF_ELISION_STATS"))
     std::fprintf(stderr, "[elision] %s overflow=%lu bounds=%lu\n",
                  Cfg.getFunctionName().c_str(), Stats.Overflow, Stats.Bounds);
+}
+
+void ValueRangePass::markElidableChecks(CFG &Cfg) {
+  if (Cfg.getBlocks().empty() || !Facts()) return;
+  TrackedVars TV = computeTrackedVars(Cfg);
+  recordElidableChecks(Cfg, solveRanges(Cfg, TV), TV);
 }

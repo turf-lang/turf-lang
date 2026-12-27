@@ -150,6 +150,10 @@ private:
   BlockID NextID;             // Next available block ID
 
 public:
+  // Whether the value-range analysis already recorded which of this
+  // function's checks can never fire (ValueRangePass).
+  bool ElidableChecksRecorded = false;
+
   // FuncLoc defaults to {0, 0} (not left uninitialized): SourceLocation is a
   // plain aggregate with no default member initializers, so before this
   // explicit default, a CFG built via the single-arg constructor (still
