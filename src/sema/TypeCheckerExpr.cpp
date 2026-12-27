@@ -1084,7 +1084,7 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
       // ResolvedSymbol to hang the check above off of.
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
+          .withRelated(constantLocation(*sem::resolvedConstant(*LHSVar)),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1323,7 +1323,7 @@ void TypeChecker::visitCompoundAssignment(CompoundAssignmentExprAST &Node) {
     } else if (sem::resolvedConstant(*LHSVar)) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
+          .withRelated(constantLocation(*sem::resolvedConstant(*LHSVar)),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();
@@ -1494,7 +1494,7 @@ void TypeChecker::visitPostfixExpr(PostfixExprAST &Node) {
     } else if (sem::resolvedConstant(*LHSVar)) {
 #ifndef TYPECHECKER_NO_ERRORS
       ImmutableAssignmentError(SpanLabels::spanOf(LHSVar, Node.getLoc()), LHSVar->getName())
-          .withRelated(toSourceLocation(sem::resolvedConstant(*LHSVar)->DeclLoc),
+          .withRelated(constantLocation(*sem::resolvedConstant(*LHSVar)),
                        "declared immutable here")
           .withHint(constantHint(LHSVar->getName()))
           .raise();

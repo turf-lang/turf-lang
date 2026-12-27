@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E060
+// EXPECT-DIAG: declared immutable here · pub_immut_constants_module.tr:
+// The note is at the constant's declaration, so it names the module's file, not
+// this one (#415).
+import pub_immut_constants_module::LIMIT;
+
+fn main(): int {
+    LIMIT = 10;
+    return 0;
+}

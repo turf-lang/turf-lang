@@ -604,7 +604,7 @@ void TypeChecker::checkSliceWrites() {
     ImmutableAssignmentError(P.Loc, P.ArrayName)
         .withRelated(toSourceLocation(P.Array->DeclLoc), "declared immutable here")
         .withMutableDeclarationFix(toSourceLocation(P.Array->DeclLoc))
-        .withRelated(toSourceLocation(P.Callee->DeclLoc),
+        .withRelated(candidateLocation(*P.Callee),
                      "`" + P.Callee->BaseName +
                          "` changes it through a slice of one of its arrays")
         .raise();
@@ -618,7 +618,7 @@ void TypeChecker::checkSliceWrites() {
     const auto &Param = P.Callee->Params[P.ParamIdx];
     std::vector<RelatedLocation> Related;
     Related.push_back({toSourceLocation(P.Array->DeclLoc), "declared immutable here"});
-    Related.push_back({toSourceLocation(P.Callee->DeclLoc),
+    Related.push_back({candidateLocation(*P.Callee),
                        "`" + P.Callee->BaseName + "` changes its parameter `" +
                            Param.Name + "`"});
     reportError(P.Loc, ErrCode::ImmutableArrayWrittenThroughSlice,

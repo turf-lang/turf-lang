@@ -31,4 +31,17 @@ Passing `&n` to a function that stores it counts too, when the object it is stor
 
 Write `keep(h, heap(n));` instead.
 
+The same goes for a function that puts the reference in an error or an enum it builds, because that value can travel anywhere:
+
+    error E { Bad(n: &Node) }
+
+    fn check(n: &Node): !int { return E::Bad(n); }
+
+    fn load(): !int {
+        mut n: Node = Node::default();
+        return try check(&n);      // the error would carry &n out of load()
+    }
+
+Write `check(heap(n))`, or put the value itself in the error (`Bad(n: Node)`).
+
 A reference you *received* as a parameter is fine to return or store -- it already outlives this function. Only references into this function's own locals are the problem.

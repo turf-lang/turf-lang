@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E060
+// EXPECT-DIAG: changes it through a slice of one of its arrays · array_writer_module.tr:9:
+// EXPECT-FIX: replace 'immut' with 'mut'
+// The note is at a line of the module that declares `wipe`, so it names that
+// file. It named this one, with the module's line number (#415).
+import array_writer_module::Grid;
+
+fn main(): int {
+    immut g: Grid = Grid::default();
+    g.wipe();
+    return 0;
+}

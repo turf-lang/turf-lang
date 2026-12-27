@@ -30,6 +30,7 @@ FIX:
   when the block ends: if the block later assigns `b`, move the use out of
   the `defer`. If the value can never be null, declare it
   `&Box` (no `?`) and no check is needed.
+  In a ternary, test in the condition: `b != null give b.val otherwise 0`.
 
   A variable or a field reached from one (`n.next`, `n.next.next`) can be
   checked. A check on a field lasts until the next function or method call

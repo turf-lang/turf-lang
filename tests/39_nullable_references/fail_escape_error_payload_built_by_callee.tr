@@ -1,0 +1,30 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be stored by `mk` in an error payload
+// EXPECT-DIAG: stored here
+// The payload `mk` builds travels out of `bad` with the error, so `&n` in it
+// would point into a frame that is gone when `main` reads it: the same escape as
+// `return E::Bad(&n);` written in `bad` (#415).
+struct N { val: int }
+error E { Bad(p: &N), Other }
+
+fn mk(p: &N): !int { return E::Bad(p); }
+
+fn bad(): !int {
+    mut n: N = N::default();
+    n.val = 42;
+    return try mk(&n);
+}
+
+fn main(): int {
+    mut v: int = bad() recover as err run {
+        compare err {
+            matches E::Bad(p):
+            printline(p.val);
+            done
+            otherwise:
+            printline(0);
+        }
+        return 0;
+    };
+    return v;
+}

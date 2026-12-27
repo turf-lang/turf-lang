@@ -86,6 +86,8 @@ fn main(): int {
 medium
 ```
 
+Each value is checked with what the condition proves, so `p != null give p.v otherwise 0` needs no other null test ([null checks](memory_and_safety.md)).
+
 The ternary has the lowest precedence of any expression, lower even than assignment. It works directly as an initializer (above), but in a plain assignment wrap it in parentheses, or the assignment is taken as part of the condition (`n = n == 0 give 5 otherwise 6;` is a type mismatch, E066):
 
 ```turflang
