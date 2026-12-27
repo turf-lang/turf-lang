@@ -885,10 +885,10 @@ missing return.
   call through an unproven `&?T` and E082 for an unproven `to &T` cast. The
   dataflow runs silently to a fixed point first and reports only afterwards, so an
   unconverged set never produces a user-facing diagnostic. A `recover run { }`
-  block is analysed with its own entry set. A deferred statement is evaluated at
-  its scope's exits (`getStatementsWithDeferredRuns()`), and at each statement
-  with a `try`, which has no edge (`getTryExit()`). One with blocks of its own
-  gets a CFG (`buildRegionCFG()`).
+  block in a condition is a region of the same CFG (`CFG::regionOf()`), analysed
+  with its own entry set. A deferred statement is evaluated at its scope's exits
+  (`getStatementsWithDeferredRuns()`), and at each statement with a `try`, which
+  has no edge there (`getTryExit()`). One with blocks of its own is a region too.
 - **Generics**: `TypeWalk::substitute()` as in 2.4.
 - **Codegen**: nothing (2.6).
 

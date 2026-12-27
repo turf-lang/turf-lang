@@ -660,8 +660,8 @@ document calls for.
 - Results travel back to Codegen by **mutating AST flags**:
   `ValueRangePass::markElidableChecks()` sets `ProvenNoOverflow` and
   `ProvenInBounds`, and Codegen reads them to emit `nsw` arithmetic or skip a
-  bounds check. A second CFG is built for that pass (the Simplification
-  document's evidence for the idea).
+  bounds check. A second CFG was built for that pass until F-S4b (the
+  Simplification document's evidence for the idea).
 - Codegen then **re-walks the original AST**, re-deriving what each operator
   and conversion means (the pattern Simplification §4.2 calls "Codegen
   re-discovering language semantics").
@@ -676,7 +676,7 @@ minor and keeps `test_runner.sh` green.
 | Stage | What changes | Unlocks | Gate |
 |---|---|---|---|
 | **F-S4a — analysis leaves Codegen** | `runFunctionFlowPasses()` (already callable without Codegen through the query facade) runs as its own whole-program phase **before** Codegen. Its results go into a side table keyed by node id (`AnalysisFacts`: proven-no-overflow, proven-in-bounds, escape provenance), not into AST flags. **Shipped in 2.3.0 (issue #357).** | `--check` without Codegen; the call graph AN-3(a) needs; interprocedural passes (F-5); deterministic diagnostic order independent of code-generation order (allowed by D-6). | Emitted LLVM is byte-identical on the whole corpus; diagnostic *codes* identical. |
-| **F-S4b — one CFG, built once** | The CFG that analysis builds is the only one: OPT-002's second CFG is deleted. Expression-level control flow (`&&`, `||`, `try`, `matches`-expression, `recover`) gets real blocks. | A CFG that agrees with what runs, so a fact proven on it is true of the emitted code. | Same as F-S4a, plus the flow-pass test areas unchanged. |
+| **F-S4b — one CFG, built once** | The CFG that analysis builds is the only one: OPT-002's second CFG is deleted. Expression-level control flow (`&&`, `||`, `try`, `matches`-expression, `recover`) gets real blocks. **Shipped in 2.5.0 (issue #408).** | A CFG that agrees with what runs, so a fact proven on it is true of the emitted code. | Same as F-S4a, plus the flow-pass test areas unchanged. |
 | **F-S4c — TIR** | A typed, per-function IR of basic blocks of instructions: loads and stores, calls, conversions with their source and target types, operator **identity** (`IntAddChecked`, `IntAddNoOverflow`, `DoubleAdd`), `CheckIndex`, `Panic(location)`, `Alloc(descriptor)`, `DeferRun`, `Return`. Checks are **instructions**, so "elide this check" means "delete this instruction, justified by the fact table". | The place INV-OPT-2 is enforced structurally; NM-2's range proofs and NM-3's wrapping operations become instruction kinds; F-1 phase 4 (stack-allocated non-escaping closure environments) and bounds-check hoisting have somewhere to live. | A TIR verifier (typed operands, every block terminated, every check dominates its use) runs under `TURF_GC_STRESS` CI. |
 | **F-S4d — Codegen from TIR, function by function** | Lowering AST (+ SemanticModel from F-S3) → TIR, and TIR → LLVM, for a growing subset (straight-line integer code first, then control flow, then calls, then `defer`/`try`). Functions outside the subset still use the AST path. | Codegen stops re-deriving semantics; struct layout becomes a property of the module (the TIR module's type table), which is how the double-parse pre-pass (D19) goes away. | **Differential test:** for every function lowered via TIR, the LLVM it emits equals what the AST path emits for it (identical text, or equal after normalization), at `-O0` and `-O2`; `-g` debug locations and `@caller_location` panic text preserved instruction by instruction. |
 | **F-S4e — retire the AST path** | The AST code generator and the pre-pass are deleted; F-S5 can then split the frontend from LLVM. | Dependency layering; a compile that does not need LLVM headers up to TIR. | Full suite, fuzz, GC-stress + ASan, benchmark floor. |
