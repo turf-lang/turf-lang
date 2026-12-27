@@ -1,0 +1,98 @@
+// A variable assigned on one path only (#421): one side of `&&` or `||`, one value of
+// a ternary or a `compare`, the value a `recover` falls back to, code a `break` in a
+// condition skips, and a `defer`, which has not run yet.
+struct P { v: int }
+error E { Bad }
+fn is(n: int): bool { return n > 0; }
+fn fail(): !int { return E::Bad; }
+
+@test(compile_error, E008, "`y`")
+fn rejects_and_statement(): void {
+    immut f = fn(a: bool): int {
+        mut y: int;
+        a && is(y = 5);
+        return y;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_or_statement(): void {
+    immut f = fn(a: bool): int {
+        mut y: int;
+        a || is(y = 5);
+        return y;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_reference_set_in_and(): void {
+    immut f = fn(a: bool, p: &P): int {
+        mut y: &P;
+        mut z: bool = a && is((y = p).v);
+        if z {
+            return 1;
+        }
+        return y.v;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_one_value_of_a_ternary(): void {
+    immut f = fn(a: bool): int {
+        mut y: int;
+        mut z: int = a give (y = 5) otherwise 0;
+        return y + z;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_one_arm_of_a_compare_value(): void {
+    immut f = fn(i: int): int {
+        mut y: int;
+        mut z: int = compare i { 0 => (y = 1), _ => 3 };
+        return y + z;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_else_of_a_condition(): void {
+    immut f = fn(a: bool): int {
+        mut y: int;
+        if a && is(y = 5) {
+            return 1;
+        }
+        return y;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_fallback_value(): void {
+    immut f = fn(): int {
+        mut y: int;
+        mut z: int = fail() recover produce (y = 2);
+        return y + z;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_break_in_a_condition(): void {
+    immut f = fn(): int {
+        mut y: int;
+        do {
+            if (fail() recover run { break; }) > 0 {
+                return 1;
+            }
+            y = 1;
+        } while y < 1;
+        return y;
+    };
+}
+
+@test(compile_error, E008, "`y`")
+fn rejects_only_in_a_defer(): void {
+    immut f = fn(): int {
+        mut y: int;
+        defer y = 5;
+        return y;
+    };
+}

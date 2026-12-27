@@ -1,0 +1,85 @@
+// The accepted side of null_check_on_another_path_rejected.tr (#421).
+import test;
+
+struct P { v: int, next: &?P }
+error E { Bad }
+fn yes(): bool { return true; }
+fn fail(): !int { return E::Bad; }
+fn cut(p: &P): !int { p.next = null; return E::Bad; }
+fn after(p: &P): !&?P { if p.next == null { return E::Bad; } return p.next; }
+
+// A condition that is a statement takes nothing away either.
+fn proven_before(p: &?P): int {
+    if p == null {
+        return 0;
+    }
+    p != null && yes();
+    return p.v;
+}
+// The local is not the field the call clears.
+fn local_copy(p: &P): int {
+    if p.next != null {
+        immut n: &P = p.next;
+        return cut(p) recover run {
+            return n.v;
+        };
+    }
+    return 0;
+}
+fn tested_in_the_block(p: &P): int {
+    return fail() recover run {
+        if p.next != null {
+            return p.next.v;
+        }
+        return -1;
+    };
+}
+// The result is not assigned when the call fails.
+fn last(q: &P): int {
+    mut p: &?P = q;
+    while p != null {
+        p = (after(p) recover run {
+            return p.v;
+        });
+    }
+    return -1;
+}
+fn break_keeps_it(q: &P): int {
+    mut p: &?P = q;
+    for i in 0..3 {
+        if (fail() recover run { break; }) > 0 {
+            yes();
+        }
+    }
+    return p.v;
+}
+fn checked_after_the_loop(q: &P): int {
+    mut p: &?P = q;
+    for i in 0..3 {
+        if (fail() recover run { p = null; break; }) > 0 {
+            yes();
+        }
+    }
+    if p == null {
+        return -2;
+    }
+    return p.v;
+}
+
+fn main(): int {
+    mut b: P = P::default();
+    b.v = 2;
+    mut a: P = P::default();
+    a.v = 1;
+    a.next = &b;
+    test::assert(proven_before(&a) == 1, "proven before");
+    test::assert(proven_before(null) == 0, "proven before, null");
+    test::assert(tested_in_the_block(&a) == 2, "tested in the block");
+    test::assert(tested_in_the_block(&b) == -1, "tested in the block, null");
+    test::assert(last(&a) == 2, "last");
+    test::assert(local_copy(&a) == 2, "local copy");
+    test::assert(a.next == null, "the call cleared the field");
+    test::assert(break_keeps_it(&a) == 1, "break");
+    test::assert(checked_after_the_loop(&a) == -2, "checked after the loop");
+    return 0;
+}

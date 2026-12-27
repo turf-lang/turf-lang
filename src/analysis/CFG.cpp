@@ -77,7 +77,7 @@ void CFG::computeReachability() {
     TurfBasicBlock *Current = Worklist.front();
     Worklist.pop();
 
-    for (TurfBasicBlock *Successor : Current->getSuccessors()) {
+    for (TurfBasicBlock *Successor : Current->getAllSuccessors()) {
       if (!Successor->isReachable()) {
         Successor->setReachable(true);
         Worklist.push(Successor);
@@ -194,7 +194,7 @@ bool CFG::hasUnbreakableLoop() const {
     Stack.push_back(V);
     OnStack[V] = true;
 
-    for (TurfBasicBlock *W : V->getSuccessors()) {
+    for (TurfBasicBlock *W : V->getAllSuccessors()) {
       if (Found || !W || !W->isReachable())
         continue;
       if (!DiscIdx.count(W)) {
@@ -221,7 +221,7 @@ bool CFG::hasUnbreakableLoop() const {
       if (SCC.size() == 1) {
         TurfBasicBlock *Sole = *SCC.begin();
         bool SelfLoop = false;
-        for (TurfBasicBlock *S : Sole->getSuccessors())
+        for (TurfBasicBlock *S : Sole->getAllSuccessors())
           if (S == Sole) {
             SelfLoop = true;
             break;
@@ -233,7 +233,7 @@ bool CFG::hasUnbreakableLoop() const {
       // Check whether the SCC has any exit edge to a block outside itself.
       // If it does, the loop has a reachable exit path and is not unbreakable.
       for (TurfBasicBlock *BB : SCC) {
-        for (TurfBasicBlock *S : BB->getSuccessors()) {
+        for (TurfBasicBlock *S : BB->getAllSuccessors()) {
           if (S && S->isReachable() && !SCC.count(S))
             return; // exit edge found — loop can terminate
         }
@@ -252,102 +252,56 @@ bool CFG::hasUnbreakableLoop() const {
   return false;
 }
 
-// Whether a statement of BB holds a FuncCallExprAST for which IsTarget is
-// true, looking through the expression shapes a call can sit in.
-static bool blockCallsAny(const TurfBasicBlock *BB,
-                          const std::function<bool(const FuncCallExprAST *)> &IsTarget) {
-  for (const ExprAST *Stmt : BB->getStatements()) {
-    std::function<bool(const ExprAST *)> scan = [&](const ExprAST *E) -> bool {
-      if (!E) return false;
-      if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(E)) {
-        if (IsTarget(Call)) return true;
-        for (const auto &Arg : Call->getArgs())
-          if (scan(Arg.get())) return true;
-      }
-      if (const auto *B = dynamic_cast<const BinaryExprAST *>(E))
-        return scan(B->getLHS()) || scan(B->getRHS());
-      if (const auto *U = dynamic_cast<const UnaryExprAST *>(E))
-        return scan(U->getOperand());
-      if (const auto *T = dynamic_cast<const TryExprAST *>(E))
-        return scan(T->getOperand());
-      if (const auto *R = dynamic_cast<const ReturnExprAST *>(E))
-        return scan(R->getVal());
-      if (const auto *V = dynamic_cast<const VarDeclExprAST *>(E))
-        return scan(V->getInitializer());
-      if (const auto *A = dynamic_cast<const AssignmentExprAST *>(E))
-        return scan(A->getLHS()) || scan(A->getRHS());
-      return false;
-    };
-    if (scan(Stmt)) return true;
+namespace {
+
+using CallTest = std::function<bool(const FuncCallExprAST *)>;
+
+// Whether E holds a call IsTarget is true for, looking through the expression
+// shapes a call can sit in. A part Skip is true for is not entered.
+bool callsAny(const ExprAST *E, const CallTest &IsTarget,
+              const std::function<bool(const ExprAST *)> &Skip = nullptr) {
+  const auto Part = [&](const ExprAST *P) {
+    return P && !(Skip && Skip(P)) && callsAny(P, IsTarget, Skip);
+  };
+  if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(E)) {
+    if (IsTarget(Call)) return true;
+    for (const auto &Arg : Call->getArgs()) // foo(foo(x))
+      if (Part(Arg.get())) return true;
+    return false;
   }
+  if (const auto *B = dynamic_cast<const BinaryExprAST *>(E))
+    return Part(B->getLHS()) || Part(B->getRHS());
+  if (const auto *U = dynamic_cast<const UnaryExprAST *>(E))
+    return Part(U->getOperand());
+  if (const auto *T = dynamic_cast<const TryExprAST *>(E))
+    return Part(T->getOperand()); // LEC-004: `return try f(n - 1);` calls f
+  if (const auto *R = dynamic_cast<const ReturnExprAST *>(E))
+    return Part(R->getVal());
+  if (const auto *V = dynamic_cast<const VarDeclExprAST *>(E))
+    return Part(V->getInitializer());
+  if (const auto *A = dynamic_cast<const AssignmentExprAST *>(E))
+    return Part(A->getLHS()) || Part(A->getRHS());
   return false;
 }
 
-// Helper (file-scope, anonymous namespace): returns true if the given block
-// contains at least one direct call to the function identified by
-// (FuncName, MangledFuncName). When MangledFuncName is non-empty and the
-// call has a ResolvedCallTarget, identity is decided by mangled name
-// (mangledName() encodes the parameter types, so it uniquely identifies one
-// overload) -- NOT by FuncName alone, which two different overloads of the
-// same base name (e.g. `assert(cond)` and `assert(cond, msg)`) both share.
-// Comparing only by base name previously made `assert(cond: bool) { return
-// assert(cond, msg); }` look like infinite self-recursion, when it's really
-// a call to a completely different, non-recursive sibling overload — the
-// exact delegation-to-a-wider-overload shape io.tr's print/printline never
-// happens to use, but a minimal assert() library naturally does.
-static bool blockContainsSelfCall(const TurfBasicBlock *BB,
-                                  const std::string &FuncName,
-                                  const std::string &MangledFuncName) {
-  for (const ExprAST *Stmt : BB->getStatements()) {
-    // Walk the statement tree looking for FuncCallExprAST nodes whose
-    // resolved target matches FuncName.
-    std::function<bool(const ExprAST *)> scan = [&](const ExprAST *E) -> bool {
-      if (!E) return false;
-      if (const auto *Call = dynamic_cast<const FuncCallExprAST *>(E)) {
-        // Primary: use ResolvedCallTarget (set by TypeChecker). Prefer
-        // mangled-name identity when we have one to compare against;
-        // otherwise fall back to the old base-name-only comparison (still
-        // correct for any non-overloaded function, and preserves behavior
-        // for any caller that didn't supply a mangled name). Whichever
-        // branch runs, ResolvedCallTarget is authoritative -- this call is
-        // NOT allowed to fall through to the bare-name fallback below, or a
-        // resolved call to a different overload (the exact case this whole
-        // function exists to get right) would still get caught by that
-        // fallback's bare name check and produce the same false positive
-        // all over again.
-        bool IsSelfCall = false;
-        if (sem::resolvedCallTarget(*Call)) {
-          IsSelfCall = !MangledFuncName.empty()
-              ? (sem::resolvedCallTarget(*Call)->mangledName() == MangledFuncName)
-              : (sem::resolvedCallTarget(*Call)->BaseName == FuncName);
-        } else if (const auto *Var =
-                       dynamic_cast<const VariableExprAST *>(Call->getCallee())) {
-          // Fallback: no resolved target at all -- match by bare callee name.
-          IsSelfCall = (Var->getName() == FuncName);
-        }
-        if (IsSelfCall) return true;
-        // Also check args for nested self-calls (e.g. foo(foo(x)))
-        for (const auto &Arg : Call->getArgs())
-          if (scan(Arg.get())) return true;
-      }
-      // Recurse into binary/unary/return/vardecl/assignment nodes
-      if (const auto *B = dynamic_cast<const BinaryExprAST *>(E))
-        return scan(B->getLHS()) || scan(B->getRHS());
-      if (const auto *U = dynamic_cast<const UnaryExprAST *>(E))
-        return scan(U->getOperand());
-      if (const auto *T = dynamic_cast<const TryExprAST *>(E))
-        return scan(T->getOperand()); // LEC-004: `return try f(n - 1);` calls f
-      if (const auto *R = dynamic_cast<const ReturnExprAST *>(E))
-        return scan(R->getVal());
-      if (const auto *V = dynamic_cast<const VarDeclExprAST *>(E))
-        return scan(V->getInitializer());
-      if (const auto *A = dynamic_cast<const AssignmentExprAST *>(E))
-        return scan(A->getLHS()) || scan(A->getRHS());
-      return false;
-    };
-    if (scan(Stmt)) return true;
-  }
-  return false;
+bool blockCallsAny(const TurfBasicBlock *BB, const CallTest &IsTarget) {
+  const auto &Stmts = BB->getStatements();
+  return std::any_of(Stmts.begin(), Stmts.end(),
+                     [&](const ExprAST *Stmt) { return callsAny(Stmt, IsTarget); });
+}
+
+} // namespace
+
+// Whether a call is one to this function itself. The resolved target decides,
+// by mangled name when there is one: it encodes the parameter types, so
+// `assert(cond)` calling `assert(cond, msg)` is not a self call. Only a call
+// with no resolved target is matched by its bare name.
+bool CFG::isSelfCall(const FuncCallExprAST *Call) const {
+  if (const auto &Target = sem::resolvedCallTarget(*Call))
+    return MangledFunctionName.empty() ? Target->BaseName == FunctionName
+                                       : Target->mangledName() == MangledFunctionName;
+  const auto *Var = dynamic_cast<const VariableExprAST *>(Call->getCallee());
+  return Var && Var->getName() == FunctionName;
 }
 
 // CFG Phase 2 (Issue #186): Returns true when every path from EntryBlock
@@ -362,28 +316,19 @@ static bool blockContainsSelfCall(const TurfBasicBlock *BB,
 // multiple paths with different `hasSelfCall` prefix states — instead we use
 // a per-path `OnPath` set.
 bool CFG::allPathsRecurse() const {
-  if (!EntryBlock || !ExitBlock) return false;
+  return allPathsRecurseWithout({});
+}
 
-  // Pre-compute which blocks contain a self-call.
-  std::unordered_set<const TurfBasicBlock *> SelfCallBlocks;
-  for (const auto &BB : Blocks) {
-    if (blockContainsSelfCall(BB.get(), FunctionName, MangledFunctionName))
-      SelfCallBlocks.insert(BB.get());
-  }
-  return allPathsThrough(SelfCallBlocks);
+bool CFG::allPathsRecurseWithout(const std::set<Edge> &Dead) const {
+  return allPathsCall([this](const FuncCallExprAST *Call) { return isSelfCall(Call); }, Dead);
 }
 
 std::unordered_set<const TurfBasicBlock *> CFG::selfCallBlocks() const {
   std::unordered_set<const TurfBasicBlock *> Out;
   for (const auto &BB : Blocks)
-    if (blockContainsSelfCall(BB.get(), FunctionName, MangledFunctionName))
+    if (blockCallsAny(BB.get(), [this](const FuncCallExprAST *Call) { return isSelfCall(Call); }))
       Out.insert(BB.get());
   return Out;
-}
-
-bool CFG::allPathsRecurseWithout(const std::set<Edge> &Dead) const {
-  if (!EntryBlock || !ExitBlock) return false;
-  return allPathsThrough(selfCallBlocks(), Dead);
 }
 
 std::unordered_set<const TurfBasicBlock *> CFG::blocksReachingExitWithoutSelfCall() const {
@@ -414,15 +359,44 @@ std::vector<std::string> CFG::calledFunctions() const {
 }
 
 bool CFG::allPathsCallAnyOf(const std::unordered_set<std::string> &Targets) const {
+  return allPathsCall([&](const FuncCallExprAST *Call) {
+    return sem::resolvedCallTarget(*Call) &&
+           Targets.count(sem::resolvedCallTarget(*Call)->mangledName());
+  });
+}
+
+bool CFG::allPathsCall(const std::function<bool(const FuncCallExprAST *)> &IsTarget,
+                       const std::set<Edge> &Dead) const {
   if (!EntryBlock || !ExitBlock) return false;
   std::unordered_set<const TurfBasicBlock *> CallBlocks;
   for (const auto &BB : Blocks)
-    if (blockCallsAny(BB.get(), [&](const FuncCallExprAST *Call) {
-          return sem::resolvedCallTarget(*Call) &&
-                 Targets.count(sem::resolvedCallTarget(*Call)->mangledName());
-        }))
+    if (blockCallsAny(BB.get(), IsTarget))
       CallBlocks.insert(BB.get());
-  return allPathsThrough(CallBlocks);
+  if (!allPathsThrough(CallBlocks, Dead))
+    return false;
+
+  // Every path meets a statement with a call in it. The call itself may not
+  // run: `n > 0 && f(n - 1)` ends when `n` is 0, and `try g(n)` when g fails.
+  // So look for the exit again along the code's own branches (#422).
+  const auto Skip = [this](const ExprAST *E) { return hasOwnStep(E); };
+  std::vector<const FlowBlock *> Work{EntryBlock->FlowEntry};
+  std::unordered_set<const FlowBlock *> Seen{EntryBlock->FlowEntry};
+  while (!Work.empty()) {
+    const FlowBlock *F = Work.back();
+    Work.pop_back();
+    if (F == ExitBlock->FlowEntry)
+      return false;
+    const auto &Steps = F->getSteps();
+    if (std::any_of(Steps.begin(), Steps.end(),
+                    [&](const ExprAST *Step) { return callsAny(Step, IsTarget, Skip); }))
+      continue;
+    for (const FlowBlock *To : F->getSuccessors()) {
+      const bool EndsBlock = F == F->getHost()->FlowEnd && To == To->getHost()->FlowEntry;
+      if (!(EndsBlock && Dead.count({F->getHost(), To->getHost()})) && Seen.insert(To).second)
+        Work.push_back(To);
+    }
+  }
+  return true;
 }
 
 bool CFG::allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &SelfCallBlocks,
@@ -474,6 +448,12 @@ bool CFG::allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &Self
 }
 
 void CFG::reportFlowDiagnostics() const {
+  // A statement after a `return` in the `recover` block of a condition. One in a
+  // block of the function itself was reported while the graph was built.
+  for (const auto &R : Regions)
+    if (R->Unreachable && !R->Deferred)
+      StatementAfterTerminatorError(R->Unreachable->first, R->Unreachable->second).raise();
+
   // Report unreachable code
   auto Unreachable = getUnreachableBlocks();
   for (TurfBasicBlock *BB : Unreachable) {
@@ -737,6 +717,7 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
     else
       markRecoverBlockInCFG(R->getNodeID());
     TurfBasicBlock *Run = createBlock("recover.run");
+    Run->FailedStatement = Stmt;
     CurrentCFG->addEdge(Pre, Run);
     setInsertPoint(Run);
     visitExpr(R->getBlock());
@@ -754,9 +735,12 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
 void CFGBuilder::emitDeferredRuns(size_t Depth) {
   if (!CurrentBlock)
     return;
-  for (size_t S = DeferScopes.size(); S > std::max(Depth, RegionDeferDepth); --S)
+  for (size_t S = DeferScopes.size(); S > Depth; --S)
     for (auto It = DeferScopes[S - 1].rbegin(); It != DeferScopes[S - 1].rend(); ++It)
-      CurrentBlock->addDeferredRun(*It);
+      if (S > RegionDeferDepth)
+        CurrentBlock->addDeferredRun(*It);
+      else
+        CurrentBlock->OuterDeferredRuns.push_back(*It);
   Host = CurrentBlock;
   Flow = CurrentBlock->FlowEnd;
   runDeferred(Depth);

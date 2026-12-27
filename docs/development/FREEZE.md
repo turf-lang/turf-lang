@@ -157,6 +157,14 @@ otherwise each answer differently, producing an incoherent language.
   safety net over memory that already reads as zero — this property is
   preserved verbatim from today and is what makes the check removable in
   principle without becoming a memory-safety hazard.
+- **Clarified 2026-12-27 (#421).** "On every path" includes the paths inside a
+  statement: an assignment on one side of `&&` or `||`, in one value of a ternary
+  or a `compare`, or in the value a `recover` falls back to counts after the
+  statement only when every way through it assigns. A condition keeps its two
+  outcomes apart (`if a && set(y = 5) { y }` is legal). A `break` or `continue` in
+  the `recover` block of a condition is a path like any other, and what a `defer`
+  assigns is not assigned for the code after it. These compiled before 2.5.0 and
+  read zero, or null through a `&T`.
 - The eager auto-default (Mechanism B) is **removed**. `T::default()` is the
   explicit replacement and already exists.
 - `immut`/`immutable` still require an initializer.
@@ -234,6 +242,12 @@ otherwise each answer differently, producing an incoherent language.
   `defer p.keep(); if p == null { return; }` is `E081`. A test inside the deferred
   statement counts inside it. What was proven of a field before still does not.
   What a deferred statement assigns holds after its block.
+- **Amended 2026-12-27 (#421).** A null test proves something only where it
+  decided: `p != null && f();` as a statement leaves `p` unproven after it. The
+  `recover` block of a statement starts after the wrapped call ran, so a field
+  proven before it is unproven there, as after any call. A `break` or `continue`
+  in the `recover` block of a condition carries what holds at that point to where
+  it goes. All three compiled before 2.5.0 and read through null.
 - `self` remains a raw `StructName*` internally and remains exempt. Do not
   change this.
 

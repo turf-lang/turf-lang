@@ -11,7 +11,7 @@
 //
 // Fixed by comparing mangled names (which encode parameter types, so they
 // uniquely identify one overload) instead of base names -- see
-// CFG::MangledFunctionName and blockContainsSelfCall's doc comments.
+// CFG::MangledFunctionName and CFG::isSelfCall().
 import io;
 
 import test;

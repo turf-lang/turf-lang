@@ -682,7 +682,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
   auto join = [&](size_t b) -> State {
     State In;
     bool first = true;
-    for (auto *P : Blocks[b]->getPredecessors()) {
+    for (auto *P : Blocks[b]->getAllPredecessors()) {
       size_t pi = index[P];
       if (!Visited[pi]) continue;
       const State &PO = OUT[pi];
@@ -803,7 +803,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
     if (!Visited[b] || Out != OUT[b]) {
       Visited[b] = true;
       OUT[b] = std::move(Out);
-      for (auto *Succ : Blocks[b]->getSuccessors()) work.push(index[Succ]);
+      for (auto *Succ : Blocks[b]->getAllSuccessors()) work.push(index[Succ]);
     }
   }
 

@@ -3,6 +3,7 @@
 
 #include "frontend/Lexer.h"
 #include "sema/Types.h"
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -18,6 +19,7 @@ class BinaryExprAST;
 class CompareExprAST;
 class ForEachExprAST;
 class ForExprAST;
+class FuncCallExprAST;
 class IfExprAST;
 class RecoverExprAST;
 class TryExprAST;
@@ -125,6 +127,21 @@ public:
   // at the start of its body block (ForEachBound). Read by EscapePass.
   const ForEachExprAST *ForEachEntered = nullptr;
   const ForEachExprAST *ForEachBound = nullptr;
+  // The first block of a `recover ... run { }`: the statement whose wrapped
+  // call failed. Its edge comes from before that statement, but the call ran.
+  const ExprAST *FailedStatement = nullptr;
+  // In a region, the deferred statements of the scopes around it that run when
+  // this block leaves it, in order. The region's own are in
+  // StatementsWithDeferredRuns.
+  std::vector<ExprAST *> OuterDeferredRuns;
+  // The edges out of this block that start in a region (CFGRegion) inside one of
+  // its statements: a `return`, or a `break` or `continue` of a loop around it, in
+  // the `recover` block of a condition, or a `try` that fails (to the exit
+  // block). They leave while the statement is evaluated, so nothing its outcome
+  // proves holds on them. A pass that follows Successors for what can run next
+  // has to follow these too, or it takes the loop's test for the only way out.
+  std::vector<TurfBasicBlock *> InnerSuccessors;
+  std::vector<TurfBasicBlock *> InnerPredecessors;
   // The first and the last of the FlowBlocks this block is made of. An edge
   // between two TurfBasicBlocks joins the last of one to the first of the other.
   FlowBlock *FlowEntry = nullptr;
@@ -148,6 +165,17 @@ public:
   }
   const std::vector<TurfBasicBlock *> &getSuccessors() const {
     return Successors;
+  }
+  // Every block that can run next: Successors, then InnerSuccessors.
+  std::vector<TurfBasicBlock *> getAllSuccessors() const {
+    std::vector<TurfBasicBlock *> All = Successors;
+    All.insert(All.end(), InnerSuccessors.begin(), InnerSuccessors.end());
+    return All;
+  }
+  std::vector<TurfBasicBlock *> getAllPredecessors() const {
+    std::vector<TurfBasicBlock *> All = Predecessors;
+    All.insert(All.end(), InnerPredecessors.begin(), InnerPredecessors.end());
+    return All;
   }
   TerminatorKind getTerminator() const { return Terminator; }
   const SourceLocation &getTerminatorLoc() const { return TerminatorLoc; }
@@ -184,8 +212,10 @@ inline std::string FlowBlock::getName() const { return Part ? Part : Host->getNa
 // it runs at. CFG::getBlocks() does not list their blocks, since the statement
 // they are inside is one entry there; their FlowBlocks are in the graph like
 // any other. An edge that leaves the region (a `return`, a `break` of a loop
-// around it) exists between FlowBlocks only.
+// around it) is one of Host's InnerSuccessors.
 struct CFGRegion {
+  TurfBasicBlock *Host;  // the block whose statement it is inside
+  bool Deferred = false; // in a deferred statement
   std::vector<TurfBasicBlock *> Blocks; // the first is where it is entered
   // The place and the word of the `return`, `break` or `continue` that a
   // statement in the region follows, when one does (E012). That statement
@@ -209,7 +239,7 @@ private:
   // Mangled identity of this function (e.g. "turf_assert_bool_string"),
   // distinct from FunctionName ("assert") whenever overloading is in play.
   // Empty when the caller didn't supply one (buildCFG's mangled-name param
-  // defaults to ""). Exists solely so allPathsRecurse()/blockContainsSelfCall
+  // defaults to ""). Exists solely so isSelfCall()
   // can tell "this function calls ITSELF" apart from "this function calls a
   // same-named sibling overload" -- see that function's doc comment for the
   // false-positive this fixes. FunctionName stays the plain, user-facing
@@ -331,7 +361,12 @@ public:
   std::unordered_set<const TurfBasicBlock *> blocksReachingExitWithoutSelfCall() const;
 
 private:
+  bool isSelfCall(const FuncCallExprAST *Call) const;
   std::unordered_set<const TurfBasicBlock *> selfCallBlocks() const;
+  // Whether every path from entry to exit makes a call IsTarget is true for,
+  // never following an edge in Dead.
+  bool allPathsCall(const std::function<bool(const FuncCallExprAST *)> &IsTarget,
+                    const std::set<Edge> &Dead = {}) const;
   // allPathsRecurse()'s walk, for any set of "calls into the cycle" blocks,
   // never following an edge in Dead.
   bool allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &Blocks,
@@ -367,7 +402,7 @@ private:
   // ── The FlowBlock side (CFGExpr.cpp) ──────────────────────────────────────
   const ExprAST *Evaluating = nullptr;  // the statement or condition Flow is in
   FlowBlock *Flow = nullptr;            // where the next step goes
-  const TurfBasicBlock *Host = nullptr; // the block Flow is part of
+  TurfBasicBlock *Host = nullptr;       // the block Flow is part of
   // The nodes that branch, or hold an operand that does.
   std::unordered_set<const ExprAST *> Branching;
   // The region being built, null in the function itself, and DeferScopes.size()
@@ -375,6 +410,7 @@ private:
   // are not the region's own.
   CFGRegion *Region = nullptr;
   size_t RegionDeferDepth = 0;
+  bool InDeferred = false; // building what a `defer` runs
   // A `recover` whose run block branchToRecoverBlocks() already built: its
   // first block, and the FlowBlock that goes on to the statement (null when,
   // as E066 asks, none does).
@@ -428,8 +464,11 @@ private:
   }
   void evaluateIn(TurfBasicBlock *BB, ExprAST *E);
   // An edge between two blocks and between the FlowBlocks they end and start
-  // with; only the second when it leaves a region.
+  // with. One that leaves a region belongs to the block the region is inside.
   void link(TurfBasicBlock *From, TurfBasicBlock *To);
+  // An edge out of the middle of a statement of From: To is one of the
+  // InnerSuccessors of the block around it that To can see.
+  static void leave(TurfBasicBlock *From, TurfBasicBlock *To);
   // From's two successors are decided by Tested.
   static void decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *Tested);
 

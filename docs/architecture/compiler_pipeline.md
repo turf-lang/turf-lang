@@ -719,6 +719,17 @@ OUT[b] = IN[b] union Defs(b)
 IN[b]  = intersection of OUT[pred] over all predecessors
 ```
 
+`AssignmentVisitor` finds `Defs(b)`. It follows the paths inside a statement: the
+right side of `&&`, a value of a ternary, an arm of a `compare` used as a value and
+a `recover`'s fallback define a variable only if every way through does, and a
+condition gives each of its two edges its own set. What a `defer` assigns is
+dropped, since it has not run.
+
+`runForwardDataflow()` is the fixed point, shared with `NullabilityPass`. It also
+follows the edges the blocks do not have: a `break` or `continue` out of a region
+(`CFGRegion`, the `recover` block of a condition) is recorded in `ExitFacts` with
+what holds there, and joins the loop's exit or its next round.
+
 Intersection is the load-bearing choice: a variable is definitely assigned
 only if it is assigned on every incoming path. The pass iterates to a fixed
 point and then reports each read of a body-declared symbol that is not in the
@@ -742,6 +753,14 @@ skip a block the CFG holds. A `recover` block in a loop condition, and a
 `CFGRegion` (`CFG::regionOf()`), which `NullabilityPass` analyses with its own
 entry set; the other statement walkers walk both inside their statement.
 
+### Ways out of the middle of a statement
+
+A `break`, `continue` or `return` in a region, and a `try` that fails, leave while
+a statement is evaluated. Their edges are `TurfBasicBlock::InnerSuccessors`, apart
+from `Successors` because nothing the block's test proves holds on them.
+`getAllSuccessors()` gives both. The range and constant solvers, the escape check,
+use after free, liveness, reachability and the endless-loop check follow them.
+
 ### Dead stores and unused variables: `LivenessAnalysisPass`
 
 A backward dataflow analysis. Per block it computes `Gen` (upward-exposed
@@ -752,7 +771,8 @@ LiveOut[B] = union of LiveIn[S] over successors S
 LiveIn[B]  = Gen[B] union (LiveOut[B] - Kill[B])
 ```
 
-to a fixed point. A body-declared variable that is never read anywhere is
+to a fixed point. What the pending `defer`s read is live at a `try`, which runs
+them when it fails. A body-declared variable that is never read anywhere is
 `UnusedVariableWarning`. That test uses a separate `EverRead` set, because
 `Gen` records only upward-exposed reads and a declare-then-use inside one block
 is never upward-exposed. A write whose target is not live afterwards is
@@ -776,10 +796,13 @@ AST-pattern check with similar wording; the two are independent.
 
 `allPathsRecurse()` is a depth-first search from entry to exit asking whether
 every path passes through a call to the enclosing function. A back edge counts
-as "recurses", since a cycle proves no base case. `blockContainsSelfCall()`
+as "recurses", since a cycle proves no base case. A statement that holds a call
+may end without making it (`n > 0 && f(n - 1)`, `try g(n)`), so the exit is then
+searched for along the `FlowBlock`s, the branches inside statements. `isSelfCall()`
 compares the call's mangled target name (which encodes parameter types) rather
 than the bare name, so `assert(cond)` calling `assert(cond, msg)` is not
-mistaken for self-recursion. The result is `RecursionWithoutBaseError` (E010,
+mistaken for self-recursion. `allPathsCall()` does both searches, also for E182
+and E183. The result is `RecursionWithoutBaseError` (E010,
 fatal).
 
 ### Use after free and double free: `AliasAnalysisPass`

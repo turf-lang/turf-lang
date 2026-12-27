@@ -242,7 +242,8 @@ method call (it may write any field it can reach, so `get(h.next)` above comes
 after `h.next.next.val`, not before), an assignment to a field of the same
 name anywhere (`o.next = null` may write the very node `h` refers to), an
 assignment to the variable the path starts from, or a write to a whole struct
-or an array element. After that, or where it was never tested, using it as a
+or an array element. The `recover` block of a call runs after that call, so a
+field tested before it has to be tested again inside. After that, or where it was never tested, using it as a
 `&T` is `E082`, and reading through it is `E081`. Inside a `defer`, whose
 statement runs at the end of the scope, no earlier test of a field counts. A
 variable has to be proven at every way out of the scope after the `defer`. To be

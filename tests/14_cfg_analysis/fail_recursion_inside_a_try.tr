@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E010
+// EXPECT-DIAG: I found infinite recursion in `up`
+// The `try` can only fail after the call it wraps returned, which it never does (#422).
+error Oops {
+    Bad,
+}
+
+fn up(n: int): !int {
+    return try up(n + 1);
+}
+
+fn main(): int {
+    return up(3) recover produce 0;
+}

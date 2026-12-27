@@ -1,0 +1,68 @@
+// A `try` that fails and a `break` in the `recover` block of a condition leave a
+// loop, and what a `defer` reads is used when a `try` fails (#423). These loops
+// were called endless (E159), the code after one unreachable (E157, E074), and
+// `x = 2` a value nobody reads (E160).
+// LINT: --warn E157 --warn E159 --warn E160 --warn E161
+// EXPECT-DIAG: E161
+// EXPECT-DIAG: mut x: int = 1;
+// EXPECT-NO-DIAG: E157
+// EXPECT-NO-DIAG: E159
+// EXPECT-NO-DIAG: E160
+// EXPECT-NO-DIAG: E074
+import test;
+
+error Oops {
+    Bad,
+}
+
+struct Log {
+    last: int,
+}
+
+fn below_ten(n: int): !int {
+    if n > 9 {
+        return Oops::Bad;
+    }
+    return n;
+}
+
+fn left_by_try(log: &Log): !int {
+    mut n: int = 0;
+    while true {
+        n = n + 1;
+        mut x: int = try below_ten(n);
+        log.last = x;
+    }
+}
+
+fn left_by_break(): int {
+    mut n: int = 0;
+    while true {
+        n = n + 1;
+        if (below_ten(n) recover run { break; }) > 100 {
+            n = 0;
+        }
+    }
+    return n;
+}
+
+fn read_by_defer(n: int, log: &Log): !int {
+    mut x: int = 1;
+    defer log.last = x;
+    x = 2;
+    mut y: int = try below_ten(n);
+    x = 3;
+    return y;
+}
+
+fn main(): int {
+    mut log: Log = Log::default();
+    test::assert((left_by_try(&log) recover produce 77) == 77, "the `try` failed");
+    test::assert(log.last == 9, "after nine rounds");
+    test::assert(left_by_break() == 10, "the `break` ran");
+    test::assert((read_by_defer(99, &log) recover produce 77) == 77, "the `try` failed");
+    test::assert(log.last == 2, "the `defer` ran with 2");
+    test::assert((read_by_defer(5, &log) recover produce 77) == 5, "the `try` went on");
+    test::assert(log.last == 3, "the `defer` ran with 3");
+    return 0;
+}

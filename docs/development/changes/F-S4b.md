@@ -71,7 +71,8 @@ written inside an expression (`a && (k = 5) > 0`) or in a `defer`. The
 
 ### Programs wrongly accepted or rejected
 
-All of them behave the same before and after this change.
+All of them behave the same before and after this change. Each was fixed later,
+in the change record of its issue ([ISSUE-421](ISSUE-421.md) and so on).
 
 | Issue | What is wrong |
 |---|---|
@@ -125,9 +126,10 @@ exactly one step. No existing test was edited.
   builder, not one to Codegen.
 - **Walk a step with `CFG::hasOwnStep()`.** An operand evaluated in an earlier
   block has a step of its own. A walk that enters it again sees it twice.
-- **A region's exits are `FlowBlock` edges only.** `getBlocks()` does not list
-  a region's blocks, and a `break` inside one has no `TurfBasicBlock` edge to
-  the loop's exit (the cause of #425 and of part of #421 and #423).
+- **A region's exits are inner edges.** `getBlocks()` does not list a region's
+  blocks, and a `break` inside one is not among `getSuccessors()`. That was the
+  cause of #425 and of part of #421 and #423; use `getAllSuccessors()`
+  ([ISSUE-425](ISSUE-425.md)).
 - **Comparing two compilers: run both from the same directory.** Panic messages
   hold the path of `lib/std`, which is found relative to the compiler, so the
   IR of an identical compiler in another directory differs.
