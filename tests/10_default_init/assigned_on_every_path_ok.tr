@@ -1,0 +1,92 @@
+// The accepted side of assigned_on_one_path_rejected.tr (#421): every path to the
+// read assigns, or the condition decides that the assignment ran.
+import test;
+
+error E { Bad }
+fn is(n: int): bool { return n > 0; }
+fn fail(): !int { return E::Bad; }
+
+fn and_is_true(a: bool): int {
+    mut y: int;
+    if a && is(y = 5) {
+        return y;
+    }
+    return 0;
+}
+fn or_is_false(a: bool): int {
+    mut y: int;
+    if a || is(y = -5) {
+        return 1;
+    }
+    return y;
+}
+fn not_is_false(a: bool): int {
+    mut y: int;
+    if !(a && is(y = 5)) {
+        return 0;
+    }
+    return y;
+}
+fn left_side(a: bool): int {
+    mut y: int;
+    mut z: bool = is(y = 5) && a;
+    if z {
+        return 1;
+    }
+    return y;
+}
+fn both_values(a: bool): int {
+    mut y: int;
+    mut z: int = a give (y = 1) otherwise (y = 2);
+    return y * 10 + z;
+}
+fn every_arm(i: int): int {
+    mut y: int;
+    mut z: int = compare i { 0 => (y = 1), _ if i > 5 => (y = 2), _ => (y = 3) };
+    return y * 10 + z;
+}
+fn loop_test(): int {
+    mut y: int;
+    mut n: int = 0;
+    while (y = n) < 3 {
+        n++;
+    }
+    return y;
+}
+fn before_the_break(): int {
+    mut y: int;
+    while true {
+        y = 3;
+        if (fail() recover run { break; }) > 0 {
+            return 1;
+        }
+    }
+    return y;
+}
+fn inside_a_defer(out: &int[2]): void {
+    defer for i in 0..2 {
+        mut t: int;
+        if i > 0 {
+            t = i;
+        } else {
+            t = 8;
+        }
+        out[i] = t;
+    };
+}
+
+fn main(): int {
+    test::assert(and_is_true(true) == 5, "and");
+    test::assert(and_is_true(false) == 0, "and, not run");
+    test::assert(or_is_false(false) == -5, "or");
+    test::assert(not_is_false(true) == 5, "not");
+    test::assert(left_side(false) == 5, "left side");
+    test::assert(both_values(true) == 11 && both_values(false) == 22, "ternary");
+    test::assert(every_arm(0) == 11 && every_arm(9) == 22 && every_arm(3) == 33, "compare");
+    test::assert(loop_test() == 3, "loop test");
+    test::assert(before_the_break() == 3, "break");
+    mut out: int[2] = [0, 0];
+    inside_a_defer(&out);
+    test::assert(out[0] == 8 && out[1] == 1, "defer");
+    return 0;
+}

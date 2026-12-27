@@ -889,6 +889,11 @@ missing return.
   with its own entry set. A deferred statement is evaluated at its scope's exits
   (`getStatementsWithDeferredRuns()`), and at each statement with a `try`, which
   has no edge there (`getTryExit()`). One with blocks of its own is a region too.
+  The two sets of a condition go to a block's two edges only; a statement goes on
+  with their meet and with what it cannot have changed (`keptBy()`). A `recover`
+  block of a statement starts without what the wrapped call can have changed
+  (`TurfBasicBlock::FailedStatement`), and a `break` or `continue` out of a region
+  takes its set to where it goes (`ExitFacts`, `runForwardDataflow()`).
 - **Generics**: `TypeWalk::substitute()` as in 2.4.
 - **Codegen**: nothing (2.6).
 

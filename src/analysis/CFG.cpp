@@ -737,6 +737,7 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
     else
       markRecoverBlockInCFG(R->getNodeID());
     TurfBasicBlock *Run = createBlock("recover.run");
+    Run->FailedStatement = Stmt;
     CurrentCFG->addEdge(Pre, Run);
     setInsertPoint(Run);
     visitExpr(R->getBlock());
@@ -754,9 +755,12 @@ void CFGBuilder::branchToRecoverBlocks(ExprAST *Stmt) {
 void CFGBuilder::emitDeferredRuns(size_t Depth) {
   if (!CurrentBlock)
     return;
-  for (size_t S = DeferScopes.size(); S > std::max(Depth, RegionDeferDepth); --S)
+  for (size_t S = DeferScopes.size(); S > Depth; --S)
     for (auto It = DeferScopes[S - 1].rbegin(); It != DeferScopes[S - 1].rend(); ++It)
-      CurrentBlock->addDeferredRun(*It);
+      if (S > RegionDeferDepth)
+        CurrentBlock->addDeferredRun(*It);
+      else
+        CurrentBlock->OuterDeferredRuns.push_back(*It);
   Host = CurrentBlock;
   Flow = CurrentBlock->FlowEnd;
   runDeferred(Depth);

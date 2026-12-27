@@ -125,6 +125,13 @@ public:
   // at the start of its body block (ForEachBound). Read by EscapePass.
   const ForEachExprAST *ForEachEntered = nullptr;
   const ForEachExprAST *ForEachBound = nullptr;
+  // The first block of a `recover ... run { }`: the statement whose wrapped
+  // call failed. Its edge comes from before that statement, but the call ran.
+  const ExprAST *FailedStatement = nullptr;
+  // In a region, the deferred statements of the scopes around it that run when
+  // this block leaves it, in order. The region's own are in
+  // StatementsWithDeferredRuns.
+  std::vector<ExprAST *> OuterDeferredRuns;
   // The first and the last of the FlowBlocks this block is made of. An edge
   // between two TurfBasicBlocks joins the last of one to the first of the other.
   FlowBlock *FlowEntry = nullptr;

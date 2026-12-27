@@ -719,6 +719,17 @@ OUT[b] = IN[b] union Defs(b)
 IN[b]  = intersection of OUT[pred] over all predecessors
 ```
 
+`AssignmentVisitor` finds `Defs(b)`. It follows the paths inside a statement: the
+right side of `&&`, a value of a ternary, an arm of a `compare` used as a value and
+a `recover`'s fallback define a variable only if every way through does, and a
+condition gives each of its two edges its own set. What a `defer` assigns is
+dropped, since it has not run.
+
+`runForwardDataflow()` is the fixed point, shared with `NullabilityPass`. It also
+follows the edges the blocks do not have: a `break` or `continue` out of a region
+(`CFGRegion`, the `recover` block of a condition) is recorded in `ExitFacts` with
+what holds there, and joins the loop's exit or its next round.
+
 Intersection is the load-bearing choice: a variable is definitely assigned
 only if it is assigned on every incoming path. The pass iterates to a fixed
 point and then reports each read of a body-declared symbol that is not in the

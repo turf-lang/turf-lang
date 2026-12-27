@@ -126,7 +126,9 @@ to:
 A `mut` variable declared without an initializer holds no value yet. The
 compiler tracks, for every path through the function, whether it has been
 assigned, and a read that some path reaches before any assignment is E008
-("I cannot use `x` (type `int`) before it has a value"). The rule is the same for every
+("I cannot use `x` (type `int`) before it has a value"). A part of a statement
+that may not run is a path too: after `a && set(x = 5);`, `x` has no value when
+`a` is false. The rule is the same for every
 scalar, struct and string: no read sees a value nothing assigned. A fixed-size
 array `T[N]` is the exception; it is assigned from its declaration and its
 elements read as zero until written (see [Arrays](arrays.md#initialization)).
