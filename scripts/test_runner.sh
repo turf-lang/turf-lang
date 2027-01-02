@@ -63,6 +63,14 @@ if [ ! -f "$COMPILER" ]; then
     exit 1
 fi
 
+# An unoptimised turfc compiles each test about four times slower. Say so: the
+# build type is otherwise invisible, and the results are the same either way.
+if grep -qs '^CMAKE_BUILD_TYPE:STRING=Debug$' "$(dirname "$COMPILER")/CMakeCache.txt"; then
+    echo "Note: $COMPILER is a Debug build, so this run is slow; ./scripts/cmake_build.sh --release makes a fast one." >&2
+fi
+
+. "$(dirname "${BASH_SOURCE[0]}")/check/wsl_path.sh"
+
 # TURF_TEST_EXTRA_EXCLUDE: space-separated paths under tests/ to skip as well,
 # for a run whose build cannot pass them by design. The one user is the ASan CI
 # job, which skips the stack-overflow test because an ASan runtime installs no

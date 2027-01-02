@@ -27,6 +27,12 @@ do. This script is the CI gate for that. It fails when
   5. a REWORDED.txt entry names a program that did not compile and run on
      2.0.0, or is malformed.
 
+Each program is compiled once. Check 3 asks more of a program than the runner
+does (the same exit status and the same bytes, not only a pass), so check 2
+leaves out the programs of RUNS that hold nothing else for the runner to judge:
+no `fail_` name, no marker (`EXPECT-*`, `RUNTIME_ABORT_EXPECTED`, `LINT:`) and
+no `@test`.
+
 There are two registers of exceptions, each line the owner's decision with its
 commit and reason, and each only ever changes by review:
 
@@ -291,10 +297,22 @@ def check_frozen(problems: list[str]) -> None:
             problems.append(f"added: {name} is not in SHA256SUMS")
 
 
+# Anything in a program that the runner judges and check_outputs() does not.
+RUNNER_ONLY = re.compile(r"EXPECT-|RUNTIME_ABORT_EXPECTED|LINT:|@test")
+
+
+def judged_by_output() -> list[str]:
+    """The RUNS programs check_outputs() covers completely."""
+    return [name for name in sorted(read_runs())
+            if not Path(name).name.startswith("fail_")
+            and not RUNNER_ONLY.search((CORPUS / name).read_text(errors="replace"))]
+
+
 def check_runner(compiler: str, flags: list[str], relaxed: dict[str, list[str]],
                  problems: list[str]) -> None:
+    by_output = judged_by_output()
     cmd = [compiler, "--test", str(CORPUS)]
-    for name in relaxed:
+    for name in [*relaxed, *by_output]:
         cmd += ["--exclude", name]
     env = dict(os.environ, TURF_TEST_DIAG_CODES_ONLY="1")
     r = subprocess.run(cmd + flags, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -305,7 +323,8 @@ def check_runner(compiler: str, flags: list[str], relaxed: dict[str, list[str]],
         problems.append("`turfc --test tests/compat/2.0` failed:\n" + failed.rstrip())
     else:
         total = re.search(r"Total Tests: (\d+)", r.stdout)
-        print(f"  runner: {total.group(1) if total else '?'} programs, all as 2.0.0 had them")
+        print(f"  runner: {total.group(1) if total else '?'} programs, all as 2.0.0 had them "
+              f"({len(by_output)} more are judged by their output alone)")
 
 
 def check_relaxed(compiler: str, relaxed: dict[str, list[str]], problems: list[str]) -> None:
@@ -377,7 +396,15 @@ def check_outputs(compiler: str, flags: list[str], jobs: int, run_timeout: int,
     print(f"  output: {len(progs) - broken} of {len(progs)} programs print what 2.0.0 printed")
 
 
+def drop_windows_path() -> None:
+    """What scripts/check/wsl_path.sh does, for the links this script starts."""
+    if os.environ.get("WSL_DISTRO_NAME"):
+        os.environ["PATH"] = ":".join(d for d in os.environ.get("PATH", "").split(":")
+                                      if not re.match(r"/mnt/[a-zA-Z](/|$)", d))
+
+
 def main() -> int:
+    drop_windows_path()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--compiler", default=os.environ.get("TURF_COMPILER") or str(REPO / "build" / "turfc"))
     ap.add_argument("--record", action="store_true")
