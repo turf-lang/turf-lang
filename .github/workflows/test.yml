@@ -19,7 +19,7 @@ jobs:
       - name: Conformance map is consistent
         run: python3 scripts/check/conformance_check.py
 
-  build_and_test:
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -323,23 +323,126 @@ jobs:
       - name: "Doc link anchors resolve (#277)"
         run: python3 scripts/check/doc_anchors.py
 
+      # OVH-015: the smoke scripts below already existed as each named
+      # feature group's own regression coverage for behaviour test_runner.sh
+      # cannot express as an ordinary `.tr` program (libturfrt's C API and
+      # link wiring, a TurfTypeDesc's exact bitmap, GC retention/pinning
+      # across a forced collection, RSS staying bounded, a debugger's view of
+      # -g output, @caller_location's exact message, the deterministic-fix
+      # layer never loading the SLM) -- none were wired into CI until now.
+      # All run against the same build above; none need anything this job
+      # doesn't already have except gdb (installed above for the one that
+      # does). Deliberately NOT included: scripts/slm/slm_benchmark/, which
+      # drives the real model and needs the multi-gigabyte GGUF weights this
+      # repo's .gitignore deliberately keeps out of a checkout -- a manual/local
+      # measurement, not a CI gate.
+      # LEC-002 stage 6: `turfc --migrate=pub` turns a 1.x-style project (no
+      # `pub` anywhere) into one that compiles and runs under 2.0's
+      # private-by-default rule, reports-only without --write, and is
+      # idempotent. test_runner.sh cannot express this (it needs to rewrite
+      # source and re-run the compiler on the result).
+      - name: "Migration tool smoke test (turfc --migrate=pub)"
+        run: ./scripts/smoke/migrate_pub_smoke.sh
+      # LEC-003: the warnings a `compare` with patterns produces (an unused
+      # binding, `_name` silencing it, an arm behind a catch-all reported once)
+      # come from the CFG passes, which neither test_runner.sh nor the
+      # turf::analyze() facade can see.
+      - name: "Pattern warnings smoke test"
+        run: ./scripts/smoke/pattern_warnings_smoke.sh
+      # V-1: lint levels are a compiler flag (`--allow|--warn|--deny <code>`,
+      # `--lint-set 2.N`, also under `--test`), which the test runner cannot
+      # pass to a single file and so cannot judge.
+      - name: "Lint levels smoke test"
+        run: ./scripts/smoke/lint_levels_smoke.sh
+      # LEC-001 stage 4: package builds (`turfc --package-graph`). The test
+      # runner is single-file and cannot hand the compiler a graph, so this
+      # builds multi-package trees in a temp directory: two packages' `util`
+      # modules and their types coexisting, direct-dependencies-only (E091),
+      # internal modules, E090 against a dependency, graph validation, and
+      # the per-package unsafe bit.
+      - name: "Package-graph smoke test (turfc --package-graph)"
+        run: ./scripts/smoke/package_graph_smoke.sh
+      - name: Runtime smoke test (libturfrt link wiring, descriptors, panics)
+        run: ./scripts/smoke/runtime_smoke.sh
+      - name: "Manual-heap allocation smoke test (mem:: accounting)"
+        run: ./scripts/smoke/mem_smoke.sh
+      - name: GC smoke test (retention, pinning, collection)
+        run: ./scripts/smoke/gc_smoke.sh
+      - name: GC RSS-bounded smoke test
+        run: ./scripts/smoke/gc_rss_smoke.sh
+      - name: GC stress-corpus smoke test (FDN-005 stage 1 -- long-running programs)
+        run: ./scripts/smoke/gc_stress_corpus_smoke.sh
+      - name: Manual/GC heap boundary checks
+        run: ./scripts/check/check_boundary.sh
+      - name: Debug info smoke test (gdb against -g output)
+        run: ./scripts/smoke/debuginfo_smoke.sh
+      - name: "@caller_location smoke test"
+        run: ./scripts/smoke/std002_caller_location_smoke.sh
+      - name: SLM deterministic-fix layer smoke test (never loads the model)
+        run: ./scripts/slm/slm_deterministic_fix_smoke.sh
+      - name: SLM replay smoke test (recorded responses, never loads the model)
+        run: ./scripts/slm/slm_replay_smoke.sh
+      - name: SLM benchmark scorer smoke test (SL-2; recorded responses, never loads the model)
+        run: ./scripts/slm/slm_benchmark_smoke.sh
+      - name: SLM cache smoke test (positive and negative entries, never loads the model)
+        run: ./scripts/slm/slm_cache_smoke.sh
+      - name: SLM model checks smoke test (SL-4 qualification note, memory, budget, cache fingerprint; never loads a model)
+        run: ./scripts/slm/slm_model_checks_smoke.sh
+
+  # The suite at the levels and debug-info modes `checks` does not run. Jobs of
+  # their own, each with its own (ccached, model-less) build, so that they run
+  # beside `checks` and not after it.
+  levels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Cache LLVM
+        id: cache-llvm
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/lib/llvm-22
+            /usr/include/llvm-22
+            /usr/include/llvm-c-22
+          key: llvm-22-${{ runner.os }}-v1
+      - name: Install LLVM
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y llvm-22-dev cmake
+      - run: echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
+      - name: Install ccache
+        run: sudo apt-get install -y ccache
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-levels-${{ runner.os }}-${{ github.ref }}-${{ github.sha }}
+          restore-keys: |
+            ccache-levels-${{ runner.os }}-${{ github.ref }}-
+            ccache-levels-${{ runner.os }}-
+      - name: Build Turf Compiler
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          ./scripts/cmake_build.sh --release --no-smart
+
       # OPT-001 (docs/development/changes/OPT-001.md, INV-OPT-1): optimization
-      # levels must never change a program's observable behaviour. The default
-      # run above already exercises the compiler's default level (-O2); these
-      # five re-run the SAME 624-test suite once per level, unmodified, via
-      # test_runner.sh's optional level argument -- this is what proves
-      # INV-OPT-1 across the whole suite, not just opt_levels_smoke.sh's
-      # smaller representative program set (which deliberately can't byte-diff
-      # every showcase/server program -- see that script's own comment).
-      # Sequential, not a matrix: the build above (LLVM + llama.cpp + turfc) is
-      # the expensive, cached part, and a matrix job would each pay for its
-      # own fresh checkout/build instead of reusing this one.
+      # levels must never change a program's observable behaviour. Job `checks`
+      # runs the suite at the compiler's default level, which is -O2
+      # (FREEZE.md 6.10); these runs are the other levels, the same suite
+      # unmodified. That proves INV-OPT-1 across the whole suite, not just
+      # opt_levels_smoke.sh's smaller representative program set (which
+      # deliberately can't byte-diff every showcase/server program -- see that
+      # script's own comment).
       - name: Run Test Suites (-O0)
         run: ./scripts/test_runner.sh -O0
       - name: Run Test Suites (-O1)
         run: ./scripts/test_runner.sh -O1
-      - name: Run Test Suites (-O2)
-        run: ./scripts/test_runner.sh -O2
       - name: Run Test Suites (-O3)
         run: ./scripts/test_runner.sh -O3
       - name: Run Test Suites (-Os)
@@ -355,6 +458,46 @@ jobs:
 
       - name: Optimization-level smoke test (cross-level output equality)
         run: ./scripts/smoke/opt_levels_smoke.sh
+
+  # The collector under stress and validation, over the whole suite.
+  gc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Cache LLVM
+        id: cache-llvm
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/lib/llvm-22
+            /usr/include/llvm-22
+            /usr/include/llvm-c-22
+          key: llvm-22-${{ runner.os }}-v1
+      - name: Install LLVM
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        run: |
+          wget https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 22
+          sudo apt-get install -y llvm-22-dev cmake
+      - run: echo "/usr/lib/llvm-22/bin" >> $GITHUB_PATH
+      - name: Install ccache
+        run: sudo apt-get install -y ccache
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gc-${{ runner.os }}-${{ github.ref }}-${{ github.sha }}
+          restore-keys: |
+            ccache-gc-${{ runner.os }}-${{ github.ref }}-
+            ccache-gc-${{ runner.os }}-
+      - name: Build Turf Compiler
+        run: |
+          export CC="ccache gcc"
+          export CXX="ccache g++"
+          ./scripts/cmake_build.sh --release --no-smart
 
       # FDN-005 stage 2 (docs/planning/ROADMAP_v2.0.0.md): TURF_GC_STRESS=1
       # forces a full mark-sweep collection on every single allocation
@@ -432,71 +575,22 @@ jobs:
       - name: GC stack-base fallback (no /proc) smoke test
         run: ./scripts/smoke/gc_no_procfs_smoke.sh
 
-      # OVH-015: the smoke scripts below already existed as each named
-      # feature group's own regression coverage for behaviour test_runner.sh
-      # cannot express as an ordinary `.tr` program (libturfrt's C API and
-      # link wiring, a TurfTypeDesc's exact bitmap, GC retention/pinning
-      # across a forced collection, RSS staying bounded, a debugger's view of
-      # -g output, @caller_location's exact message, the deterministic-fix
-      # layer never loading the SLM) -- none were wired into CI until now.
-      # All run against the same build above; none need anything this job
-      # doesn't already have except gdb (installed above for the one that
-      # does). Deliberately NOT included: scripts/slm/slm_benchmark/, which
-      # drives the real model and needs the multi-gigabyte GGUF weights this
-      # repo's .gitignore deliberately keeps out of a checkout -- a manual/local
-      # measurement, not a CI gate.
-      # LEC-002 stage 6: `turfc --migrate=pub` turns a 1.x-style project (no
-      # `pub` anywhere) into one that compiles and runs under 2.0's
-      # private-by-default rule, reports-only without --write, and is
-      # idempotent. test_runner.sh cannot express this (it needs to rewrite
-      # source and re-run the compiler on the result).
-      - name: "Migration tool smoke test (turfc --migrate=pub)"
-        run: ./scripts/smoke/migrate_pub_smoke.sh
-      # LEC-003: the warnings a `compare` with patterns produces (an unused
-      # binding, `_name` silencing it, an arm behind a catch-all reported once)
-      # come from the CFG passes, which neither test_runner.sh nor the
-      # turf::analyze() facade can see.
-      - name: "Pattern warnings smoke test"
-        run: ./scripts/smoke/pattern_warnings_smoke.sh
-      # V-1: lint levels are a compiler flag (`--allow|--warn|--deny <code>`,
-      # `--lint-set 2.N`, also under `--test`), which the test runner cannot
-      # pass to a single file and so cannot judge.
-      - name: "Lint levels smoke test"
-        run: ./scripts/smoke/lint_levels_smoke.sh
-      # LEC-001 stage 4: package builds (`turfc --package-graph`). The test
-      # runner is single-file and cannot hand the compiler a graph, so this
-      # builds multi-package trees in a temp directory: two packages' `util`
-      # modules and their types coexisting, direct-dependencies-only (E091),
-      # internal modules, E090 against a dependency, graph validation, and
-      # the per-package unsafe bit.
-      - name: "Package-graph smoke test (turfc --package-graph)"
-        run: ./scripts/smoke/package_graph_smoke.sh
-      - name: Runtime smoke test (libturfrt link wiring, descriptors, panics)
-        run: ./scripts/smoke/runtime_smoke.sh
-      - name: "Manual-heap allocation smoke test (mem:: accounting)"
-        run: ./scripts/smoke/mem_smoke.sh
-      - name: GC smoke test (retention, pinning, collection)
-        run: ./scripts/smoke/gc_smoke.sh
-      - name: GC RSS-bounded smoke test
-        run: ./scripts/smoke/gc_rss_smoke.sh
-      - name: GC stress-corpus smoke test (FDN-005 stage 1 -- long-running programs)
-        run: ./scripts/smoke/gc_stress_corpus_smoke.sh
-      - name: Manual/GC heap boundary checks
-        run: ./scripts/check/check_boundary.sh
-      - name: Debug info smoke test (gdb against -g output)
-        run: ./scripts/smoke/debuginfo_smoke.sh
-      - name: "@caller_location smoke test"
-        run: ./scripts/smoke/std002_caller_location_smoke.sh
-      - name: SLM deterministic-fix layer smoke test (never loads the model)
-        run: ./scripts/slm/slm_deterministic_fix_smoke.sh
-      - name: SLM replay smoke test (recorded responses, never loads the model)
-        run: ./scripts/slm/slm_replay_smoke.sh
-      - name: SLM benchmark scorer smoke test (SL-2; recorded responses, never loads the model)
-        run: ./scripts/slm/slm_benchmark_smoke.sh
-      - name: SLM cache smoke test (positive and negative entries, never loads the model)
-        run: ./scripts/slm/slm_cache_smoke.sh
-      - name: SLM model checks smoke test (SL-4 qualification note, memory, budget, cache fingerprint; never loads a model)
-        run: ./scripts/slm/slm_model_checks_smoke.sh
+  # The one check a pull request into master must pass (the "Protect Master"
+  # ruleset names it). It holds no step of its own: it is green only when every
+  # job it needs is, so a step moved between jobs still gates the merge. `always()`
+  # matters: without it a failed job would leave this one skipped, and GitHub
+  # counts a skipped required check as passed.
+  build_and_test:
+    needs: [conformance, checks, levels, gc]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "conformance, checks, levels, gc: $RESULTS"
+          for r in $RESULTS; do test "$r" = success || exit 1; done
 
   # FDN-005 stage 3 (docs/planning/ROADMAP_v2.0.0.md): independent validation
   # of the collector via an ASan+UBSan-instrumented libturfrt
@@ -512,16 +606,21 @@ jobs:
   # cross-validated ... before this collector is exercised under load"),
   # without needing a second, hand-written test corpus of its own.
   #
-  # A separate job, not more steps in build_and_test above: a second full
+  # A separate job, not more steps in `checks` above: a second full
   # CMake configure+build (LLVM/turfcore; TURF_RT_SANITIZE only affects the
-  # runtime half) is expensive enough to want its own parallel job rather
-  # than serializing after the first build's own five -O-level sweeps.
+  # runtime half) is expensive enough to want its own parallel job, and one per
+  # level, rather than serializing after the first build's own runs.
   #
   # Built with -DTURF_SMART=OFF: nothing here uses --smart's model, so there
   # is no llama.cpp submodule to fetch or build. It also makes this job CI's
   # standing proof that the compiler builds and passes the whole suite
   # without llama.cpp (CMakeLists.txt, TURF_SMART).
   gc_hardening_asan:
+    strategy:
+      fail-fast: false
+      matrix:
+        # "" is the compiler's default level, -O2.
+        level: ["", "-O0"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -594,10 +693,8 @@ jobs:
       #     handler at every -O level. The two 05_arrays_pointers_ffi
       #     fail_null_raw_pointer_*_faults_at_zero.tr tests expect the same
       #     handler's "segmentation fault ... at address 0x0" for the same reason.
-      - name: Run Test Suites under ASan -- (default level)
-        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' ./scripts/test_runner.sh
-      - name: Run Test Suites under ASan -- (-O0)
-        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' ./scripts/test_runner.sh -O0
+      - name: Run Test Suites under ASan
+        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' ./scripts/test_runner.sh ${{ matrix.level }}
 
       # FDN-005's own roadmap completion criterion names this exact
       # combination explicitly: "the whole suite green under
@@ -611,12 +708,8 @@ jobs:
       # all passed, exit 0). Every other test in the suite finishes in
       # seconds either way, so this one step's wall time is dominated
       # entirely by that single file, not a general slowdown.
-      - name: GC stress test under ASan -- collect on every allocation (-O0)
-        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' TURF_GC_STRESS=1 TURF_TEST_TIMEOUT_SEC=700 ./scripts/test_runner.sh -O0
-      # The roadmap's criterion names -O2 as well; the FDN-005 landing ran
-      # only -O0 under this combination.
-      - name: GC stress test under ASan -- collect on every allocation (-O2)
-        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' TURF_GC_STRESS=1 TURF_TEST_TIMEOUT_SEC=700 ./scripts/test_runner.sh -O2
+      - name: GC stress test under ASan -- collect on every allocation
+        run: TURF_COMPILER="$(pwd)/build_asan/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 TURF_TEST_EXTRA_EXCLUDE='41_gc/fail_stack_overflow_deep_recursion.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_write_faults_at_zero.tr 05_arrays_pointers_ffi/fail_null_raw_pointer_read_faults_at_zero.tr' TURF_GC_STRESS=1 TURF_TEST_TIMEOUT_SEC=700 ./scripts/test_runner.sh ${{ matrix.level }}
 
       - name: Tool API tests (compiler query facade) under ASan
         run: ./build_asan/turf-api-tests
@@ -637,6 +730,12 @@ jobs:
   # compiler bug (the plain build needs under 4 MB for the same input).
   # detect_leaks=0: a compiler that exits owns nothing worth freeing.
   compiler_sanitizers:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The suite takes ~16 minutes here, so each level is a job of its own,
+        # and so is what needs the build but not the suite.
+        part: [default, "-O0", api-and-fuzz]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -675,15 +774,13 @@ jobs:
           export CXX="ccache g++"
           cmake -S . -B build_san -DCMAKE_BUILD_TYPE=Release -DTURF_SANITIZE_COMPILER=ON -DTURF_SMART=OFF -DTURF_BUILD_CLI=OFF
           cmake --build build_san -j $(nproc)
-      - name: Run Test Suites with a sanitized compiler (default level)
+      - name: Run Test Suites with a sanitized compiler
+        if: matrix.part != 'api-and-fuzz'
         run: |
           ulimit -s 65536
-          TURF_COMPILER="$(pwd)/build_san/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 ./scripts/test_runner.sh
-      - name: Run Test Suites with a sanitized compiler (-O0)
-        run: |
-          ulimit -s 65536
-          TURF_COMPILER="$(pwd)/build_san/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 ./scripts/test_runner.sh -O0
+          TURF_COMPILER="$(pwd)/build_san/turfc" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1 ./scripts/test_runner.sh ${{ matrix.part == '-O0' && '-O0' || '' }}
       - name: Tool API tests (compiler query facade) with a sanitized compiler
+        if: matrix.part == 'api-and-fuzz'
         run: |
           ulimit -s 65536
           ASAN_OPTIONS=detect_leaks=0 ./build_san/turf-api-tests
@@ -692,6 +789,7 @@ jobs:
       # run is turf-fuzz's weekly `sanitized` job (it ran nightly here until
       # 2026-10-12).
       - name: Crash fuzz smoke (sanitized compiler, 3 minutes)
+        if: matrix.part == 'api-and-fuzz'
         run: |
           ulimit -s 65536
           python3 scripts/dev/fuzz/crash_fuzz.py --seconds 180 --compiler "$(pwd)/build_san/turfc" --out fuzz-findings
