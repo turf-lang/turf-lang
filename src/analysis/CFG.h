@@ -3,6 +3,7 @@
 
 #include "frontend/Lexer.h"
 #include "sema/Types.h"
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
