@@ -222,6 +222,7 @@ public:
     FieldsIrrefutable = 64,     ///< an error-variant pattern whose fields all match anything
     TestBodyFailed = 128,       ///< a compile_error test's error was reported in this `fn`
     ResolutionFailed = 256,     ///< a top-level declaration whose resolution stopped at an error (DX-8)
+    ReturnsError = 512,         ///< a `return` in a `!T` function whose value is an error
   };
   bool fact(uint64_t NodeId, Fact F) const {
     auto It = Facts_.find(NodeId);
