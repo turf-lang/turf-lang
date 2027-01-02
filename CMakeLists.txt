@@ -614,6 +614,7 @@ add_library(turfrt STATIC
   runtime/turfrt_abi.c
   runtime/turfrt_alloc.c
   runtime/turfrt_convert.c
+  runtime/turfrt_error.c
   runtime/turfrt_gc.c
   runtime/turfrt_net.c
   runtime/turfrt_panic.c
@@ -660,6 +661,7 @@ if(TURF_RT_SANITIZE)
     runtime/turfrt_abi.c
     runtime/turfrt_alloc.c
     runtime/turfrt_convert.c
+    runtime/turfrt_error.c
     runtime/turfrt_gc.c
     runtime/turfrt_net.c
     runtime/turfrt_panic.c

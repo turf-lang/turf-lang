@@ -3714,10 +3714,9 @@ void TypeChecker::visitTry(TryExprAST &Node) {
           Node.getLoc(),
           "`main` returns " + SpanLabels::aType(Declared) + ", so `try` has "
           "nowhere to return an error to.",
-          "Handle the error here with `f() recover as err run { ... return "
-          "1; };`, or `recover produce <expression>` for a fallback, or move the "
-          "work into a function that returns `!T` and call it from `main` with "
-          "`recover`.")
+          "Declare `main` as `fn main(): !" + Declared->getName() + "`, and the program prints "
+          "the error and exits with 1. Or handle it here with `f() recover as err run { ... "
+          "}`, or `recover produce <expression>` for a fallback.")
           .raise();
     } else {
       TryMisuseError(

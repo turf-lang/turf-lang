@@ -788,7 +788,7 @@ fn main(): int {
 - It is a prefix operator, so `try a() + try b()` is `(try a()) + (try b())`.
 - The enclosing function must return `!V`, for any `V`. `V` need not match the operand's success type: the union is open, so nothing is converted. `try` on a `!void` works as a statement (`try write(fd);`).
 - It works in any expression position, in a loop, and in a generic function.
-- It is error **E095** in `main` (which returns `int`; handle the error there with `recover`), in a function that returns a plain type, inside a `defer`, and on an operand that is not a `!T`.
+- It is error **E095** in a function that returns a plain type (a `main` that returns `int` included), inside a `defer`, and on an operand that is not a `!T`.
 - `try` is a reserved word.
 
 <!-- doc-example: fails E095 -->
@@ -804,6 +804,30 @@ fn main(): int {
     return n;
 }
 ```
+
+### An error that reaches `main`
+
+`main` may return `!int` or `!void`. On success the program exits with the value `main` returns, or 0 for `!void`. An error it returns is printed to standard error, and the program exits with 1:
+
+```turflang
+error ConfigError { NotFound(path: string), Empty }
+
+fn read_config(path: string): !int {
+    return ConfigError::NotFound(path, "file not found: " + path);
+}
+
+fn main(): !void {
+    immut n: int = try read_config("config.toml");
+    io::printline(n);
+    return;
+}
+```
+
+```text
+error: file not found: config.toml
+```
+
+An error that was built without a message is printed by its name, as in `error: ConfigError::Empty`. `main` still runs its `defer`s first, and what the program printed comes before the report.
 
 ### Returning a fallible call directly
 

@@ -274,5 +274,28 @@ if ($c.Rc -eq 0) {
 Write-Heading '7. a SIGBUS is reported like a SIGSEGV, not a bare crash'
 Write-Skip 'no SIGBUS on Windows; a bad access to a mapped page raises EXCEPTION_IN_PAGE_ERROR, which the vectored handler reports as an access violation (covered by the stack-overflow check above and tests/)'
 
+# --- 8 ---------------------------------------------------------------------------------
+Write-Heading '8. an error that main returns is reported, and the exit status is right'
+function Test-Main([string]$Name, [int]$Status, [string]$Report, [string]$Source) {
+  $src = Join-Path $work "$Name.tr"
+  Write-TextFile $src $Source
+  foreach ($level in @('-O0', '-O2')) {
+    $exe = Join-Path $work "$Name.exe"
+    $c = Invoke-Turfc -ArgList @($src, $level, '-o', $exe)
+    if ($c.Rc -ne 0) { Write-Fail "$Name $level failed to compile"; Write-Indented (Join-Output $c); continue }
+    $r = Invoke-Proc -File $exe -TimeoutSec 30
+    if ($r.Rc -eq $Status -and $r.Err.Replace("`r", '').TrimEnd("`n") -ceq $Report) {
+      Write-Pass "$Name $level`: exit $Status, stderr as expected"
+    } else {
+      Write-Fail "$Name $level`: expected exit $Status and '$Report', got exit $($r.Rc):"
+      Write-Indented $r.Err
+    }
+  }
+}
+Test-Main 'main_value' 7 '' "fn main(): !int { return 7; }`n"
+Test-Main 'main_void' 0 '' "fn main(): !void { return; }`n"
+Test-Main 'main_error' 1 'error: E::Bad' "error E { Bad }`nfn main(): !void { return E::Bad; }`n"
+Test-Main 'main_try' 1 'error: no such file' "error E { Bad(n: int) }`nfn a(): !int { return E::Bad(1, `"no such file`"); }`nfn main(): !int { return try a(); }`n"
+
 if ($script:Failed -eq 0) { Write-Host ''; Write-Host 'All runtime smoke checks passed.' -ForegroundColor Green }
 Complete-Smoke

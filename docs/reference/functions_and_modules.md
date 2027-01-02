@@ -50,7 +50,9 @@ parameter may be called `function`.
 - Order does not matter: a function can call one declared further down the
   file, and two functions can call each other.
 - `main` takes no parameters and returns `int` (the exit status) or `void`
-  (exit status 0).
+  (exit status 0). It may also return `!int` or `!void`: an error it returns is
+  printed to standard error and the exit status is 1. See
+  [An error that reaches `main`](error_handling.md#an-error-that-reaches-main).
 - A function that can fail returns `!T`; see [Error handling](error_handling.md).
 - A function can be generic, `fn<T> ident(x: T): T`; see
   [Generics and operators](generics_and_operators.md).

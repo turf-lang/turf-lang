@@ -2202,7 +2202,7 @@ static void testErrorPayloadDiagnostics() {
        "E093", "neither does one whose payload pattern can fail to match"},
       {"try in main",
        "fn main(): int { immut n: int = try open(\"x\"); return n; }", "E095",
-       "Handle the error here with"},
+       "Declare `main` as `fn main(): !int`"},
       {"try in a function returning int",
        "fn f(): int { return try open(\"x\"); }\nfn main(): int { return 0; }", "E095",
        "Declare the function `!int`"},

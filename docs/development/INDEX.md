@@ -90,6 +90,7 @@ Scripts are grouped as `scripts/{install,smoke,release,check,slm,dev}/`;
 | TDP-2-001 | Fixes in diagnostics without `--smart` | landed | 2026-10-15 | 2026-10-16 | diagnostics (new `CompilerFix.{h,cpp}`, `Errors.h`), Lexer, driver, TypeChecker, Resolver, SLM (`--smart` order, labels), test runner (`EXPECT-FIX`), scripts, tests, documentation | [TDP-2-001](changes/TDP-2-001.md) |
 | TDP-2-003 | Lint levels, `@deprecated`, the prelude-shadow check, the 2.0 compatibility corpus and the code registry (V-1 to V-5) | landed | 2026-10-19 | 2.2.0 | diagnostics (new `LintLevels.{h,cpp}`, registry rows E152–E171 and `SinceMinor`), Lexer (`add()`, `printDiag()`, `flushAll()`), driver (`--allow`/`--warn`/`--deny`/`--lint-set`, interface 1.8), turf-cli (`[lints]`), scripts, tests, documentation. Freeze: `FREEZE.md` §6.29 (F-LINT-1 … 5) | [TDP-2-003](changes/TDP-2-003.md) |
 | F-S4b | One CFG, built once | landed | 2026-12-27 | 2.5.0 | CFG/analysis (`CFG.{h,cpp}`, new `CFGExpr.cpp`, `ValueRange.cpp`, `Analysis.cpp`), Codegen (`CodegenFunc.cpp`), API tests, documentation. Output unchanged | [F-S4b](changes/F-S4b.md) |
+| ISSUE-406 | Error return traces and closed error sets | in progress | 2027-01-02 | | Codegen, TypeChecker, `runtime/` (new `turfrt_error.c`), diagnostics, tests, documentation | [ISSUE-406](changes/ISSUE-406.md) |
 
 ## How to use this directory
 
