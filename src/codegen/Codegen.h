@@ -125,7 +125,9 @@ inline constexpr const char *RuntimeAbiSymbol = "turf_rt_abi_2_0";
 // external C-ABI entry point) that calls turf_rt_abi_2_0() (FDN-006 stage 3
 // -- the ABI stamp, runtime/turfrt_abi.c), then turf_rt_init(), then the
 // renamed user body (forwarding argc/argv unchanged), then
-// turf_rt_shutdown(), then returns the user body's own result.
+// turf_rt_shutdown(), then returns the user body's own result. For a `main`
+// that returns `!T` (#406) it returns the success value, or prints the error
+// with turf_rt_report_error() and returns 1.
 //
 // Defined in CodegenFunc.cpp (the file that already owns every other
 // `Name == "main"` special case) but declared here, in the PUBLIC header,

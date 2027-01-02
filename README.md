@@ -275,7 +275,7 @@ empty input
 0
 ```
 
-`try` is not allowed in `main` (it returns `int`, not `!V`); handle the error there with `recover`. [Error handling](docs/reference/error_handling.md) has the rest.
+`try` needs a function that returns `!T`. `main` may be one: declared `!int` or `!void`, it prints an error it returns and the program exits with 1. [Error handling](docs/reference/error_handling.md) has the rest.
 
 ### `defer`
 

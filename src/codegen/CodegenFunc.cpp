@@ -200,6 +200,23 @@ static void EnsureArgvHelpers() {
   ArgvBuilder.CreateRet(ArgvBuilder.CreateGlobalString(""));
 }
 
+namespace {
+/// What the process exits with when `main` returns. FallibleNumber and
+/// FallibleOther are a `!T` main that succeeded: its value, or 0 for a `T`
+/// that is no number (`!void`, and `!string`, which 2.0 accepted).
+enum class MainStatusKind { Plain, FallibleNumber, FallibleOther };
+MainStatusKind MainStatus = MainStatusKind::Plain;
+
+MainStatusKind mainStatusOf(const TurfType *Ret) {
+  if (!Ret || !Ret->isErrorUnion())
+    return MainStatusKind::Plain;
+  const TurfType *T = static_cast<const TurfErrorUnionType *>(Ret)->getSuccessType();
+  return T && (T->isInt() || T->isInt32() || T->isBool() || T->isChar())
+             ? MainStatusKind::FallibleNumber
+             : MainStatusKind::FallibleOther;
+}
+} // namespace
+
 // RT-001 (docs/archive/ARCHITECTURE_OVERHAUL.md §8, F-MEM-4): see
 // src/codegen/Codegen.h's doc comment on WrapMainWithRuntimeBootstrap() for the
 // full contract and call-ordering requirement (must run after every
@@ -263,11 +280,12 @@ void WrapMainWithRuntimeBootstrap() {
   // and the process still needs a status, so its wrapper is `i32 main()`
   // returning 0. Before, the wrapper copied the void type and named the void
   // call's result, which the verifier rejected as an internal error.
+  // A `!T` main returns a FallibleValue, which is no status either (#406).
   const bool VoidMain = FT->getReturnType()->isVoidTy();
+  const bool FallibleMain = MainStatus != MainStatusKind::Plain;
+  Type *I32Ty = Type::getInt32Ty(*TheContext);
   FunctionType *WrapperFT =
-      VoidMain ? FunctionType::get(Type::getInt32Ty(*TheContext), FT->params(),
-                                   FT->isVarArg())
-               : FT;
+      VoidMain || FallibleMain ? FunctionType::get(I32Ty, FT->params(), FT->isVarArg()) : FT;
   Function *Wrapper = Function::Create(WrapperFT, Function::ExternalLinkage,
                                        "main", TheModule.get());
   BasicBlock *EntryBB = BasicBlock::Create(*TheContext, "entry", Wrapper);
@@ -281,6 +299,27 @@ void WrapMainWithRuntimeBootstrap() {
     ForwardedArgs.push_back(&A);
   Value *Result =
       WB.CreateCall(UserMain, ForwardedArgs, VoidMain ? "" : "user_main_result");
+
+  if (FallibleMain) {
+    BasicBlock *OkBB = BasicBlock::Create(*TheContext, "main.ok", Wrapper);
+    BasicBlock *FailBB = BasicBlock::Create(*TheContext, "main.fail", Wrapper);
+    WB.CreateCondBr(WB.CreateExtractValue(Result, 0, "isok"), OkBB, FailBB);
+
+    WB.SetInsertPoint(FailBB);
+    FunctionCallee Report = TheModule->getOrInsertFunction(
+        "turf_rt_report_error",
+        FunctionType::get(I32Ty, {PointerType::get(*TheContext, 0)}, false));
+    Value *Failed = WB.CreateCall(Report, {WB.CreateExtractValue(Result, 2, "err")});
+    WB.CreateCall(ShutdownFn, {});
+    WB.CreateRet(Failed);
+
+    WB.SetInsertPoint(OkBB);
+    WB.CreateCall(ShutdownFn, {});
+    WB.CreateRet(MainStatus == MainStatusKind::FallibleNumber
+                     ? WB.CreateTrunc(WB.CreateExtractValue(Result, 1, "bits"), I32Ty)
+                     : ConstantInt::get(I32Ty, 0));
+    return;
+  }
 
   WB.CreateCall(ShutdownFn, {});
   if (VoidMain)
@@ -495,6 +534,7 @@ Value *FuncDefExprAST::codegen() {
                     PointerType::get(*TheContext, 0)};
       ArgNames = {"argc", "argv"};
       Linkage = Function::ExternalLinkage;
+      MainStatus = mainStatusOf(sem::returnType(*this));
     } else {
       for (const auto &P : sem::params(*this)) {
         ParamTypes.push_back(getLLVMType(P.Type.get()));

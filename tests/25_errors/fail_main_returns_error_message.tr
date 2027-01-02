@@ -1,0 +1,12 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: file not found: config.toml
+// #406: an error with a message is reported by it, and a payload changes nothing.
+error ConfigError { NotFound(path: string) }
+
+fn read_config(path: string): !int {
+    return ConfigError::NotFound(path, "file not found: " + path);
+}
+
+fn main(): !int {
+    return try read_config("config.toml");
+}

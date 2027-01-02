@@ -39,6 +39,8 @@
 #      attempt, which never actually reached this path); linking with
 #      TURF_HOME pointing at a runtime-less tree gives a TurfLang
 #      diagnostic, not cc's own generic linker error.
+#   8. `main` returning `!int` or `!void` (#406): the exact exit status and the exact
+#      report on stderr, at -O0 and -O2.
 #
 # Usage: scripts/smoke/runtime_smoke.sh
 # Exit:  0 = every check passed; 1 = at least one failed.
@@ -411,6 +413,31 @@ if cc -std=gnu11 -I runtime "$WORKDIR/bus.c" "$LIBTURFRT" -o "$WORKDIR/bus" > "$
 else
   fail "bus.c failed to compile:"; cat "$WORKDIR/bus.compile.log"
 fi
+
+echo -e "${BOLD}8. an error that main returns is reported, and the exit status is right${RESET}"
+# check_main NAME STATUS STDERR SOURCE
+check_main() {
+  printf '%s\n' "$4" > "$WORKDIR/$1.tr"
+  for LEVEL in -O0 -O2; do
+    if ! "$TURF" "$WORKDIR/$1.tr" "$LEVEL" -o "$WORKDIR/$1" > "$WORKDIR/$1.log" 2>&1; then
+      fail "$1 $LEVEL failed to compile:"; cat "$WORKDIR/$1.log"; continue
+    fi
+    "$WORKDIR/$1" > "$WORKDIR/$1.out" 2> "$WORKDIR/$1.err"
+    STATUS=$?
+    if [ "$STATUS" -eq "$2" ] && [ "$(cat "$WORKDIR/$1.err")" = "$3" ]; then
+      pass "$1 $LEVEL: exit $STATUS, stderr as expected"
+    else
+      fail "$1 $LEVEL: expected exit $2 and '$3', got exit $STATUS:"; cat "$WORKDIR/$1.err"
+    fi
+  done
+}
+check_main main_value 7 "" 'fn main(): !int { return 7; }'
+check_main main_void 0 "" 'fn main(): !void { return; }'
+check_main main_error 1 "error: E::Bad" 'error E { Bad }
+fn main(): !void { return E::Bad; }'
+check_main main_try 1 "error: no such file" 'error E { Bad(n: int) }
+fn a(): !int { return E::Bad(1, "no such file"); }
+fn main(): !int { return try a(); }'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

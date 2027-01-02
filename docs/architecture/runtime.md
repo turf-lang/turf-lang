@@ -50,6 +50,7 @@ into every compiled Turf program, the same relationship `-lm` has.
 | `runtime/turfrt_alloc.c` | `turf_rt_init()`/`turf_rt_shutdown()`, the three allocation entry points, `turf_rt_checked_free()`, `turf_rt_stats()`. |
 | `runtime/turfrt_gc.c` | The collector: block table, root discovery, mark, sweep, pins, the testing aids. |
 | `runtime/turfrt_panic.c` | `turf_rt_panic()`, and `turfrt_abort()` / `turfrt_flush_stdout()`, bound by `lib/std/core/sys.tr`. |
+| `runtime/turfrt_error.c` | `turf_rt_report_error()`, the report of an error `main` returned. |
 | `runtime/turfrt_convert.c` | `turf_rt_str_to_int()` and `turf_rt_str_to_double()`, the string-to-number casts. |
 | `runtime/turfrt_types.c` | `turf_rt_typedesc_is_pointer_word()`, the one reader of a descriptor's bitmap. |
 | `runtime/turfrt_abi.c` | The ABI stamp (§7.3). |

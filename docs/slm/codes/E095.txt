@@ -5,8 +5,8 @@ CAUSE:
   error value (same variant, payload and message) from the enclosing function after
   running its pending `defer`s, exactly like `return`; on success it is just the
   value. It needs:
-    - an enclosing function that returns `!V` (any V) -- `main` returns `int`, so
-      nothing can fail out of it;
+    - an enclosing function that returns `!V` (any V) -- a `main` that returns `int`
+      does not, one declared `!int` or `!void` does;
     - a place where `return` is allowed -- NOT inside a `defer`;
     - a fallible operand -- `try plain()` where `plain` returns `int` has no error
       to pass on;
@@ -18,7 +18,7 @@ INCORRECT:
     error IOError { NotFound(path: string) }
     fn open(p: string): !int { ... }
     fn main(): int {
-        immut n: int = try open("x");   // 'main' returns 'int'
+        immut n: int = try open("x");   // this 'main' returns 'int'
         return n;
     }
 

@@ -335,11 +335,15 @@ after running pending `defer`s exactly as `return` does. It is sugar for
 "return type mismatch", and the bare-error restriction on `recover as` would fire
 on an error that is merely passed on.
 
-`try` is illegal (E095) at the top level, in a function not returning `!V` (`main`,
-returning `int`, included), inside a `defer` (INV-DEFER-2; counted by
+`try` is illegal (E095) at the top level, in a function not returning `!V` (a `main`
+that returns `int` included), inside a `defer` (INV-DEFER-2; counted by
 `Resolver::DeferDepth_`, since `FindEscapingControlFlow()` only walks statements
 and a `try` is an expression), and on a non-fallible operand. `try` is a reserved
 word (`TOK_TRY`).
+
+A `main` that returns `!T` hands its `FallibleValue` to the wrapper around it
+(`WrapMainWithRuntimeBootstrap()`), which returns the success value as the exit
+status, or calls `turf_rt_report_error()` and returns its 1 (#406).
 
 ```turflang
 fn twice(n: int): !int {

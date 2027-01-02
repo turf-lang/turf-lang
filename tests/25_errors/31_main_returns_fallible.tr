@@ -1,0 +1,20 @@
+// #406: `main` may return `!int`. On success the program exits with its value,
+// so this one exits 0, and a handled error leaves nothing behind.
+// EXPECT-NO-DIAG: E169
+import test;
+
+error IOError { NotFound }
+
+fn open(ok: bool): !int {
+    if !ok {
+        return IOError::NotFound;
+    }
+    return 3;
+}
+
+fn main(): !int {
+    immut fallback: int = open(false) recover produce 4;
+    immut n: int = try open(true);
+    test::assert_eq(n + fallback, 7, "`try` in `main` gives the success value");
+    return 0;
+}

@@ -372,6 +372,25 @@ void turf_rt_panic(const char *kind, const char *msg, const char *file,
                     int line);
 
 /*
+ * An error value, the `%TurfErrorValue` codegen builds (getErrorValueType(),
+ * src/codegen/CodegenCore.cpp; the two layouts change together).
+ */
+typedef struct TurfErrorValue {
+  const char *tag;     /* the qualified name, `IOError::NotFound`; static */
+  const char *message; /* "" when the error was built without one */
+  void *payload;       /* the variant's fields, or NULL */
+} TurfErrorValue;
+
+/*
+ * turf_rt_report_error -- the report of an error `main` returned, on stderr:
+ * `error: ` and the message, or the qualified name of an error without one.
+ * Flushes stdout first, as turf_rt_panic() does. Returns the program's exit
+ * status, 1. Called by the `main` wrapper of a program whose `main` returns
+ * `!T` (WrapMainWithRuntimeBootstrap(), src/codegen/CodegenFunc.cpp).
+ */
+int turf_rt_report_error(const TurfErrorValue *err);
+
+/*
  * turfrt_abort -- flushes stdout, then abort()s. lib/std/core/sys.tr's
  * abort() and panic() end through it, so the output a program printed before
  * ending abnormally is not lost in stdio's buffer (abort() flushes nothing).
