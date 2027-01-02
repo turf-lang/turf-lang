@@ -461,6 +461,7 @@ add_library(turfcore STATIC
   src/resolve/ResolverDecl.cpp
   src/resolve/ResolverCall.cpp
   src/resolve/ResolverTypeIdentity.cpp
+  src/resolve/ResolverErrorSet.cpp
   src/resolve/ResolverVisibility.cpp
   src/resolve/SymbolTable.cpp
   src/sema/TypeCheckerCore.cpp
@@ -470,6 +471,7 @@ add_library(turfcore STATIC
   src/sema/TypeCheckerCall.cpp
   src/sema/TypeCheckerVisibility.cpp
   src/sema/TypeCheckerPattern.cpp
+  src/sema/TypeCheckerErrorSet.cpp
   src/sema/PatternCoverage.cpp
   src/sema/TypeCheckerLambda.cpp
   src/sema/TypeCheckerSlice.cpp

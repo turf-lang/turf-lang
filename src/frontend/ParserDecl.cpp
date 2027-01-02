@@ -674,6 +674,58 @@ std::unique_ptr<ExprAST> ParseErrorDecl() {
   return Decl;
 }
 
+// ParseErrorSet - called when CurTok == TOK_ERROR, after a function's return
+// type (F-15b, #406). Parses `error { Path, Path, ... }`, a path being `E`,
+// `E::V`, `m::E` or `m::E::V`. What a path names is the Resolver's question
+// (Resolver::resolveErrorSet()).
+static bool ParseErrorSet(std::optional<WrittenErrorSet> &Out) {
+  WrittenErrorSet Set;
+  Set.Loc = Lex().CurLoc;
+  getNextToken(); // eat 'error'
+  if (Parser().CurTok != '{') {
+    LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
+               "I expected a `{` after `error`, to list the errors this function can return.\n"
+               "  Hint: Write the set as in `: !int error { ConfigError, NetError::Timeout } { ... }`.",
+               SLM::ErrorCategory::DECLARATION);
+    return false;
+  }
+  getNextToken(); // eat '{'
+  while (Parser().CurTok != '}') {
+    WrittenErrorSet::Entry Entry;
+    Entry.Loc = Lex().CurLoc;
+    do {
+      if (!Entry.Path.empty())
+        getNextToken(); // eat '::'
+      if (Parser().CurTok != TOK_IDENTIFIER || Entry.Path.size() == 3) {
+        LogErrorAt(Lex().CurLoc, ErrCode::ExpectedName,
+                   "I expected the name of an error type or of one of its variants in this error set.\n"
+                   "  Hint: Write names as in `error { ConfigError, NetError::Timeout }`.",
+                   SLM::ErrorCategory::DECLARATION);
+        return false;
+      }
+      Entry.Path.push_back(Lex().IdentifierStr);
+      getNextToken();
+    } while (Parser().CurTok == TOK_SCOPE);
+    Entry.ModuleKey = ModuleKeyFor(Entry.Path.front());
+    Entry.Loc.EndLine = Lex().PrevTokEndLine;
+    Entry.Loc.EndCol = Lex().PrevTokEndCol;
+    Set.Entries.push_back(std::move(Entry));
+    if (Parser().CurTok == ',') {
+      getNextToken();
+    } else if (Parser().CurTok != '}') {
+      LogErrorAt(Lex().CurLoc, ErrCode::MissingComma,
+                 "I expected a `,` or a `}` after this name in the error set.",
+                 SLM::ErrorCategory::DECLARATION);
+      return false;
+    }
+  }
+  getNextToken(); // eat '}'
+  Set.Loc.EndLine = Lex().PrevTokEndLine;
+  Set.Loc.EndCol = Lex().PrevTokEndCol;
+  Out = std::move(Set);
+  return true;
+}
+
 // ParseExternDecl - called when CurTok == TOK_EXTERN.
 // Parses: extern fn Name(paramName: paramType, ...): ReturnType;
 std::unique_ptr<ExprAST> ParseExternDecl() {
@@ -1387,6 +1439,18 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
                       : SourceLocation{RetTypeStart.Line, RetTypeStart.Col, RetTypeStart.Filename,
                                        Lex().PrevTokEndLine, Lex().PrevTokEndCol};
 
+  std::optional<WrittenErrorSet> ErrorSet;
+  if (Parser().CurTok == TOK_ERROR && !ParseErrorSet(ErrorSet))
+    return nullptr;
+  if (ErrorSet && AsLambda) {
+    LogErrorAt(ErrorSet->Loc, ErrCode::InvalidErrorSet,
+               "I cannot give a lambda an error set, because the set belongs to a named function, and "
+               "the lambda is a value of type `" + FnHead + "(...): " + RetType->spelling() + "`.\n"
+               "  Hint: Delete the set, or declare a named function with it and use its name here.",
+               SLM::ErrorCategory::DECLARATION);
+    return nullptr;
+  }
+
   // `fn f(): int;` used to build a FuncDefExprAST with a null Body as a
   // "forward declaration". Turf has none (the program is one pass over all
   // declarations, and a C function is declared with `extern fn`), and nothing
@@ -1423,6 +1487,7 @@ std::unique_ptr<ExprAST> ParseFuncDef(bool HasCallerLocation, SourceLocation Sta
                                               IsStaticMethodDecl, HasCallerLocation);
   Def->BodyEnd = Lex().CurLoc;
   Def->RetTypeLoc = RetTypeLoc;
+  Def->ErrorSet = std::move(ErrorSet);
   Def->TypeParamLocs = std::move(TypeParamLocs);
   Def->UsesTry = TryScope.used();
   Def->SizeParams = SizeParams;
@@ -1691,6 +1756,10 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
     return nullptr;
   }
 
+  std::optional<WrittenErrorSet> ErrorSet;
+  if (Parser().CurTok == TOK_ERROR && !ParseErrorSet(ErrorSet))
+    return nullptr;
+
   // Same null-Body hazard as ParseFunction's `;` case: no consumer accepts it.
   if (Parser().CurTok == ';') {
     LogErrorAt(Lex().CurLoc, ErrCode::MissingOpeningDelimiter,
@@ -1713,6 +1782,7 @@ std::unique_ptr<ExprAST> ParseOperatorDecl(bool HasCallerLocation) {
                                               std::move(Body), TypeParams,
                                               /*IsStaticMethodDecl=*/false,
                                               HasCallerLocation);
+  Def->ErrorSet = std::move(ErrorSet);
   Def->TypeParamLocs = std::move(TypeParamLocs);
   Def->UsesTry = TryScope.used();
   return Def;

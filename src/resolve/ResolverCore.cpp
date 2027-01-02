@@ -370,7 +370,15 @@ static void CollectReturnedErrorTypeNames(
     return TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
   };
   if (auto *Ret = dynamic_cast<const ReturnExprAST *>(E)) {
-    if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
+    // `return c give E::A otherwise E::B;`: as for a `compare` arm, below.
+    if (auto *If = dynamic_cast<const IfExprAST *>(Ret->getVal())) {
+      for (const ExprAST *V : {static_cast<const ExprAST *>(If->getBranches().front().Body.get()),
+                               static_cast<const ExprAST *>(If->getElseBody())}) {
+        const auto *Made = dynamic_cast<const FuncCallExprAST *>(V);
+        FoundReboundError |=
+            dynamic_cast<const ScopeAccessExprAST *>(Made ? Made->getCallee() : V) != nullptr;
+      }
+    } else if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
       Out.push_back(Spelling(SA));
     } else if (auto *FC = dynamic_cast<const FuncCallExprAST *>(Ret->getVal())) {
       if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
@@ -411,6 +419,18 @@ static void CollectReturnedErrorTypeNames(
   }
   if (auto *Assign = dynamic_cast<const AssignmentExprAST *>(E)) {
     CollectReturnedErrorTypeNames(Assign->getRHS(), Out, FoundReboundError, BoundErrNames);
+    return;
+  }
+  // An error returned from a `compare` arm, where one error is converted to
+  // another, is a real error too. Its name stays out of Out, and the flag says
+  // that Out is not the whole list: programs 2.0 accepted rely on the bare-error
+  // check (visitRecoverExpr()) not knowing it.
+  if (auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+    std::vector<std::string> InArms;
+    for (const auto &Arm : Cmp->getArms())
+      CollectReturnedErrorTypeNames(Arm.Body.get(), InArms, FoundReboundError, BoundErrNames);
+    CollectReturnedErrorTypeNames(Cmp->getOtherBody(), InArms, FoundReboundError, BoundErrNames);
+    FoundReboundError |= !InArms.empty();
     return;
   }
   if (auto *Rec = dynamic_cast<const RecoverExprAST *>(E)) {
@@ -464,6 +484,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   Sym.HasCallerLocation = Node.hasCallerLocation();
   Sym.Annotations = Node.getAnnotations();
   Sym.IsPublic = Node.isPublic();
+  Sym.Errors = sem::errorSet(Node);
   // NM-3 (src/sema/Intrinsics.h, kind 5). A module key names the standard
   // library's module whenever it equals a stdlib name: a root module of that
   // name is an E090 at its import, and a dependency's module is keyed

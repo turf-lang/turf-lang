@@ -313,6 +313,7 @@ void Resolver::resolveDeclarationSpellingsIn(ExprAST *Node, const std::string &M
       Params.push_back({Resolve(P.Type, TypeParams, TypeOnly), P.Name, P.Loc, P.TypeLoc});
     sem::setResolvedSignature(*Func, std::move(Params),
                               Resolve(Func->getWrittenReturnTypePtr(), TypeParams, TypeOnly));
+    sem::setErrorSet(*Func, resolveErrorSet(*Func, Module, /*Report=*/false));
     return;
   }
 

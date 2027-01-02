@@ -17,6 +17,7 @@
  *          covers nothing, so the answer errs towards "not covered".
  */
 
+#include "sema/ErrorSet.h"
 #include "sema/Types.h"
 
 #include <cstdint>
@@ -30,7 +31,9 @@ class ExprAST;
 class PatternCoverage {
 public:
   /// @p Subject is the type of the value matched, resolved (not a NamedType).
-  explicit PatternCoverage(TurfTypePtr Subject);
+  /// @p Listed is for an error of any type: the ones that can arrive, or null
+  /// when any can (ErrorSet.h).
+  explicit PatternCoverage(TurfTypePtr Subject, const ErrorSetPtr &Listed = nullptr);
   ~PatternCoverage();
 
   /// Adds an UNGUARDED header. A guarded one may fail, so it covers nothing.
@@ -49,9 +52,11 @@ public:
   static std::optional<int64_t> literalValue(const ExprAST *E);
 
   struct Pat;
+  struct ShapeSet;
 
 private:
   TurfTypePtr Subject_;
+  std::shared_ptr<const ShapeSet> Listed_;
   std::vector<std::shared_ptr<Pat>> Rows_;
 };
 

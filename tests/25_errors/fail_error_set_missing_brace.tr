@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E107
+// EXPECT-DIAG: I expected a `{` after `error`, to list the errors this function can return.
+// Test (fail): the set is a list in braces, even for one error.
+error E {
+    Bad
+}
+
+fn f(): !int error E {
+    return E::Bad;
+}
+
+fn main(): int {
+    return f() recover produce 0;
+}

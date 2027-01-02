@@ -2,17 +2,20 @@
 
 | | |
 |---|---|
-| **Status** | in progress: parts 1 and 2 of 3 |
+| **Status** | done |
 | **Dates** | started 2027-01-02 |
 | **Line** | 2.5.0 |
 | **Design** | [TDP-2-013](https://turflang.org/tdp/2-013) |
-| **Frozen decisions** | F-ERR-1, F-ERR-2 (new), F-ERR-3 (new) |
+| **Frozen decisions** | F-ERR-1, F-ERR-2 (new), F-ERR-3 (new), F-ERR-4 (new) |
 
 ## Why
 
 An error that reached the top of a program was lost. `main` could be declared
 `!int` or `!void`, but the process exited with 0 or 1 by accident and printed
 nothing.
+
+A `!T` did not say which errors it can return, so a `compare` over one always needed
+an `otherwise`, and a new error was never pointed out to the callers.
 
 ## Language semantics
 
@@ -39,6 +42,22 @@ error: file not found: config.toml
 The newest 32 steps are kept and a line counts the others. A `recover` discards
 the trace, `return err;` included. A lambda is named `a lambda`.
 
+**Part 3, F-15b.** A function may list the errors it can return:
+
+```turflang
+fn read_config(path: string): !Config error { ConfigError, NetError::Timeout } { ... }
+```
+
+It returns no other (E211), and a `compare` over the `err` of a call to it needs no
+`otherwise` once it covers them. `FREEZE.md` §6.18 has the rules. Choices the issue
+left open:
+
+- An `operator` may have a set. A lambda and a function type may not.
+- A pattern for an error the call does not list is E092, as for a declared error type.
+- An entry listed twice, and a type listed with one of its variants, is E210.
+- `err` may not be given an error its call does not list (E066).
+- A `pub` function may not list a private error type (E089).
+
 The hint of E095 in a `main` that returns `int` or `void` offers `!int` or `!void`.
 
 ### Is this breaking?
@@ -55,6 +74,14 @@ return type, so other `!T` are not rejected: they exit with the value of a numbe
   place, and `recover as err` calls `turf_rt_forget_trace()`. `%TurfErrorValue` has a
   fourth field, `trace`. `%FallibleValue` is unchanged.
 - **TypeChecker** · the E095 hint in `main`.
+- **Parser** · `ParseErrorSet()`; `FuncDefExprAST::ErrorSet` holds the names.
+- **Resolver** · `resolveErrorSet()` (`ResolverErrorSet.cpp`) gives the `ErrorSet`.
+- **TypeChecker** · `TypeCheckerErrorSet.cpp` checks what leaves the function;
+  `PatternCoverage` takes the set as the values an `err` can have.
+- **Codegen** · nothing for sets. `return` of an error that is not a variant or a
+  variable (`c give E::A otherwise E::B`, a call, a field) gave a success holding the
+  error's address, in every version so far. It now asks the TypeChecker
+  (`Fact::ReturnsError`).
 
 ## Runtime changes
 
@@ -70,6 +97,7 @@ None
 ## New invariants
 
 - INV-ERR-3: an error value with a trace has one owner.
+- INV-ERR-4: the `err` of a call with an error set holds only listed errors.
 
 ## Removed assumptions
 
@@ -83,6 +111,8 @@ None
 - `scripts/smoke/runtime_smoke.sh` and its PowerShell twin, check 8: exact exit
   status and report at `-O0` and `-O2`
 
+- `tests/25_errors/33_error_sets.tr`, `error_sets_rejected.tr`, `fail_error_set_*.tr`
+- `tests/25_errors/34_return_error_expression.tr`
 - `tests/25_errors/fail_error_trace_*.tr`, `tests/41_gc/fail_error_trace_survives_collection.tr`
 
 ## Performance
@@ -109,11 +139,16 @@ was not measured: a library it links is missing on that machine.
 - A bare `E::V` is a constant in read-only memory, so a trace is never written to an
   error value that has none. One buffer for the whole program does not work either: a
   `defer` can raise and handle an error while another is on its way up.
+- Two error types can share a name across modules. `ErrorSet::shown()` adds the module
+  then, and `PatternCoverage` tells them apart by that name.
+- E169 does not see an error returned as a call's result or a field. It now sees one
+  returned from a `compare` arm or a `give ... otherwise`.
 - `turf_rt_shutdown()` runs on both ways out of the wrapper.
 
 ## Handbook impact
 
-The chapter on errors says `try` cannot be used in `main`.
+The chapter on errors says `try` cannot be used in `main`, and that an `err` always
+needs `otherwise`.
 
 ## Related records
 

@@ -1,0 +1,229 @@
+// F-15b (#406, F-ERR-4): a function lists the errors it can fail with, and a
+// `compare` over the error of a call to it needs no `otherwise` when it covers
+// the list.
+import error_set_module;
+import test;
+
+error ConfigError {
+    NotFound,
+    BadValue(name: string)
+}
+
+// A whole type, one variant of another, and a variant with a payload.
+fn read(n: int): !int error { ConfigError, NetError::Timeout } {
+    if n < 0 {
+        return ConfigError::NotFound;
+    }
+    if n == 100 {
+        return ConfigError::BadValue("port", "not a port");
+    }
+    // Converting an error the set does not hold.
+    immut v: int = error_set_module::fetch(n) recover as err run {
+        compare err {
+            matches NetError::Timeout:
+            return NetError::Timeout;
+            done
+            matches NetError::Reset(..):
+            return ConfigError::NotFound;
+            done
+        }
+    };
+    return v;
+}
+
+// `return f();` passes the same errors on, and the whole type may be listed as
+// each of its variants. A module's type may be written with its module.
+fn passes(n: int): !int error { ConfigError::NotFound, ConfigError::BadValue, error_set_module::NetError } {
+    return read(n);
+}
+
+// So does `try`, and a closed `!T` is accepted where an open one is expected.
+fn tries(n: int): !int error { NetError, ConfigError, } {
+    return try passes(n) + 1;
+}
+
+fn open(n: int): !int {
+    return try tries(n);
+}
+
+// A set used before the function that has it is declared, and the error bound by
+// `recover as err` passed on.
+fn rethrows(): !int error { Later::Full } {
+    immut v: int = later() recover as err run {
+        return err;
+    };
+    return v;
+}
+
+fn later(): !int error { Later::Full } {
+    return Later::Full;
+}
+
+error Later {
+    Empty,
+    Full
+}
+
+fn either(full: bool): !int error { Later } {
+    return full give Later::Full otherwise Later::Empty;
+}
+
+// Two error types of one name.
+fn same_name(n: int): !int error { ConfigError::NotFound, error_set_module::ConfigError } {
+    if n == 0 {
+        return ConfigError::NotFound;
+    }
+    return try error_set_module::elsewhere();
+}
+
+struct Shelf {
+    size: int
+}
+
+fn Shelf.new(size: int): void {
+    self.size = size;
+}
+
+fn Shelf.first(): !int error { Later::Empty } {
+    if self.size == 0 {
+        return Later::Empty;
+    }
+    return self.size;
+}
+
+operator [](s: Shelf, i: int): !int error { Later::Full } {
+    if i >= s.size {
+        return Later::Full;
+    }
+    return i;
+}
+
+fn at(s: Shelf, i: int): !int error { Later::Full } {
+    return try s[i];
+}
+
+fn over(s: string): !int error { Later::Empty } {
+    return Later::Empty;
+}
+
+fn over(n: int): !int error { Later::Full } {
+    return Later::Full;
+}
+
+fn name_of(n: int): string {
+    immut _v: int = tries(n) recover as err run {
+        compare err {
+            matches ConfigError::NotFound:
+            return "not found";
+            done
+            matches ConfigError::BadValue(name):
+            return name + ": " + err.message;
+            done
+            matches NetError::Timeout:
+            matches NetError::Reset(_):
+            return "network";
+            done
+        }
+    };
+    return "none";
+}
+
+fn same_name_code(n: int): int {
+    return same_name(n) recover as err run {
+        compare err {
+            matches ConfigError::NotFound:
+            return 1;
+            done
+            matches error_set_module::ConfigError::Elsewhere:
+            return 2;
+            done
+            matches error_set_module::ConfigError::NotFound:
+            return 3;
+            done
+        }
+    };
+}
+
+fn kept(s: string, n: int): string {
+    return error_set_module::keep(s, n) recover as err run {
+        return compare err {
+            NetError::Timeout => "timeout",
+        };
+    };
+}
+
+@test
+fn errors_in_a_set_arrive(): void {
+    test::assert_eq(name_of(0 - 1), "not found");
+    test::assert_eq(name_of(1), "network");
+    test::assert_eq(name_of(2), "not found");
+    test::assert_eq(name_of(100), "port: not a port");
+    test::assert_eq(name_of(3), "none");
+}
+
+@test
+fn two_types_of_one_name(): void {
+    test::assert_eq(same_name_code(0), 1);
+    test::assert_eq(same_name_code(1), 2);
+}
+
+@test
+fn generic_functions_keep_their_set(): void {
+    test::assert_eq(kept("a", 0), "timeout");
+    test::assert_eq(kept("a", 1), "a");
+}
+
+@test
+fn each_overload_has_its_own_set(): void {
+    immut _a: int = over("x") recover as err run {
+        compare err {
+            matches Later::Empty:
+            return;
+            done
+        }
+    };
+    test::fail("over(string) must fail");
+}
+
+@test(error, Later::Empty)
+fn a_method_has_a_set(): !void error { Later::Empty } {
+    immut s: Shelf = Shelf::new(0);
+    immut _n: int = try s.first();
+    return;
+}
+
+@test(error, Later::Full)
+fn an_operator_has_a_set(): !void error { Later } {
+    immut s: Shelf = Shelf::new(2);
+    immut _n: int = try at(s, 5);
+    return;
+}
+
+@test(error, Later::Full)
+fn a_bound_error_is_passed_on(): !void {
+    immut _n: int = try rethrows();
+    return;
+}
+
+@test(error, Later::Empty)
+fn a_choice_of_listed_errors(): !void {
+    immut _n: int = try either(false);
+    return;
+}
+
+// The set belongs to the declaration: a function value is a plain `!int`.
+@test
+fn a_function_value_is_open(): void {
+    immut f: fn(int): !int = tries;
+    immut _v: int = f(1) recover as err run {
+        compare err {
+            matches NetError::Timeout:
+            return;
+            done
+            otherwise:
+            test::fail("the wrong error");
+        }
+        return;
+    };
+    test::fail("f(1) must fail");
+}

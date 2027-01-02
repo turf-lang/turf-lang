@@ -603,6 +603,21 @@ inline void setResolvedDef(const FuncDefExprAST &N, std::shared_ptr<ResolverFunc
 /// open parameter, F-S3), else the written one.
 inline const TurfType *returnType(const FuncDefExprAST &N) { return returnTypePtr(N).get(); }
 inline const ResolverFunctionSymbol *getResolvedDef(const FuncDefExprAST &N) { return resolvedDef(N).get(); }
+/// The errors the function lists (F-15b), or null when its `!T` is open. The
+/// Resolver records them; the Monomorphizer gives a clone its template's.
+inline ErrorSetPtr errorSet(const FuncDefExprAST &N) { return ReadModel().errorSet(N.getNodeID()); }
+inline void setErrorSet(const FuncDefExprAST &N, ErrorSetPtr Set) {
+  WriteModel().setErrorSet(N.getNodeID(), std::move(Set));
+}
+
+// ── RecoverExprAST ──────────────────────────────────────────────────────────
+/// The `err` of `recover as err run { ... }`; null for the other forms.
+inline const std::shared_ptr<VariableSymbol> &resolvedSymbol(const RecoverExprAST &N) {
+  return ReadModel().symbol(N.getNodeID(), SymbolSlot::Name);
+}
+inline void setResolvedSymbol(const RecoverExprAST &N, std::shared_ptr<VariableSymbol> Sym) {
+  WriteModel().setSymbol(N.getNodeID(), SymbolSlot::Name, std::move(Sym));
+}
 
 // ── ArrayDeclExprAST ────────────────────────────────────────────────────────
 /// The variable the Resolver declared for this node, in the SemanticModel

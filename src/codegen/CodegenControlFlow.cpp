@@ -1244,7 +1244,10 @@ Value *ReturnExprAST::codegen() {
       // `err`'s tag pointer silently boxed into the SUCCESS slot instead
       // (IsError=false), producing a garbage "successful" int value
       // instead of the propagated error.
-      bool IsError = IsErrorTagExpr(Val.get());
+      // The TypeChecker's fact covers every other expression of an error type
+      // (a `give ... otherwise`, a call that returns an error, a field).
+      bool IsError = IsErrorTagExpr(Val.get()) ||
+                     sem::fact(*this, SemanticModel::Fact::ReturnsError);
       Builder->CreateRet(WrapFallibleValue(RetVal, IsError));
     } else {
       RetVal = CastToType(RetVal, CurrentFuncReturnType, "retcast", Loc);

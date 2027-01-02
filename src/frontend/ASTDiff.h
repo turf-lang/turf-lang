@@ -9,6 +9,15 @@
 // category the way the node classes themselves do.
 #include "frontend/AST.h"
 
+/// Whether the two functions list the same errors after their return types.
+inline bool sameErrorSet(const FuncDefExprAST &A, const FuncDefExprAST &B) {
+  if (!A.ErrorSet || !B.ErrorSet)
+    return !A.ErrorSet && !B.ErrorSet;
+  return std::equal(A.ErrorSet->Entries.begin(), A.ErrorSet->Entries.end(),
+                    B.ErrorSet->Entries.begin(), B.ErrorSet->Entries.end(),
+                    [](const auto &X, const auto &Y) { return X.Path == Y.Path; });
+}
+
 inline std::unique_ptr<ExprAST> CloneExprAST(const ExprAST *Node) {
   if (!Node)
     return nullptr;
@@ -382,7 +391,8 @@ CollectChangedNodeIDsInternal(const ExprAST *OriginalAST,
     auto *ModFunc = dynamic_cast<const FuncDefExprAST *>(ModifiedAST);
     bool signatureChanged = false;
     if (OrigFunc->getName() != ModFunc->getName() ||
-        !sameTypeSyntax(OrigFunc->getWrittenReturnTypePtr(), ModFunc->getWrittenReturnTypePtr())) {
+        !sameTypeSyntax(OrigFunc->getWrittenReturnTypePtr(), ModFunc->getWrittenReturnTypePtr()) ||
+        !sameErrorSet(*OrigFunc, *ModFunc)) {
       signatureChanged = true;
     } else if (OrigFunc->getWrittenParams().size() != ModFunc->getWrittenParams().size()) {
       signatureChanged = true;

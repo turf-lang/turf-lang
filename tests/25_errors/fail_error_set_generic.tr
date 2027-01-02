@@ -1,0 +1,14 @@
+// EXPECT-DIAG: E210
+// EXPECT-DIAG: `T` is a type parameter, and an error set lists error types by name.
+// Test (fail): an error set cannot be generic.
+error E {
+    Bad
+}
+
+fn<T> keep(x: T): !T error { T } {
+    return E::Bad;
+}
+
+fn main(): int {
+    return keep(1) recover produce 0;
+}

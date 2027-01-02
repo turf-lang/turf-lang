@@ -21,16 +21,9 @@
 
 namespace {
 
-// The shapes a value of one type can have. Open: they cannot be listed (a
-// `string`, an error of any type), so a value of no listed shape always exists.
 struct Shape {
   std::string Name;
   std::vector<std::string> Fields;
-};
-struct ShapeSet {
-  bool Open = false;
-  bool Struct = false; // written `Name { field: p, .. }`, not `Name(p, ..)`
-  std::vector<Shape> Shapes;
 };
 
 // The values an integer or `char` pattern's type has.
@@ -40,6 +33,14 @@ struct Domain {
 };
 
 } // namespace
+
+// The shapes a value of one type can have. Open: they cannot be listed (a
+// `string`, an error of any type), so a value of no listed shape always exists.
+struct PatternCoverage::ShapeSet {
+  bool Open = false;
+  bool Struct = false; // written `Name { field: p, .. }`, not `Name(p, ..)`
+  std::vector<Shape> Shapes;
+};
 
 struct PatternCoverage::Pat {
   enum Kind { Any, Shaped, Interval, Text, Or, Nothing } K = Any;
@@ -58,6 +59,7 @@ struct PatternCoverage::Pat {
 namespace {
 
 using Pat = PatternCoverage::Pat;
+using ShapeSet = PatternCoverage::ShapeSet;
 using PatPtr = std::shared_ptr<Pat>;
 using Row = std::vector<PatPtr>;
 using Witness = std::vector<std::string>;
@@ -87,6 +89,26 @@ std::shared_ptr<const ShapeSet> variantShapes(const std::string &Type, const Inf
       S.Fields.push_back(F.Name);
     Set->Shapes.push_back(std::move(S));
   }
+  return Set;
+}
+
+// The variants an error set lists, of every type in it, or null for no set.
+std::shared_ptr<const ShapeSet> shapesOf(const ErrorSetPtr &Listed) {
+  if (!Listed || !Symbols())
+    return nullptr;
+  auto Set = std::make_shared<ShapeSet>();
+  for (const auto &Item : Listed->Items) {
+    const TurfTypePtr T = Symbols()->LookupType(Item.Type);
+    const auto *E = dynamic_cast<const TurfVariantType *>(T.get());
+    if (!E)
+      return nullptr; // not known, so nothing is called covered
+    const auto Variants = variantShapes(Listed->shown({Item.Type, ""}), E->getVariantInfos());
+    for (const Shape &S : Variants->Shapes)
+      if (Item.Variant.empty() || S.Name == Listed->shown(Item))
+        Set->Shapes.push_back(S);
+  }
+  if (Set->Shapes.empty())
+    return nullptr;
   return Set;
 }
 
@@ -144,7 +166,9 @@ PatPtr interval(int64_t Low, int64_t High, const Domain &D) {
   return P;
 }
 
-PatPtr read(const ExprAST *E, const TurfTypePtr &Written);
+// Listed: for an error of any type, the variants that can arrive (or null).
+PatPtr read(const ExprAST *E, const TurfTypePtr &Written,
+            const std::shared_ptr<const ShapeSet> &Listed = nullptr);
 
 // The sub-patterns of a variant, as many as it has fields.
 std::vector<PatPtr> variantSubs(const ErrorVariantPatternExprAST &EV, size_t Fields) {
@@ -155,7 +179,8 @@ std::vector<PatPtr> variantSubs(const ErrorVariantPatternExprAST &EV, size_t Fie
   return Subs;
 }
 
-PatPtr read(const ExprAST *E, const TurfTypePtr &Written) {
+PatPtr read(const ExprAST *E, const TurfTypePtr &Written,
+            const std::shared_ptr<const ShapeSet> &Listed) {
   const TurfTypePtr T = registered(Written);
   if (dynamic_cast<const WildcardPatternExprAST *>(E) ||
       dynamic_cast<const BindingPatternExprAST *>(E))
@@ -163,7 +188,7 @@ PatPtr read(const ExprAST *E, const TurfTypePtr &Written) {
   if (const auto *O = dynamic_cast<const OrPatternExprAST *>(E)) {
     auto P = make(Pat::Or);
     for (const auto &A : O->getAlternatives())
-      P->Alternatives.push_back(read(A.get(), T));
+      P->Alternatives.push_back(read(A.get(), T, Listed));
     return P;
   }
   if (const auto *R = dynamic_cast<const RangePatternExprAST *>(E)) {
@@ -193,16 +218,21 @@ PatPtr read(const ExprAST *E, const TurfTypePtr &Written) {
   if (const auto *EV = dynamic_cast<const ErrorVariantPatternExprAST *>(E)) {
     const auto *Head = dynamic_cast<const ScopeAccessExprAST *>(EV->getHead());
     TurfTypePtr Of = Head && Symbols() ? Symbols()->LookupType(sem::leftName(*Head)) : nullptr;
-    auto Set = shapesOf(Of.get());
-    if (!Set)
+    auto Set = T && T->isAnyError() && Listed ? Listed : shapesOf(Of.get());
+    if (!Set || !Of)
       return make(Pat::Nothing);
-    const std::string Name = TypeIdentity::bareName(Of->getName()) + "::" + Head->getRightName();
-    const auto It = std::find_if(Set->Shapes.begin(), Set->Shapes.end(),
-                                 [&](const Shape &S) { return S.Name == Name; });
+    // The whole name first: a set that lists two types of one name has it.
+    std::string Name = Of->getName() + "::" + Head->getRightName();
+    const auto Named = [&](const Shape &S) { return S.Name == Name; };
+    auto It = std::find_if(Set->Shapes.begin(), Set->Shapes.end(), Named);
+    if (It == Set->Shapes.end()) {
+      Name = TypeIdentity::bareName(Of->getName()) + "::" + Head->getRightName();
+      It = std::find_if(Set->Shapes.begin(), Set->Shapes.end(), Named);
+    }
     if (It == Set->Shapes.end())
       return make(Pat::Nothing);
     const size_t Fields = It->Fields.size();
-    if (T && T->isAnyError()) {
+    if (T && T->isAnyError() && !Listed) {
       // Any error type's variants can arrive here, so no list is complete.
       auto Open = std::make_shared<ShapeSet>(*Set);
       Open->Open = true;
@@ -420,13 +450,14 @@ private:
 
 } // namespace
 
-PatternCoverage::PatternCoverage(TurfTypePtr Subject) : Subject_(std::move(Subject)) {}
+PatternCoverage::PatternCoverage(TurfTypePtr Subject, const ErrorSetPtr &Listed)
+    : Subject_(std::move(Subject)), Listed_(shapesOf(Listed)) {}
 PatternCoverage::~PatternCoverage() = default;
 
-void PatternCoverage::add(const ExprAST *Pattern) { Rows_.push_back(read(Pattern, Subject_)); }
+void PatternCoverage::add(const ExprAST *Pattern) { Rows_.push_back(read(Pattern, Subject_, Listed_)); }
 
 bool PatternCoverage::covers(const ExprAST *Pattern) const {
-  const PatPtr P = read(Pattern, Subject_);
+  const PatPtr P = read(Pattern, Subject_, Listed_);
   if (P->K == Pat::Nothing)
     return false;
   std::vector<Row> Rows;
@@ -441,7 +472,7 @@ std::vector<std::string> PatternCoverage::missing() const {
     Rows.push_back({R});
   // A type whose values can be listed is listed even when no header names one.
   PatPtr All = any();
-  if (const auto Set = shapesOf(Subject_.get())) {
+  if (const auto Set = Listed_ ? Listed_ : shapesOf(Subject_.get())) {
     All = make(Pat::Or);
     for (const Shape &S : Set->Shapes)
       All->Alternatives.push_back(

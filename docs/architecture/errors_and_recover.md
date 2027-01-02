@@ -123,9 +123,11 @@ exist depends on which variant occurred, and asking for one is E096.
 value of **any** declared error type (failure). `T` may be any type: a primitive,
 a struct, a generic function's own type parameter, or `void`.
 
-This is an **open union**, unlike Rust's `Result<T, E>`: a `!T` signature does not
-name which error type(s) it can fail with, and there is no way to restrict it to a
-closed set. A `!T` value cannot be used as a plain `T`; it must go through
+This is an **open union**, unlike Rust's `Result<T, E>`: a `!T` alone does not name
+which error type(s) it can fail with. `!T error { ConfigError, NetError::Timeout }`
+on a declaration does (`FREEZE.md` F-ERR-4): the function may return no other error
+(E211), and a `compare` over the `err` of a call to it is exhaustive without
+`otherwise` once it covers the set. The set is no part of the type. A `!T` value cannot be used as a plain `T`; it must go through
 `recover` (§1.4) or `try` (§1.10):
 
 ```turflang
@@ -242,8 +244,8 @@ compare err {
 fields match the sub-patterns positionally; the sub-patterns are those of a
 struct pattern (`docs/reference/control_flow.md`, `FREEZE.md` §6.17). It lists
 every field or ends in `..`, and a variant without fields is written bare; a bare
-name for one that has fields is E092 (write `E::V(..)`). The subject is an open
-`AnyErrorType` (it always needs `otherwise`/`_`, E093) or a declared error type
+name for one that has fields is E092 (write `E::V(..)`). The subject is an
+`AnyErrorType` (it needs `otherwise`/`_`, E093, unless the call lists its errors) or a declared error type
 (exhaustive when every variant is covered by an unguarded variant pattern whose
 fields are all irrefutable). A variant pattern is never a catch-all. The message
 is not bindable in a pattern; `err.message` reads it. Matching a non-error
@@ -317,6 +319,8 @@ or `return err;` inside `recover as err`) counts as returning one.
 | E096 `ErrorPayloadError` | A payload declared wrongly (empty parentheses, missing type, duplicate field, a field of error/`!T`/`void` type) or constructed wrongly (argument count not *N* or *N+1*, an argument not its field's type, a trailing message not a `string`); a bare `E::V` value for a variant that has fields; `err.<field>` other than `.message` |
 | E095 `TryMisuseError` | `try` at the top level, in a function not returning `!V` (`main` gets its own hint), inside a `defer`, or on a non-fallible operand |
 | E092 `InvalidPatternError` / E093 `NonExhaustiveCompareError` | An error-variant pattern that lists the wrong fields, names a bare variant that has fields, has empty parentheses, or sits over a non-error or other-error-type subject; an open error union, or a declared error type with an uncovered variant, without `otherwise` |
+| E210 `InvalidErrorSetError` | An error set that names something other than an error type or a qualified variant, repeats one, is empty, is on a lambda, or follows a type that is not `!T` |
+| E211 `ErrorOutsideSetError` | A `return`, `try` or pass-through `return f();` that can give an error the function's set does not list |
 | E132 `InvalidRecoverError` | `recover` on an expression that is not `!T` (`` `recover` follows a call that can fail, one that returns `!T`, and this expression cannot fail ``); a `recover run`/`as err run` block on a non-`void` `T` that does not diverge (``A path through `recover run` ends without a `return`, and the block gives the call nothing to stand for``, §1.5) |
 | E016 `BareErrorAsBindingError` | `recover as err run` where every possible error is bare-form (§1.7) |
 | E066 `TypeError` | `recover produce value` where `value`'s type isn't `T`, or on a `!void`; a `!T` used to initialise or assign a `T` |
@@ -691,6 +695,17 @@ standing in for it, because `inferRelationalType()` allows `==` against
 whose return type is not `!V` (the hint differs for `main`, via `CurrentFuncName_`),
 and on an operand that is not `!U`; otherwise it records `U` as the node's success
 type (`TypeRole::Success`) for Codegen and types the expression `U`.
+**Error sets** (`TypeCheckerErrorSet.cpp`). `Resolver::resolveErrorSet()`
+(`ResolverErrorSet.cpp`) turns the written names into an `ErrorSet`
+(`src/sema/ErrorSet.h`): silently in Pass 1b, so that a call above the declaration
+sees it, and with diagnostics in Pass 2. It is recorded per declaration
+(`sem::errorSet()`) and copied to the function's symbol and to its monomorphized
+clones. A null set means any error. `errorsOfCall()` reads the chosen callee's set,
+which is null for a function value; `errorsOfValue()` gives the errors a returned
+expression can be. `requireListedErrors()`, called by `visitReturn()` and
+`visitTry()`, reports E211. `visitRecoverExpr()` puts the callee's set on the
+`VariableSymbol` of `err`, where `visitCompare()` finds it and hands it to
+`PatternCoverage`, which then has a list to cover.
 **`visitErrorDecl()`** (`TypeCheckerDecl.cpp`) applies the `unsafe` gate to a
 raw-pointer field and records generic field instantiations (a `List<string>` used
 only as a payload field would otherwise never be instantiated).
@@ -987,6 +1002,7 @@ value.
 | `src/frontend/ParserDecl.cpp`, `ParserCore.cpp`, `ParserStmt.cpp` | `ParseErrorDecl()`; `ParseType()`'s `!` branch, `ParseExpression()`'s `recover` dispatch, `ParseUnary()`'s `try`; `ParsePattern()`, `ParseErrorVariantPatternBody()` |
 | `src/resolve/ResolverCall.cpp`, `ResolverCore.cpp`, `ResolverDecl.cpp`, `ResolverStmt.cpp`, `ResolverExpr.cpp`, `ResolverTypeIdentity.cpp` | `visitFuncCall`/`visitScopeAccess` error-type branches; `visitRecoverExpr` (incl. the bare-error restriction); `visitTry`; `CollectReturnedErrorTypeNames`; `visitFuncDef`'s `NeverReturnsErrorWarning`; `visitErrorDecl`; `visitReturn`; `normalizeHeaderPattern`/`resolveArmPattern`; `resolveDeclarationSpellingsIn` |
 | `src/resolve/ResolverTypeRegistry.h`, `ResolverTypeRegistry.cpp`, `ResolverSymbolBase.h` | The error-type registry; `ResolverFunctionSymbol::PossibleErrorTypeNames`, `ReturnsReboundError` |
+| `src/sema/ErrorSet.h`, `TypeCheckerErrorSet.cpp`, `src/resolve/ResolverErrorSet.cpp` | `ErrorSet`; `errorsOfCall`, `errorsOfValue`, `requireListedErrors`, `rejectUnlistedPattern`; `resolveErrorSet` |
 | `src/sema/TypeCheckerCall.cpp`, `TypeCheckerStmt.cpp`, `TypeCheckerDecl.cpp`, `TypeCheckerPattern.cpp`, `TypeCheckerExpr.cpp` | `visitScopeAccess`, `visitFuncCall`'s construction branch, `visitFieldAccess`'s `AnyErrorType` branch, `visitTry`, `visitRecoverExpr`, `AllPathsDiverge`; `visitReturn` and `isDeclaredErrorTypeValue`; `visitErrorDecl`; `checkPattern`; `inferRelationalType` |
 | `src/codegen/CodegenCore.cpp` | `getFallibleValueType`, `getErrorValueType`, `BoxToI64Slot`/`UnboxFromI64Slot`, `BuildErrorTag`, `BuildBareTagString`, `BuildGlobalCStringPtr`, `CodegenErrorVariantConstruct`, `getErrorPayloadStructType`, `LoadErrorValueField`, `GetErrorTagValue`, `IsErrorTagExpr`/`IsErrorConstructionExpr`, `WrapFallibleValue` |
 | `src/codegen/CodegenControlFlow.cpp`, `CodegenFunc.cpp` | `ReturnExprAST::codegen()`, `TryExprAST::codegen()`; `RecoverExprAST::codegen()`, `FuncCallExprAST::codegen()`'s `ErrorVariantConstruct` branch |
@@ -1001,10 +1017,8 @@ value.
 
 ### 5.1 What stays out of scope
 
-Closed error sets in signatures (`!IOError int`), error-type conversion, stack
-traces, payloads on plain `enum`s, and binding the message in a pattern
-(`err.message` reads it). `FREEZE.md` §6.18 states them. The payload representation
-(§2.8) is designed to be reused if enum payloads are added.
+Error-type conversion, generic error sets, a set in a function type, and binding the message in a pattern
+(`err.message` reads it). `FREEZE.md` §6.18 states them.
 
 ### 5.2 No implicit unwrapping
 

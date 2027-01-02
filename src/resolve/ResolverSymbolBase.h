@@ -46,6 +46,7 @@
 
 #include "frontend/Annotation.h" // Annotation -- attached to ResolverFunctionSymbol
 #include "frontend/Lexer.h" // TOK_EQ/TOK_NEQ/TOK_LEQ/TOK_GEQ -- operator token constants, lightweight/no LLVM
+#include "sema/ErrorSet.h" // ErrorSetPtr
 #include "sema/Intrinsics.h" // LoweredFunction -- ResolverFunctionSymbol::Lowering
 #include "sema/Types.h" // TurfTypePtr, TurfType — pure C++ header, no LLVM
 
@@ -101,6 +102,10 @@ struct VariableSymbol {
   /// (FuncDefExprAST::Capture::Inner). Immutable: the lambda reads the value
   /// it was made with, and an assignment to it is E214, not E021.
   bool                   IsCapture = false;
+  /// The errors the `err` of `recover as err run` can hold: what the call it
+  /// recovers lists (F-15b), set by TypeChecker::visitRecoverExpr(). Null for
+  /// any error, and for every other variable.
+  ErrorSetPtr            Errors;
   /// True once TypeChecker::visitVarDecl has replaced this symbol's `guess`
   /// placeholder Type with its inferred concrete type (SEM-003, §11.8).
   /// Declared here rather than derived from Type itself because by the
@@ -449,6 +454,10 @@ struct ResolverFunctionSymbol {
   /// set, because its PossibleErrorTypeNames is then not the whole set of
   /// errors it can fail with.
   bool ReturnsReboundError = false;
+
+  /// The errors the declaration lists after its return type (F-15b,
+  /// sem::errorSet()), which are then all it can fail with. Null: any error.
+  ErrorSetPtr Errors;
 
   /// TYPE-002 (S15/D6): this declaration's OWN `fn<...>` type-parameter
   /// list, in declaration order (e.g. ["T", "U"] for `fn<T, U> Wrap.pick`).

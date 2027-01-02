@@ -1,0 +1,52 @@
+// The module 33_error_sets.tr and error_sets_rejected.tr import.
+pub error NetError {
+    Timeout,
+    Reset(code: int)
+}
+
+pub error ConfigError {
+    Elsewhere,
+    NotFound
+}
+
+error Hidden {
+    Secret
+}
+
+pub fn fetch(n: int): !int error { NetError } {
+    if n == 1 {
+        return NetError::Timeout;
+    }
+    if n == 2 {
+        return NetError::Reset(54, "connection reset");
+    }
+    return n;
+}
+
+pub fn fetch_any(n: int): !int {
+    return try fetch(n);
+}
+
+pub fn elsewhere(): !int error { ConfigError::Elsewhere } {
+    return ConfigError::Elsewhere;
+}
+
+// A set in a generic function names this module's own types, wherever the
+// function is instantiated.
+pub fn<T> keep(a: T, n: int): !T error { NetError::Timeout } {
+    immut v: T = hide(a, n) recover as err run {
+        compare err {
+            matches Hidden::Secret:
+            return NetError::Timeout;
+            done
+        }
+    };
+    return v;
+}
+
+fn<T> hide(a: T, n: int): !T error { Hidden } {
+    if n == 0 {
+        return Hidden::Secret;
+    }
+    return a;
+}

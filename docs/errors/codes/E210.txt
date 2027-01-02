@@ -1,0 +1,25 @@
+An error set that lists something it cannot
+
+    error NetError { Timeout, Reset }
+
+    fn fetch(): !int error { Timeout } { ... }
+    // ERROR: `Timeout` is a variant, and an error set names its error type too.
+    //   Hint: Write `NetError::Timeout`.
+
+A function that returns `!T` may list the errors it can fail with, in braces after
+`error`, between the return type and the body:
+
+    fn fetch(): !int error { ConfigError, NetError::Timeout } { ... }
+
+Each name is an error type, which stands for all of its variants, or one variant
+written with its type. Either may have its module in front. The set is rejected
+when it
+
+- names a variant without its type, or a type that is not an `error`;
+- names a type parameter: a set cannot be generic;
+- lists one error twice, or a type and one of its own variants;
+- is empty, or follows a return type that is not `!T`;
+- is on a lambda. The set belongs to a named function; a function value's type is
+  the plain `!T`.
+
+The list is optional. Without one, the function may return any error.

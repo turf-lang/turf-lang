@@ -1026,6 +1026,7 @@ bool drainFreeFunctionRequests(
         Param.Type = substituteConcreteTypes(Param.Type, Subst);
       sem::setResolvedSignature(*Clone, std::move(Params),
                                 substituteConcreteTypes(sem::returnTypePtr(*Template), Subst));
+      sem::setErrorSet(*Clone, sem::errorSet(*Template));
     }
     substituteTypesInBody(Clone->getBody(), Subst);
     // F-1 phase 2: a generic lambda's captures (FuncDefExprAST::captures()).
@@ -1169,6 +1170,7 @@ std::unique_ptr<ExprAST> cloneAndSubstituteSelfBound(
     Params[0].Type = TypeTable::pointer(std::move(SelfInner));
   }
   sem::setResolvedSignature(*Clone, std::move(Params), std::move(Ret));
+  sem::setErrorSet(*Clone, sem::errorSet(*Template));
   return ClonedUP;
 }
 

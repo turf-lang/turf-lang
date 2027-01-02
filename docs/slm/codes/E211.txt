@@ -1,0 +1,28 @@
+TURF E211 -- ERROR THE FUNCTION DOES NOT LIST:
+
+CAUSE:
+  The function has an error set, `!T error { ... }`, and a `return`, a `try` or a
+  `return f();` in it can give an error the set does not hold. A call to a function
+  with no set can give any error.
+
+CORRECT:
+    error ConfigError { NotFound }
+    error NetError { Timeout }
+    fn fetch(): !int error { NetError } {
+        return NetError::Timeout;
+    }
+    fn load(): !int error { ConfigError } {
+        immut n: int = fetch() recover as err run {
+            return ConfigError::NotFound;
+        };
+        return n;
+    }
+    fn main(): int {
+        return load() recover produce 0;
+    }
+
+FIX:
+  Add the error to the set, or convert it: `try f()` becomes
+  `f() recover as err run { return ListedError::V; }`.
+
+RELATED: E210 (invalid error set), E095 (misplaced `try`).

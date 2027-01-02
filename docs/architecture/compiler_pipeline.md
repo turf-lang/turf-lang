@@ -1189,8 +1189,8 @@ directory (`#include "frontend/Parser.h"`).
 |---|---|
 | Lexer | `src/frontend/Lexer.h`, `src/frontend/Lexer.cpp` |
 | Parser | `src/frontend/Parser.h`, `ParserInternal.h`, `ParserCore.cpp`, `ParserDecl.cpp`, `ParserStmt.cpp`, `ParserLiteral.cpp`, `ParserModule.cpp`; AST in `AST.h`, `ASTExpr.h`, `ASTStmt.h`, `ASTDecl.h`, `ASTAccess.h`; visitors in `ASTVisitor.h`, `ASTChildWalker.h`, `ASTPrinter.h` (all under `src/frontend/`) |
-| Resolver | `src/resolve/Resolver.h`; `ResolverCore.cpp`, `ResolverTypeIdentity.cpp`, `ResolverDecl.cpp`, `ResolverExpr.cpp`, `ResolverStmt.cpp`, `ResolverCall.cpp`, `ResolverVisibility.cpp`; tables in `ResolverSymbolTable.h`, `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`, `ResolverSymbolBase.h` |
-| TypeChecker | `src/sema/TypeChecker.h`; `TypeCheckerCore.cpp`, `TypeCheckerCall.cpp`, `TypeCheckerDecl.cpp`, `TypeCheckerExpr.cpp`, `TypeCheckerStmt.cpp`, `TypeCheckerPattern.cpp`, `TypeCheckerSlice.cpp`, `TypeCheckerVisibility.cpp` |
+| Resolver | `src/resolve/Resolver.h`; `ResolverCore.cpp`, `ResolverTypeIdentity.cpp`, `ResolverDecl.cpp`, `ResolverExpr.cpp`, `ResolverStmt.cpp`, `ResolverCall.cpp`, `ResolverErrorSet.cpp`, `ResolverVisibility.cpp`; tables in `ResolverSymbolTable.h`, `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`, `ResolverSymbolBase.h` |
+| TypeChecker | `src/sema/TypeChecker.h`; `TypeCheckerCore.cpp`, `TypeCheckerCall.cpp`, `TypeCheckerDecl.cpp`, `TypeCheckerExpr.cpp`, `TypeCheckerStmt.cpp`, `TypeCheckerPattern.cpp`, `TypeCheckerErrorSet.cpp`, `TypeCheckerSlice.cpp`, `TypeCheckerVisibility.cpp` |
 | Type system | `src/sema/Types.h`, `Types.cpp` |
 | Monomorphizer, type walker | `src/sema/Monomorphize.h`, `Monomorphize.cpp`; `src/sema/TypeWalk.h`, `TypeWalk.cpp` |
 | Codegen | `src/codegen/Codegen.h`, `CodegenInternal.h`, `CodegenCore.cpp`, `CodegenFunc.cpp`, `CodegenExpr.cpp`, `CodegenStruct.cpp`, `CodegenVar.cpp`, `CodegenArray.cpp`, `CodegenControlFlow.cpp`, `CodegenPattern.cpp` |

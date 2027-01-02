@@ -414,6 +414,12 @@ public:
               << (sem::returnType(N) ? sem::returnType(N)->getName() : "?")
               << ", params=" << sem::params(N).size()
               << (N.isPublic() ? ", pub" : "") << ")";
+    if (N.ErrorSet) {
+      std::cout << " error {";
+      for (const auto &Entry : N.ErrorSet->Entries)
+        std::cout << " " << Entry.spelling();
+      std::cout << " }";
+    }
     printFuncDefBadge(sem::resolvedDef(N).get());
     std::cout << "\n";
     descend();

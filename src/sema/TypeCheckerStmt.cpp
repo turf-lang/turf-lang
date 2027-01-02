@@ -755,6 +755,11 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
         Compatible = typesCompatible(RetTy.get(), EU->getSuccessType()) ||
                      isDeclaredErrorTypeValue(RetTy.get()) ||
                      literalAcquiresType(Node.getVal(), EU->getSuccessType());
+        // Codegen cannot tell an error from a success value by shape: a
+        // `c give E::A otherwise E::B` is neither a variant nor a variable.
+        if (isDeclaredErrorTypeValue(RetTy.get()) &&
+            !typesCompatible(RetTy.get(), EU->getSuccessType()))
+          sem::setFact(Node, SemanticModel::Fact::ReturnsError);
         // LEC-004 (FREEZE.md §6.18): `return f();` where `f` returns exactly
         // the `!T` this function declares hands the fallible value back as it
         // is -- success or error, never unwrapped. Before, it was rejected
@@ -838,6 +843,10 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                 ? static_cast<const TurfErrorUnionType *>(Declared)->getSuccessType()
                 : Declared;
         checkLiteralRepresentable(Node.getVal(), EffectiveDest, Node.getLoc());
+        if (sem::fact(Node, SemanticModel::Fact::PassesThroughFallible))
+          requireListedErrors(Node.getVal(), Node.getLoc(), errorsOfCall(Node.getVal()), true);
+        else if (Declared->isErrorUnion() && isDeclaredErrorTypeValue(RetTy.get()))
+          requireListedErrors(Node.getVal(), Node.getLoc(), errorsOfValue(Node.getVal()), false);
       }
     }
   }

@@ -1,0 +1,8 @@
+// The module fail_error_set_private_in_pub.tr imports.
+error Hidden {
+    Secret
+}
+
+pub fn leaks(): !int error { Hidden } {
+    return Hidden::Secret;
+}

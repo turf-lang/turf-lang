@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E089
+// EXPECT-DIAG: Hidden
+// Test (fail): a `pub` function may not list a private error, which its callers
+// could not name.
+import error_set_private_module;
+
+fn main(): int {
+    return error_set_private_module::leaks() recover produce 0;
+}

@@ -1,0 +1,69 @@
+// A `!T` function may return any expression of an error type. One that was not a
+// variant or a variable (`c give E::A otherwise E::B`, a call, a field) came back
+// as a success holding the error's address.
+error Later {
+    Empty,
+    Full(size: int)
+}
+
+struct Holder {
+    last: Later
+}
+
+fn chosen(full: bool): !int {
+    return full give Later::Full(3) otherwise Later::Empty;
+}
+
+fn make(full: bool): Later {
+    if full {
+        return Later::Full(4);
+    }
+    return Later::Empty;
+}
+
+fn called(full: bool): !int {
+    return make(full);
+}
+
+fn from_field(): !int {
+    mut h: Holder = Holder::default();
+    h.last = Later::Full(5);
+    return h.last;
+}
+
+fn compared(n: int): !int {
+    return compare n {
+        0 => Later::Empty,
+        _ => Later::Full(6),
+    };
+}
+
+@test(error, Later::Full)
+fn a_chosen_error(): !void {
+    immut _n: int = try chosen(true);
+    return;
+}
+
+@test(error, Later::Empty)
+fn the_other_choice(): !void {
+    immut _n: int = try chosen(false);
+    return;
+}
+
+@test(error, Later::Full)
+fn an_error_a_call_returns(): !void {
+    immut _n: int = try called(true);
+    return;
+}
+
+@test(error, Later::Full)
+fn an_error_in_a_field(): !void {
+    immut _n: int = try from_field();
+    return;
+}
+
+@test(error, Later::Full)
+fn an_error_a_compare_gives(): !void {
+    immut _n: int = try compared(1);
+    return;
+}

@@ -1,0 +1,15 @@
+tests/snapshots/diagnostics/programs/E211/main.tr (1 error)
+
+● This returns `ConfigError::BadValue`, and `read` does not list it.
+  error [E211] error the function does not list · tests/snapshots/diagnostics/programs/E211/main.tr:9:16
+
+  7 │ fn read(path: string): !int error { ConfigError::NotFound } {
+    │                             ─────────────────────────────── `read` lists its errors here
+  8 │     if path == "" {
+  9 │         return ConfigError::BadValue;
+    │                ━━━━━━━━━━━━━━━━━━━━━ this error is not in the function's set
+
+  Hint: Add `ConfigError::BadValue` to the error set of `read`, or return an error it lists.
+
+  More: turf explain E211
+

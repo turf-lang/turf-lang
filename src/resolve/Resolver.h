@@ -812,6 +812,12 @@ private:
   /// unknown, not visible bare, ambiguous, or wrongly qualified. Silent;
   /// the diagnosing counterparts are resolveWritten() and
   /// resolveScopeLeftType().
+  /// The errors @p Node lists after its return type (F-15b), or null when it
+  /// lists none. With @p Report, each entry that names no error is E210 (or the
+  /// diagnostic any unknown or private type gets); without, it is left out.
+  ErrorSetPtr resolveErrorSet(const FuncDefExprAST &Node, const std::string &Module,
+                              bool Report) const;
+
   std::optional<std::string> tryResolveTypeSpelling(const std::string &Qualifier,
                                                     const std::string &Name,
                                                     const std::string &Context) const;

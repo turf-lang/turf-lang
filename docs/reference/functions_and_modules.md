@@ -53,7 +53,7 @@ parameter may be called `function`.
   (exit status 0). It may also return `!int` or `!void`: an error it returns is
   printed to standard error and the exit status is 1. See
   [An error that reaches `main`](error_handling.md#an-error-that-reaches-main).
-- A function that can fail returns `!T`; see [Error handling](error_handling.md).
+- A function that can fail returns `!T`, and may [list its errors](error_handling.md#listing-the-errors-closed-sets): `!T error { ConfigError }`. See [Error handling](error_handling.md).
 - A function can be generic, `fn<T> ident(x: T): T`; see
   [Generics and operators](generics_and_operators.md).
 
