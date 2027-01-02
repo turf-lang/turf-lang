@@ -182,6 +182,14 @@ llvm::Value *CodegenEnumField(llvm::Value *Block, const std::string &EnumName,
 llvm::Value *LoadErrorValueField(llvm::Value *ErrValPtr, unsigned FieldIdx,
                                  const char *Name);
 
+/// Records on an error value that the `try` at @p Loc passes it on, and returns
+/// the value to return in its place (turf_rt_trace_error(), #406). Needed by
+/// CodegenControlFlow.cpp (TryExprAST).
+llvm::Value *TraceError(llvm::Value *ErrValPtr, const SourceLocation &Loc);
+/// Drops the trace of an error that a `recover` binds, so that returning it
+/// again starts a fresh one. Needed by CodegenFunc.cpp (RecoverExprAST).
+void ForgetErrorTrace(llvm::Value *ErrValPtr);
+
 /// Wraps a raw success value (or, if IsError, an error payload i8*) into a
 /// `!T` FallibleValue for a `return` inside a `!T`-declared function.
 /// Needed by CodegenControlFlow.cpp (ReturnExprAST).

@@ -1,0 +1,42 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: cleanup handled: from the defer
+// EXPECT-RUNTIME: error: E::First
+// EXPECT-RUNTIME:   returned from work at
+// EXPECT-RUNTIME:   returned from main at
+// AN-9 (#406): a `defer` that fails and recovers, while an error is on its way
+// up, leaves that error's trace alone: both functions' steps are still there,
+// and the padding shows that no longer name is among them.
+error E {
+    First,
+    Second(n: int)
+}
+
+fn inner(): !int {
+    return E::Second(3, "from the defer");
+}
+
+fn a_longer_name(): !int {
+    return try inner();
+}
+
+fn cleanup(): void {
+    a_longer_name() recover as err run {
+        io::printline("cleanup handled: " + err.message);
+        return;
+    };
+    return;
+}
+
+fn fail(): !int {
+    return E::First;
+}
+
+fn work(): !int {
+    defer cleanup();
+    return try fail();
+}
+
+fn main(): !int {
+    defer cleanup();
+    return try work();
+}

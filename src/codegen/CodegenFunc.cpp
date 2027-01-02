@@ -692,6 +692,7 @@ Value *FuncDefExprAST::codegen() {
   auto SavedNamedValues = NamedValues;
   auto SavedReturnType = CurrentFuncReturnType;
   auto SavedFunction = CurrentFunction;
+  const std::string SavedFunctionName = CurrentFunctionName;
   auto *SavedInsertBlock = Builder->GetInsertBlock();
   auto SavedInsertPoint = Builder->GetInsertPoint();
   DISubprogram *SavedDebugScope = CurrentDebugScope;
@@ -702,6 +703,7 @@ Value *FuncDefExprAST::codegen() {
   NamedValues.clear();
   CurrentFuncReturnType = sem::returnTypePtr(*this);
   CurrentFunction = TheFunc;
+  CurrentFunctionName = sem::sourceName(*this);
   // TOOL-001: `getSubprogram()` reads back whichever of the two codegen()
   // calls actually built it (see the `if (!TheFunc)` block above) -- null
   // when `-g` is off, which is also what makes SetDebugLoc()/getDebugType()/
@@ -900,6 +902,7 @@ Value *FuncDefExprAST::codegen() {
   NamedValues = SavedNamedValues;
   CurrentFuncReturnType = SavedReturnType;
   CurrentFunction = SavedFunction;
+  CurrentFunctionName = SavedFunctionName;
   CurrentDebugScope = SavedDebugScope;
   Builder->SetCurrentDebugLocation(SavedDebugLoc);
   if (SavedInsertBlock)
@@ -1755,6 +1758,7 @@ Value *RecoverExprAST::codegen() {
     VarInfo SavedBinding;
     if (Kind == RecoverKind::AsRun) {
       AllocaInst *ErrAlloca = CreateEntryBlockAlloca(TheFunction, BoundName, TurfAnyError().get());
+      ForgetErrorTrace(ErrPayload);
       Builder->CreateStore(ErrPayload, ErrAlloca);
 
       auto OldBinding = NamedValues.find(BoundName);

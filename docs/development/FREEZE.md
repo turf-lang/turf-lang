@@ -1008,12 +1008,18 @@ footing §6.17 was frozen on. Full account:
   qualified name when there is none, to stderr and exits 1. 2.0 compiled such a
   `main` and lost the error. Other `T` stay accepted, as 2.0 did, and exit 0
   unless `T` is a number, `bool` or `char`.
+- **Error traces (F-ERR-3, AN-9, #406, 2.5.0).** Each `try` that passes an error
+  on adds its function, file and line to the error's trace, and the report of an
+  error that reaches `main` lists them, the first one first. The newest 32 are
+  kept, and a line counts the rest. A `recover` discards the trace. A `return f();`
+  adds no step. A program cannot read a trace, and its text is not a contract
+  (§6.21's rule for panic text).
 - **Pass-through return.** `return f();` where `f(): !T` and the enclosing
   function returns exactly `!T` is legal and returns the fallible value
   unchanged. It never unwraps, and nothing converts a `!T` into a plain `T`
   (§5.2's rule stays).
 - **Runtime representation.** An error value is `%TurfErrorValue = { i8* tag,
-  i8* message, i8* payload }`. `payload` is null for a variant with no fields;
+  i8* message, i8* payload, i8* trace }` (`trace` since 2.5.0). `payload` is null for a variant with no fields;
   otherwise it points to a GC-allocated per-variant struct with its own
   `TurfTypeDesc`, so the collector traces a `string` or a `List<T>` held in a
   payload exactly as it traces the message. `%FallibleValue` is unchanged, and
@@ -1816,6 +1822,7 @@ Overhaul (F-TYPE-1), whose third column points at their section above.
 | **F-PAT-3** | `compare` with `pattern => value` arms is an expression: arms of exactly one type, exhaustive for every subject type, one expression per arm. The form with `matches` stays a statement. | §6.17 above (FUTURE F-14) |
 | **F-ERR-1** | An error variant may declare typed fields (`NotFound(path: string)`), constructed positionally with N arguments (or N+1 with a trailing `string` message) and read back only by patterns (`matches E::V(path, ..):`), never as a field. A bare `E::V` with fields is not a value, only an `==`/`!=` operand or a pattern head. A variant pattern never makes an arm a catch-all; an open error union still needs `otherwise`/`_`. `try <expr>` (prefix keyword, reserved) returns the error unchanged from the enclosing `!V` function, running pending `defer`s, and is an error in a non-fallible function (a `main` that returns `int` included), a `defer` or on a non-fallible operand. `return f();` of a `!T` from a `!T` function passes the value through. An error value is `{ tag, message, payload }`, the payload a GC-allocated per-variant struct with its own descriptor. | §6.18 above (`ROADMAP_v2.0.0.md` LEC-004, DEC-11, DEC-12) |
 | **F-ERR-2** | `main` may return `!int` or `!void` (2.5.0). Success exits with the value, or 0; an error prints `error: ` and its message or qualified name to stderr and exits 1. | §6.18 above (#406) |
+| **F-ERR-3** | A `try` that passes an error on records its function, file and line; the report of an error that ends the program lists the newest 32. A handled error discards its trace. | §6.18 above (#406) |
 | **F-ENUM-1** | An `enum` variant may declare typed fields, built positionally with exactly N arguments and read back only by patterns. An enum with a payload has no ordinal, casts, `COUNT`/`VALUES`/`NAMES` or built-in `==`; one without keeps its integer layout. | §6.18 above (FUTURE F-14b) |
 | **F-API-1** | The public items of `lib/std/**` are the 2.x compatibility surface: not removed, renamed, or re-signatured before 3.0; additions allowed in a minor. Locked by `tests/46_stdlib_surface/` + `scripts/check/stdlib_surface_check.sh`. | §6.20 above (`ROADMAP_v2.0.0.md` LEC-007) |
 | **F-API-2** | Public stdlib functions, methods and fields are `snake_case`; no aliases are kept for a renamed name. | §6.20 above |

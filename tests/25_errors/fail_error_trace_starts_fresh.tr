@@ -1,0 +1,23 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: E::Second
+// EXPECT-RUNTIME:   returned from main at
+// AN-9 (#406): a `recover` handles one error and returns another, whose trace
+// starts fresh. The padding shows that `a_longer_name` is not a step of it.
+error E { First, Second }
+
+fn first(): !int {
+    return E::First;
+}
+
+fn a_longer_name(): !int {
+    return try first();
+}
+
+fn convert(): !int {
+    immut n: int = a_longer_name() recover as err run { return E::Second; };
+    return n;
+}
+
+fn main(): !int {
+    return try convert();
+}

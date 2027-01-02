@@ -792,11 +792,12 @@ representation is **one fixed LLVM struct whatever was attached**, the same
 "one shape, no discriminated union" design as `!T` itself:
 
 ```
-%TurfErrorValue = { i8* tag, i8* message, i8* payload }
+%TurfErrorValue = { i8* tag, i8* message, i8* payload, i8* trace }
 ```
 
 `payload` is null for a variant with no fields, else points to a GC-allocated
-per-variant struct (`CodegenErrorVariantConstruct()` below). `errorPayload` in a
+per-variant struct (`CodegenErrorVariantConstruct()` below). `trace` is null until
+the first `try` passes the error on ("Traces", below). `errorPayload` in a
 `%FallibleValue` and `err`'s own alloca are still an opaque `i8*`/`ptr` at the LLVM
 level; what that pointer points to is always a `TurfErrorValue`, whether the error
 came from a bare reference (`message = ""`, a global constant) or a construction. A
@@ -806,7 +807,7 @@ reading past a bare tag string's NUL terminator to check would be a memory-safet
 hazard.
 
 **`BuildErrorTag()`** builds a **bare** `ErrorType::Variant` reference's value: a
-pointer to a global constant `TurfErrorValue{tag, message = "", payload = null}`
+pointer to a global constant `TurfErrorValue{tag, message = "", payload = null, trace = null}`
 (only a variant with no fields is ever a bare value; one with fields is E096 except
 as an `==` operand, which never builds a value). It is fully compile-time-known, so
 needs no allocation. `BuildGlobalCStringPtr()` is the shared helper that builds a
@@ -880,10 +881,19 @@ directly instead of wrapping it again.
 **`try`** (`TryExprAST::codegen()`, `CodegenControlFlow.cpp`, beside
 `ReturnExprAST`): evaluates the `!U` operand and branches on `isOk`. The failure
 block extracts `errorPayload`, runs `FlushPendingDefers(0)` (hence the placement:
-that helper is file-static), and returns `WrapFallibleValue(err, true)`; the success
-block unboxes `U` from `successBits` (the node's success type) and is where the
-builder is left. The error pointer travels as-is, so tag, payload and message arrive
-unchanged.
+that helper is file-static), adds a step to the trace (`TraceError()`), and returns
+`WrapFallibleValue(err, true)`; the success block unboxes `U` from `successBits` (the
+node's success type) and is where the builder is left. Tag, payload and message
+arrive unchanged.
+
+**Traces** (#406, `runtime/turfrt_error.c`). `TraceError()` passes
+`turf_rt_trace_error()` the error and a constant for the `try`: its function, file and
+line. An error value without a trace is copied first, and the copy gets one. That copy
+is what keeps traces apart (INV-ERR-3): a bare `E::V` is a constant shared by every
+`return` of it, and while one error is on its way up, a `defer` can raise and handle
+another. The trace is a GC block of pointers to those constants. It starts with room
+for 4, doubles up to 32, and from there is a ring that holds the newest. Only a failing
+`try` runs any of this.
 
 **`RecoverExprAST::codegen()`** (`CodegenFunc.cpp`), the control-flow lowering:
 1. Code-generates the wrapped expression, extracts `isOk`, and branches to a success
@@ -892,7 +902,8 @@ unchanged.
    (skipped when `T` is `void`), and branches to a merge block.
 3. Failure block: extracts `errorPayload` (a `TurfErrorValue*`, opaque at the LLVM
    level). For `Produce`, code-generates the produce expression (cast to `T`) and
-   branches to merge. For `Run`/`AsRun`, `AsRun` first binds the bound name to an
+   branches to merge. For `Run`/`AsRun`, `AsRun` first drops the error's trace
+   (`turf_rt_forget_trace()`, so `return err;` starts a fresh one) and binds the name to an
    `AnyErrorType` alloca holding `errorPayload` (the same save/restore-`NamedValues`
    plus `GlobalSymbolTable` scope idiom the `for` loop variable uses), then
    code-generates the block; this is what makes `err.message` and `err == Variant`

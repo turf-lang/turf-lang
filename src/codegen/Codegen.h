@@ -108,6 +108,8 @@ bool isUnsizedArrayType(const TurfType *T);
 // Current function context (nullptr at top level)
 extern TurfTypePtr CurrentFuncReturnType;
 extern llvm::Function *CurrentFunction;
+// Its name as a message shows it (sem::sourceName()).
+extern std::string CurrentFunctionName;
 
 // The compiler/runtime ABI stamp's symbol (FDN-006 stage 3). One constant so
 // the call WrapMainWithRuntimeBootstrap() emits and the "runtime" line of

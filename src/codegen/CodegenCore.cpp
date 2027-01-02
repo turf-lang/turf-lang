@@ -26,6 +26,7 @@
 #include "analysis/Analysis.h"
 #include "analysis/AliasAnalysis.h"
 #include "frontend/Lexer.h"
+#include "frontend/Parser.h" // IsLambdaName()
 #include "analysis/ValueRange.h"
 #include "analysis/Lint.h"
 #include "resolve/SymbolTable.h"
@@ -72,6 +73,7 @@ std::map<std::string, VarInfo> NamedValues;
 // Current enclosing function context (nullptr at top level)
 TurfTypePtr CurrentFuncReturnType = TurfVoid();
 llvm::Function *CurrentFunction = nullptr;
+std::string CurrentFunctionName;
 
 // Tracks full param types for user-defined functions. Declared `extern` in
 // CodegenInternal.h -- CodegenFunc.cpp (FuncDefExprAST/ExternFuncDeclExprAST)
@@ -188,7 +190,7 @@ static llvm::StructType *getFallibleValueType() {
 }
 
 
-/// `{ i8* tag, i8* message, i8* payload }` -- cached, built once. An error
+/// `{ i8* tag, i8* message, i8* payload, i8* trace }` -- cached, built once. An error
 /// value's runtime representation, UNIFORM across every occurrence (a bare
 /// `ErrorType::Variant` reference, an `ErrorType::Variant("msg")` and a
 /// `ErrorType::Variant(path, "msg")` construction produce the exact same
@@ -199,7 +201,9 @@ static llvm::StructType *getFallibleValueType() {
 /// (LEC-004, FREEZE.md §6.18) is null for a variant with no fields, else a
 /// GC-allocated per-variant struct (getErrorPayloadStructType()) with its own
 /// type descriptor, so the collector traces a `string` or collection held in
-/// a payload exactly as it traces `message`. `errorPayload` in
+/// a payload exactly as it traces `message`. `trace` (#406) is the runtime's
+/// record of the `try`s the error came through, null until the first one
+/// (TurfErrorValue, runtime/turfrt.h, has the same layout). `errorPayload` in
 /// FallibleValue above, and `err`'s own alloca (RecoverExprAST::codegen(),
 /// this file, further down), both still just hold an OPAQUE i8*/ptr to one
 /// of these -- neither needed any change, since LLVM pointers carry no
@@ -208,9 +212,8 @@ static llvm::StructType *getErrorValueType() {
   static llvm::StructType *Ty = nullptr;
   if (!Ty) {
     Ty = llvm::StructType::create(*TheContext, "TurfErrorValue");
-    Ty->setBody({PointerType::get(*TheContext, 0),
-                PointerType::get(*TheContext, 0),
-                PointerType::get(*TheContext, 0)});
+    llvm::Type *Ptr = PointerType::get(*TheContext, 0);
+    Ty->setBody({Ptr, Ptr, Ptr, Ptr});
   }
   return Ty;
 }
@@ -460,7 +463,7 @@ Function *getOrCreateStrcmpFn() {
 /// Builds the runtime value of a BARE `ErrorType::Variant` reference
 /// (docs/architecture/errors_and_recover.md), e.g. `return
 /// MathError::DivisionByZero;` -- a pointer to a global constant
-/// `TurfErrorValue{tag, message="", payload=null}` (STD-002: see
+/// `TurfErrorValue{tag, message="", payload=null, trace=null}` (STD-002: see
 /// getErrorValueType()'s own doc comment for why this is the UNIFORM shape
 /// every error value has, message-carrying or not). No heap allocation is
 /// needed here specifically -- everything is compile-time-known -- unlike
@@ -476,10 +479,9 @@ Value *BuildErrorTag(const std::string &ErrorTypeName,
   llvm::Constant *TagPtr =
       BuildBareTagString(ErrorTypeName, VariantName);
   llvm::Constant *MsgPtr = BuildGlobalCStringPtr("", "errmsg_empty");
-  llvm::Constant *NoPayload =
+  llvm::Constant *Null =
       llvm::ConstantPointerNull::get(PointerType::get(*TheContext, 0));
-  llvm::Constant *EVConst =
-      llvm::ConstantStruct::get(EVTy, {TagPtr, MsgPtr, NoPayload});
+  llvm::Constant *EVConst = llvm::ConstantStruct::get(EVTy, {TagPtr, MsgPtr, Null, Null});
   auto *GV = new llvm::GlobalVariable(
       *TheModule, EVTy, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
       EVConst, "errval");
@@ -546,7 +548,43 @@ Value *CodegenErrorVariantConstruct(const std::string &ErrorTypeName,
                        MsgFieldPtr);
   Value *PayloadFieldPtr = Builder->CreateStructGEP(EVTy, HeapSlot, 2, "payload");
   Builder->CreateStore(PayloadPtr, PayloadFieldPtr);
+  Builder->CreateStore(ConstantPointerNull::get(PtrTy),
+                       Builder->CreateStructGEP(EVTy, HeapSlot, 3, "trace"));
   return HeapSlot;
+}
+
+
+/// The constant that describes the `try` at @p Loc in the function being
+/// generated: `TurfErrorSite` of runtime/turfrt.h.
+static llvm::Constant *getErrorSite(const SourceLocation &Loc) {
+  const std::string &Name = CurrentFunctionName;
+  llvm::Constant *Site = llvm::ConstantStruct::getAnon(
+      *TheContext,
+      {BuildGlobalCStringPtr(IsLambdaName(Name) ? "a lambda" : Name, "try.fn"),
+       BuildGlobalCStringPtr(Loc.Filename.empty() ? "<unknown>" : Loc.Filename, "try.file"),
+       llvm::ConstantInt::get(llvm::Type::getInt64Ty(*TheContext), Loc.Line)});
+  auto *GV = new llvm::GlobalVariable(*TheModule, Site->getType(), /*isConstant=*/true,
+                                      llvm::GlobalValue::PrivateLinkage, Site, "try.site");
+  GV->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  return GV;
+}
+
+Value *TraceError(Value *ErrValPtr, const SourceLocation &Loc) {
+  llvm::Type *Ptr = PointerType::get(*TheContext, 0);
+  FunctionCallee Trace = TheModule->getOrInsertFunction(
+      "turf_rt_trace_error", llvm::FunctionType::get(Ptr, {Ptr, Ptr, Ptr}, false));
+  return Builder->CreateCall(Trace,
+                             {ErrValPtr, getErrorSite(Loc),
+                              getOrForwardDeclareTurfTypeDescGlobal(getErrorValueType())},
+                             "try.traced");
+}
+
+void ForgetErrorTrace(Value *ErrValPtr) {
+  FunctionCallee Forget = TheModule->getOrInsertFunction(
+      "turf_rt_forget_trace",
+      llvm::FunctionType::get(llvm::Type::getVoidTy(*TheContext),
+                              {PointerType::get(*TheContext, 0)}, false));
+  Builder->CreateCall(Forget, {ErrValPtr});
 }
 
 

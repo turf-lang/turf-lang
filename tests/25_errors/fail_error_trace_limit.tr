@@ -1,0 +1,17 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: E::Bad
+// EXPECT-RUNTIME:   (12 earlier steps not shown)
+// EXPECT-RUNTIME:   returned from main at
+// AN-9 (#406): the trace keeps the newest 32 steps. This error takes 44.
+error E { Bad }
+
+fn down(n: int): !int {
+    if n == 0 {
+        return E::Bad;
+    }
+    return try down(n - 1);
+}
+
+fn main(): !int {
+    return try down(43);
+}

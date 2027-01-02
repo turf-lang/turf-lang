@@ -275,7 +275,7 @@ empty input
 0
 ```
 
-`try` needs a function that returns `!T`. `main` may be one: declared `!int` or `!void`, it prints an error it returns and the program exits with 1. [Error handling](docs/reference/error_handling.md) has the rest.
+`try` needs a function that returns `!T`. `main` may be one: declared `!int` or `!void`, it prints an error it returns, with the `try`s the error came through, and the program exits with 1. [Error handling](docs/reference/error_handling.md) has the rest.
 
 ### `defer`
 

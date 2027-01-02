@@ -295,7 +295,12 @@ function Test-Main([string]$Name, [int]$Status, [string]$Report, [string]$Source
 Test-Main 'main_value' 7 '' "fn main(): !int { return 7; }`n"
 Test-Main 'main_void' 0 '' "fn main(): !void { return; }`n"
 Test-Main 'main_error' 1 'error: E::Bad' "error E { Bad }`nfn main(): !void { return E::Bad; }`n"
-Test-Main 'main_try' 1 'error: no such file' "error E { Bad(n: int) }`nfn a(): !int { return E::Bad(1, `"no such file`"); }`nfn main(): !int { return try a(); }`n"
+Test-Main 'main_try' 1 "error: no such file`n  returned from main at $(Join-Path $work 'main_try.tr'):3" "error E { Bad(n: int) }`nfn a(): !int { return E::Bad(1, `"no such file`"); }`nfn main(): !int { return try a(); }`n"
+$at = Join-Path $work 'main_trace.tr'
+Test-Main 'main_trace' 1 "error: E::First`n  returned from second at ${at}:3`n  returned from P.go   at ${at}:5`n  returned from main   at ${at}:6" "error E { First }`nfn first(): !int { return E::First; }`nfn second(): !int { return try first(); }`nstruct P { x: int }`nfn P.go(): !int { return try second(); }`nfn main(): !int { immut p: P = P::default(); defer second() recover produce 0; return try p.go(); }`n"
+$at = Join-Path $work 'main_limit.tr'
+$steps = "`n  returned from down at ${at}:2" * 31
+Test-Main 'main_limit' 1 "error: E::Bad`n  (12 earlier steps not shown)$steps`n  returned from main at ${at}:3" "error E { Bad }`nfn down(n: int): !int { if n == 0 { return E::Bad; } return try down(n - 1); }`nfn main(): !int { return try down(43); }`n"
 
 if ($script:Failed -eq 0) { Write-Host ''; Write-Host 'All runtime smoke checks passed.' -ForegroundColor Green }
 Complete-Smoke

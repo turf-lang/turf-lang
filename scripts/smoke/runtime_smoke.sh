@@ -40,7 +40,7 @@
 #      TURF_HOME pointing at a runtime-less tree gives a TurfLang
 #      diagnostic, not cc's own generic linker error.
 #   8. `main` returning `!int` or `!void` (#406): the exact exit status and the exact
-#      report on stderr, at -O0 and -O2.
+#      report on stderr, trace included, at -O0 and -O2.
 #
 # Usage: scripts/smoke/runtime_smoke.sh
 # Exit:  0 = every check passed; 1 = at least one failed.
@@ -435,9 +435,27 @@ check_main main_value 7 "" 'fn main(): !int { return 7; }'
 check_main main_void 0 "" 'fn main(): !void { return; }'
 check_main main_error 1 "error: E::Bad" 'error E { Bad }
 fn main(): !void { return E::Bad; }'
-check_main main_try 1 "error: no such file" 'error E { Bad(n: int) }
+check_main main_try 1 "error: no such file
+  returned from main at $WORKDIR/main_try.tr:3" 'error E { Bad(n: int) }
 fn a(): !int { return E::Bad(1, "no such file"); }
 fn main(): !int { return try a(); }'
+check_main main_trace 1 "error: E::First
+  returned from second at $WORKDIR/main_trace.tr:3
+  returned from P.go   at $WORKDIR/main_trace.tr:5
+  returned from main   at $WORKDIR/main_trace.tr:6" 'error E { First }
+fn first(): !int { return E::First; }
+fn second(): !int { return try first(); }
+struct P { x: int }
+fn P.go(): !int { return try second(); }
+fn main(): !int { immut p: P = P::default(); defer second() recover produce 0; return try p.go(); }'
+STEPS=""
+for _ in $(seq 31); do STEPS="$STEPS
+  returned from down at $WORKDIR/main_limit.tr:2"; done
+check_main main_limit 1 "error: E::Bad
+  (12 earlier steps not shown)$STEPS
+  returned from main at $WORKDIR/main_limit.tr:3" 'error E { Bad }
+fn down(n: int): !int { if n == 0 { return E::Bad; } return try down(n - 1); }
+fn main(): !int { return try down(43); }'
 
 echo
 if [ "$FAIL" -eq 0 ]; then
