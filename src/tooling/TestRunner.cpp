@@ -584,10 +584,11 @@ private:
     return F == "-O0" || F == "-O1" || F == "-O2" || F == "-O3" || F == "-Os";
   }
 
-  /// The level the run builds at, as `levels:` spells it ("O0" when no -O
-  /// flag was given, the compiler's default).
+  /// The level the run builds at, as `levels:` spells it. With no -O flag that
+  /// is the compiler's default, which is frozen at -O2 (FREEZE.md 6.10;
+  /// `OptLevel` in src/driver/main.cpp).
   std::string runLevel() const {
-    std::string L = "O0";
+    std::string L = "O2";
     for (const auto &F : O_.CompileFlags)
       if (isLevelFlag(F))
         L = F.substr(1);
