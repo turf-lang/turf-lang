@@ -434,6 +434,7 @@ void Resolver::resolveFuncDef(FuncDefExprAST &Node) {
                                      Node.RetTypeLoc.Line > 0 ? Node.RetTypeLoc : FnNameAt,
                                      TypeParams, false, &Pass1bResolved_);
     sem::setResolvedSignature(Node, std::move(Params), std::move(Ret));
+    sem::setErrorSet(Node, resolveErrorSet(Node, currentModuleName(), /*Report=*/true));
   }
 
   ++FunctionNestingDepth_;

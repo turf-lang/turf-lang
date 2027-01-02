@@ -124,6 +124,9 @@ inline constexpr const char *ArrowReturnType = "E206";
 inline constexpr const char *WordOperator = "E207";
 inline constexpr const char *BraceArrayLiteral = "E208";
 inline constexpr const char *IncompleteCollection = "E209";
+// F-15b (issue #406): a function's list of the errors it can fail with.
+inline constexpr const char *InvalidErrorSet = "E210";
+inline constexpr const char *ErrorOutsideSet = "E211";
 inline constexpr const char *InvalidLoopForm = "E120";
 inline constexpr const char *InternalCompilerError = "E121";
 inline constexpr const char *NonAddressableExpression = "E122";
@@ -595,6 +598,9 @@ inline const ErrorCodeEntry AllErrorCodes[] = {
     {ErrCode::ArrowReturnType, "ArrowReturnTypeError", "`->` before a return type", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
     {ErrCode::WordOperator, "WordOperatorError", "Word written for a logical operator", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
     {ErrCode::BraceArrayLiteral, "BraceArrayLiteralError", "Array written with braces", SLM::ErrorCategory::SYNTAX_ERROR, false, 4},
+    // F-15b (issue #406, FREEZE.md §6.18 / F-ERR-4): closed error sets.
+    {ErrCode::InvalidErrorSet, "InvalidErrorSetError", "Invalid error set", SLM::ErrorCategory::DECLARATION, false, 5},
+    {ErrCode::ErrorOutsideSet, "ErrorOutsideSetError", "Error the function does not list", SLM::ErrorCategory::CONTROL_FLOW, false, 5},
 };
 
 inline constexpr size_t AllErrorCodesCount = sizeof(AllErrorCodes) / sizeof(AllErrorCodes[0]);

@@ -227,6 +227,8 @@ inline constexpr PrimaryLabel PrimaryLabels[] = {
     {"E207", "write the operator symbol here"},
     {"E208", "write `[` here, and `]` at the end"},
     {"E209", "`for` cannot walk this"},
+    {"E210", "an error set cannot hold this"},
+    {"E211", "this error is not in the function's set"},
 };
 
 // The label for `Code`, or nullptr for a code with no row.

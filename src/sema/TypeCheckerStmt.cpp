@@ -843,6 +843,10 @@ void TypeChecker::visitReturn(ReturnExprAST &Node) {
                 ? static_cast<const TurfErrorUnionType *>(Declared)->getSuccessType()
                 : Declared;
         checkLiteralRepresentable(Node.getVal(), EffectiveDest, Node.getLoc());
+        if (sem::fact(Node, SemanticModel::Fact::PassesThroughFallible))
+          requireListedErrors(Node.getVal(), Node.getLoc(), errorsOfCall(Node.getVal()), true);
+        else if (Declared->isErrorUnion() && isDeclaredErrorTypeValue(RetTy.get()))
+          requireListedErrors(Node.getVal(), Node.getLoc(), errorsOfValue(Node.getVal()), false);
       }
     }
   }

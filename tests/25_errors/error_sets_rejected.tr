@@ -1,0 +1,193 @@
+// F-15b (#406, F-ERR-4): what a function with an error set may not return, what
+// a set may not list, and a `compare` that misses a listed error.
+import error_set_module;
+
+error ConfigError {
+    NotFound,
+    BadValue(name: string)
+}
+
+error IOError {
+    Closed,
+    NotFound
+}
+
+enum Color {
+    Red,
+    Green
+}
+
+fn read(n: int): !int error { ConfigError, NetError::Timeout } {
+    if n == 0 {
+        return ConfigError::NotFound;
+    }
+    return n;
+}
+
+@test(compile_error, E211, "This returns `IOError::Closed`, and `returns_unlisted` does not list it.")
+fn returns_unlisted(): !void error { ConfigError } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E211, "This returns `NetError::Reset`, and `returns_unlisted_variant` does not list it.")
+fn returns_unlisted_variant(): !void error { NetError::Timeout } {
+    return NetError::Reset(1, "reset");
+}
+
+@test(compile_error, E211, "This returns `IOError::NotFound`, and `returns_error_value` does not list it.")
+fn returns_error_value(): !void error { IOError::Closed } {
+    immut e: IOError = IOError::Closed;
+    return e;
+}
+
+@test(compile_error, E211, "This returns `IOError::Closed`, and `returns_choice` does not list it.")
+fn returns_choice(): !void error { IOError::NotFound } {
+    immut b: bool = true;
+    return b give IOError::NotFound otherwise IOError::Closed;
+}
+
+@test(compile_error, E211, "This passes on `NetError::Timeout` from `read`, and `tries_unlisted` does not list it.")
+fn tries_unlisted(): !void error { ConfigError } {
+    immut _n: int = try read(1);
+}
+
+@test(compile_error, E211, "This passes on any error `fetch_any` returns, because `fetch_any` does not list its errors, and `tries_open` lists the only ones it returns.")
+fn tries_open(): !void error { NetError } {
+    immut _n: int = try error_set_module::fetch_any(1);
+}
+
+fn quiet(): !void {
+    return IOError::Closed;
+}
+
+@test(compile_error, E211, "This passes on any error `quiet` returns")
+fn returns_open_call(): !void error { IOError } {
+    return quiet();
+}
+
+@test(compile_error, E211, "This passes on any error this call returns")
+fn tries_function_value(): !void error { ConfigError } {
+    mut f: fn(int): !int = read;
+    immut _n: int = try f(1);
+}
+
+@test(compile_error, E211, "This can be any error, because the call it came from does not list its errors")
+fn returns_open_err(): !void error { NetError } {
+    immut _n: int = error_set_module::fetch_any(1) recover as err run {
+        return err;
+    };
+}
+
+@test(compile_error, E211, "This returns `ConfigError`, and `returns_closed_err` does not list it.")
+fn returns_closed_err(): !void error { NetError } {
+    immut _n: int = read(1) recover as err run {
+        return err;
+    };
+}
+
+@test(compile_error, E093, "Missing errors:\n    ConfigError::BadValue(_)\n    NetError::Timeout")
+fn compare_misses_listed(): void {
+    immut _n: int = read(1) recover as err run {
+        compare err {
+            matches ConfigError::NotFound:
+            return;
+            done
+            matches ConfigError::BadValue("port"):
+            return;
+            done
+        }
+    };
+}
+
+@test(compile_error, E093, "Missing cases:\n    NetError::Timeout")
+fn compare_value_misses_listed(): void {
+    immut _n: int = read(1) recover as err run {
+        immut _c: int = compare err {
+            ConfigError::NotFound => 1,
+            ConfigError::BadValue(..) => 2,
+        };
+        return;
+    };
+}
+
+fn two_of_one_name(): !void error { ConfigError::NotFound, error_set_module::ConfigError::NotFound } {
+    return ConfigError::NotFound;
+}
+
+@test(compile_error, E093, "Missing errors:\n    error_set_module::ConfigError::NotFound")
+fn compare_tells_modules_apart(): void {
+    two_of_one_name() recover as err run {
+        compare err {
+            matches ConfigError::NotFound:
+            return;
+            done
+        }
+    };
+}
+
+@test(compile_error, E092, "This pattern can never match, because the call it handles does not list `IOError::Closed`.")
+fn compare_names_unlisted(): void {
+    immut _n: int = read(1) recover as err run {
+        compare err {
+            matches IOError::Closed:
+            return;
+            done
+            otherwise:
+            return;
+        }
+    };
+}
+
+@test(compile_error, E066, "I cannot assign this error to `err`")
+fn err_keeps_to_its_set(): void {
+    immut _n: int = read(1) recover as err run {
+        quiet() recover as other run {
+            err = other;
+        };
+        return;
+    };
+}
+
+@test(compile_error, E210, "`Closed` is a variant, and an error set names its error type too.")
+fn set_names_bare_variant(): !void error { Closed } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E210, "`Color` is not an error type.")
+fn set_names_enum(): !void error { Color } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E210, "This error set lists `IOError::Closed` twice.")
+fn set_repeats(): !void error { IOError::Closed, IOError::Closed } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E210, "This error set lists `IOError`, which is all of its variants, and `IOError::Closed` too.")
+fn set_overlaps(): !void error { IOError, IOError::Closed } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E210, "This error set is empty")
+fn set_is_empty(): !void error { } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E210, "This function returns `void`, so it returns no error")
+fn set_without_fallible(): void error { IOError } {
+}
+
+@test(compile_error, E042, "I cannot find a type named `ConfigEror`.")
+fn set_names_unknown_type(): !void error { ConfigEror } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E039, "I cannot find a variant `Closd` in the error type `IOError`.")
+fn set_names_unknown_variant(): !void error { IOError::Closd } {
+    return IOError::Closed;
+}
+
+@test(compile_error, E088, "I cannot use the type `Hidden`")
+fn set_names_private_type(): !void error { error_set_module::Hidden } {
+    return IOError::Closed;
+}

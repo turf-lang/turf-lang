@@ -97,6 +97,16 @@ cp "$WORK/_stdout.out" "$D/again.tr"
 c stdout2 "$D" --format again.tr
 same "formatting the output again changes nothing" "$WORK/_stdout2.out" "$D/again.tr"
 
+# An error set (`!T error { ... }`), on one line and on several.
+printf 'error E {\n    A,\n    B\n}\nfn one(n: int): !int error { E::A, E::B } {\nreturn n;\n}\nfn two(): !void error {\nE::A,\n  E::B\n} {\nreturn;\n}\n' > "$D/sets.tr"
+c sets "$D" --format sets.tr
+expect_rc "an error set" sets 0
+expect_out "an error set on one line" sets "fn one(n: int): !int error { E::A, E::B } {"
+expect_out "an error set on several lines" sets "    E::B"
+cp "$WORK/_sets.out" "$D/sets2.tr"
+c sets2 "$D" --format sets2.tr
+same "a formatted error set stays as it is" "$WORK/_sets2.out" "$D/sets2.tr"
+
 c check_messy "$D" --format --check messy.tr clean.tr
 expect_rc "--check names a file that would change" check_messy 1
 expect_out "--check names a file that would change" check_messy "would reformat messy.tr"

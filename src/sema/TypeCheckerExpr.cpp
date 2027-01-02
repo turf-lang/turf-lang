@@ -872,6 +872,23 @@ void TypeChecker::visitAssignment(AssignmentExprAST &Node) {
     }
   }
 
+  // An `err` keeps to the errors its call lists, which a `compare` counts on.
+  if (const auto Listed = errorsOfSubject(Node.getLHS());
+      Listed && RhsTy && RhsTy->isAnyError()) {
+    const auto Given = errorsOfValue(Node.getRHS());
+    if (!Given || !Listed->listsAll(*Given)) {
+      reportError(SpanLabels::spanOf(Node.getRHS(), Node.getLoc()), ErrCode::TypeMismatch,
+                  "I cannot assign this error to `" +
+                      static_cast<const VariableExprAST *>(Node.getLHS())->getName() +
+                      "`, because the call `" +
+                      static_cast<const VariableExprAST *>(Node.getLHS())->getName() +
+                      "` came from lists its errors, and this can be another one.",
+                  {}, "Give the other error a name of its own.");
+      setType(&Node, nullptr);
+      return;
+    }
+  }
+
   const VariableExprAST *LHSVar = findRootVariable(Node.getLHS());
   // findRootVariable() unwraps FieldAccessExprAST/ArrayAccessExprAST down to
   // the base variable (e.g. 'u' in 'u.age = ...'), which is exactly what's
@@ -1896,7 +1913,9 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
   // of a declared error type (LEC-004) it also holds the variants covered by
   // a variant pattern whose every field pattern is irrefutable.
   std::set<std::string> CoveredValues;
-  PatternCoverage Coverage(SubjectTy);
+  const ErrorSetPtr Listed =
+      SubjectTy && SubjectTy->isAnyError() ? errorsOfSubject(Node.getSubject()) : nullptr;
+  PatternCoverage Coverage(SubjectTy, Listed);
 
   // The one raw pointer a pattern may look through is `self` (never null;
   // field access exempts it the same way).
@@ -1952,6 +1971,8 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
           else
             ArmCatchAllLoc = static_cast<StructPatternExprAST *>(PatExpr.get())->getLoc();
         }
+        if (Listed)
+          rejectUnlistedPattern(PatExpr.get(), *Listed, Arm.Loc);
         // An error-variant pattern is never a catch-all (checkPattern() says
         // so by returning false), but an unguarded one whose fields all match
         // anything covers its whole variant.
@@ -2189,6 +2210,13 @@ void TypeChecker::visitCompare(CompareExprAST &Node) {
             "variant: a guarded arm does not count, and neither does one whose "
             "payload pattern can fail to match (`E::V(0)`).")
             .raise();
+    } else if (Listed) {
+      NonExhaustiveCompareError(
+          Node.getLoc(), "error comparison", "error", "Missing errors:", Coverage.missing(),
+          "Add an arm for each missing error, or `otherwise:` (or `matches _:`) for the rest. "
+          "`E::V(..)` covers a variant whatever its fields hold; a guarded arm does not count, "
+          "and neither does one whose field pattern can fail to match.")
+          .raise();
     } else if (SubjectTy && SubjectTy->isAnyError()) {
       NonExhaustiveCompareError(
           Node.getLoc(), "comparison", "error", "", {},

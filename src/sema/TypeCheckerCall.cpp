@@ -3651,6 +3651,8 @@ void TypeChecker::visitRecoverExpr(RecoverExprAST &Node) {
     // no value needed in that case, so simply running the block and falling
     // through is fine; only a non-void success type actually needs a value
     // to come from somewhere.
+    if (const auto &Err = sem::resolvedSymbol(Node))
+      Err->Errors = errorsOfCall(Node.getWrapped());
     const size_t AbandonedBefore = AbandonedStatements_;
     if (Node.getBlock()) {
       ControlScope Scope(*this, /*Loop=*/false);
@@ -3743,6 +3745,7 @@ void TypeChecker::visitTry(TryExprAST &Node) {
 
   TurfTypePtr SuccessTy =
       static_cast<const TurfErrorUnionType *>(OperandTy.get())->getSuccessTypePtr();
+  requireListedErrors(Node.getOperand(), Node.getLoc(), errorsOfCall(Node.getOperand()), true);
   // Codegen unboxes the success value with it; see TryExprAST::ResolvedSuccessType.
   sem::setTypeFor(Node, SemanticModel::TypeRole::Success, SuccessTy);
   setType(&Node, SuccessTy);

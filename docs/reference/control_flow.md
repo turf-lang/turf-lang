@@ -1358,7 +1358,7 @@ Error values take part in control flow in three ways. The full treatment is in [
 
 **Resolving.** [`recover`](error_handling.md#recover-resolving-a-fallible-value) turns a `!T` into a `T`. Inside a `recover run` or `recover as err run` block, `return`, `break` and `continue` act on the **enclosing function or loop**, not on the `recover` expression. A `break` in a recover block therefore ends the surrounding loop.
 
-**Matching.** `err` in `recover as err run` can be any error a callee returns, so a `compare` on it needs an `otherwise` (or an unguarded `_`). Variant patterns (`Type::Variant`, with `(...)` when the variant has fields) pick out one error, positionally destructure its payload with the same sub-patterns as a struct pattern, and accept guards. A variant pattern never counts as a catch-all.
+**Matching.** `err` in `recover as err run` can be any error a callee returns, so a `compare` on it needs an `otherwise` (or an unguarded `_`), unless the callee [lists its errors](error_handling.md#listing-the-errors-closed-sets) and the arms cover them. Variant patterns (`Type::Variant`, with `(...)` when the variant has fields) pick out one error, positionally destructure its payload with the same sub-patterns as a struct pattern, and accept guards. A variant pattern never counts as a catch-all.
 
 `continue` and `break` below are therefore ordinary loop control, written from inside the error handler:
 

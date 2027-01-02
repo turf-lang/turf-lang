@@ -1,0 +1,25 @@
+TURF E210 -- INVALID ERROR SET:
+
+CAUSE:
+  The list after a return type, `!T error { ... }`, holds something that is not an
+  error type or a variant written with its type; or it repeats an error, is empty,
+  names a type parameter, follows a type that is not `!T`, or is on a lambda.
+
+CORRECT:
+    error ConfigError { NotFound }
+    error NetError { Timeout, Reset }
+    fn fetch(n: int): !int error { ConfigError, NetError::Timeout } {
+        if n == 0 {
+            return NetError::Timeout;
+        }
+        return n;
+    }
+    fn main(): int {
+        return fetch(1) recover produce 0;
+    }
+
+FIX:
+  Variant alone: `Timeout` -> `NetError::Timeout`. Listed twice: delete one. On a
+  lambda, or after a plain `T`: delete the set.
+
+RELATED: E211 (an error the set does not list), E039 (no such variant).

@@ -1179,6 +1179,23 @@ private:
                     std::unordered_map<std::string, TurfTypePtr> &ArmBindingTypes,
                     bool SelfSubject = false);
   void checkRangePattern(RangePatternExprAST &R, const TurfTypePtr &Ty);
+
+  // ── Closed error sets (F-15b, #406), TypeCheckerErrorSet.cpp ─────────────
+  // Every ErrorSetPtr here is null when any error is possible.
+
+  /// The errors @p Call, which gives a `!T`, can fail with.
+  ErrorSetPtr errorsOfCall(const ExprAST *Call) const;
+  /// The errors a `return`ed error value @p E can be.
+  ErrorSetPtr errorsOfValue(const ExprAST *E) const;
+  /// The errors the subject of a `compare` can be, when it is an `err`.
+  ErrorSetPtr errorsOfSubject(const ExprAST *Subject) const;
+  /// E211 at @p E unless the function being checked lists every error in
+  /// @p Found, or lists none. @p Passed: `try` or `return f();` passes the
+  /// error of the call @p E on.
+  void requireListedErrors(const ExprAST *E, SourceLocation Loc, const ErrorSetPtr &Found,
+                           bool Passed);
+  /// E092 for a pattern over an error @p Listed does not hold.
+  void rejectUnlistedPattern(const ExprAST *Pat, const ErrorSet &Listed, SourceLocation Where);
   /// The type of a `compare` used as a value: the one its arms share.
   TurfTypePtr compareValueType(const CompareExprAST &Node);
 

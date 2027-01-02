@@ -1,0 +1,15 @@
+// EXPECT-DIAG: E105
+// EXPECT-DIAG: I expected a `,` or a `}` after this name in the error set.
+// Test (fail): the names of a set are separated by commas.
+error E {
+    Bad,
+    Worse
+}
+
+fn f(): !int error { E::Bad E::Worse } {
+    return E::Bad;
+}
+
+fn main(): int {
+    return f() recover produce 0;
+}

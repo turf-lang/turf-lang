@@ -280,7 +280,7 @@ fn main(): int {
 11
 ```
 
-**Exhaustiveness.** The `err` of a `recover as err` is an *open* union: the call might fail with any error type, so a `compare` over it always needs an `otherwise:` (or `matches _:`), or it is E093.
+**Exhaustiveness.** The `err` of a `recover as err` is an *open* union unless the call [lists its errors](#listing-the-errors-closed-sets): the call might fail with any error type, so a `compare` over it needs an `otherwise:` (or `matches _:`), or it is E093.
 
 <!-- doc-example: fails E093 -->
 ```turflang
@@ -372,7 +372,7 @@ check failed
 
 `!T` is also legal in other type positions (a parameter `x: !int`, a variable `mut a: !int;`).
 
-**The union is open.** A signature says only that the function can fail, not which error types it can fail with: any error type visible to it may be returned. The caller discovers which one with `==` or a `compare`, as above.
+**The union is open.** A `!T` alone says only that the function can fail, not which error types it can fail with: any error type visible to it may be returned. The caller discovers which one with `==` or a `compare`, as above. To say which, [list them](#listing-the-errors-closed-sets).
 
 **A `!T` is not a `T`.** It has to be resolved with `recover` (or passed on with `try`) before it can be used as a plain `T`. There is no implicit unwrapping, and a `!int` cannot be returned from a function declared to return a plain `int`:
 
@@ -414,6 +414,80 @@ fn main(): int {
 ```
 
 The compiler warns about a function declared `!T` that never returns an error.
+
+### Listing the errors: closed sets
+
+A function can list the errors it can fail with, after its return type:
+
+```turflang
+error ConfigError { NotFound, BadValue(name: string) }
+error NetError { Timeout, Reset }
+
+fn fetch(n: int): !int error { NetError } {
+    if n == 1 { return NetError::Timeout; }
+    if n == 2 { return NetError::Reset; }
+    return n;
+}
+
+fn read_config(n: int): !int error { ConfigError, NetError::Timeout } {
+    if n < 0 { return ConfigError::BadValue("port"); }
+    immut v: int = fetch(n) recover as err run {
+        compare err {
+            matches NetError::Timeout: return NetError::Timeout; done
+            matches NetError::Reset: return ConfigError::NotFound; done
+        }
+    };
+    return v;
+}
+
+fn describe(n: int): string {
+    immut v: int = read_config(n) recover as err run {
+        compare err {
+            matches ConfigError::NotFound: return "not found"; done
+            matches ConfigError::BadValue(name): return "bad " + name; done
+            matches NetError::Timeout: return "timed out"; done
+        }
+    };
+    return "read ${v}";
+}
+
+fn main(): int {
+    for n in [-1, 1, 2, 3] {
+        io::printline(describe(n));
+    }
+    return 0;
+}
+```
+
+```text
+bad port
+timed out
+not found
+read 3
+```
+
+- A set lists whole error types (`ConfigError`) and single variants written with their type (`NetError::Timeout`), either with a module in front if it needs one. Anything else is E210, a variant without its type included.
+- The function returns only what it lists. An unlisted error in a `return`, or passed on by `try` or `return f();`, is E211. So is `try` on a call that lists no errors, which can fail with any. Convert such an error as `read_config` does above.
+- In `recover as err` on a call to it, a `compare` that covers the set needs no `otherwise`; one that misses an error is E093, and a pattern for an error outside the set is E092.
+- The set is optional and is not part of the type. A `!T` with a set is accepted wherever a `!T` is, and a function value's type is the plain `!T`, so a call through one can fail with any error. A lambda cannot have a set, and a set cannot name a type parameter.
+
+<!-- doc-example: fails E211 -->
+```turflang
+error ConfigError { NotFound }
+error NetError { Timeout }
+
+fn fetch(): !int error { NetError } {
+    return NetError::Timeout;
+}
+
+fn read_config(): !int error { ConfigError } {
+    return try fetch();
+}
+
+fn main(): int {
+    return read_config() recover produce 0;
+}
+```
 
 ---
 
@@ -786,7 +860,7 @@ fn main(): int {
 `try e` evaluates to the success value of `e`. If `e` failed, `try` **returns the error unchanged** (same variant, same payload, same message) from the function it is in, running that function's pending `defer`s exactly as a `return` would. It is shorthand for `e recover as err run { return err; }`.
 
 - It is a prefix operator, so `try a() + try b()` is `(try a()) + (try b())`.
-- The enclosing function must return `!V`, for any `V`. `V` need not match the operand's success type: the union is open, so nothing is converted. `try` on a `!void` works as a statement (`try write(fd);`).
+- The enclosing function must return `!V`, for any `V`. `V` need not match the operand's success type: nothing is converted. In a function that [lists its errors](#listing-the-errors-closed-sets), the operand's must be among them (E211). `try` on a `!void` works as a statement (`try write(fd);`).
 - It works in any expression position, in a loop, and in a generic function.
 - It is error **E095** in a function that returns a plain type (a `main` that returns `int` included), inside a `defer`, and on an operand that is not a `!T`.
 - `try` is a reserved word.

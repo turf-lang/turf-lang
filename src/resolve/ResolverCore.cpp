@@ -484,6 +484,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   Sym.HasCallerLocation = Node.hasCallerLocation();
   Sym.Annotations = Node.getAnnotations();
   Sym.IsPublic = Node.isPublic();
+  Sym.Errors = sem::errorSet(Node);
   // NM-3 (src/sema/Intrinsics.h, kind 5). A module key names the standard
   // library's module whenever it equals a stdlib name: a root module of that
   // name is an E090 at its import, and a dependency's module is keyed

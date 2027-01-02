@@ -235,6 +235,24 @@ public:
 };
 
 // fn RetType Name<T>(params...) { body }
+/// `error { ConfigError, NetError::Timeout }` after a return type (F-15b,
+/// #406), as written. What the names mean: sem::errorSet().
+struct WrittenErrorSet {
+  struct Entry {
+    std::vector<std::string> Path; ///< the names between the `::`s, 1 to 3
+    std::string ModuleKey;         ///< Path[0] read as a module (ModuleKeyFor())
+    SourceLocation Loc;            ///< the whole path
+    std::string spelling() const {
+      std::string S;
+      for (const auto &P : Path)
+        S += (S.empty() ? "" : "::") + P;
+      return S;
+    }
+  };
+  std::vector<Entry> Entries;
+  SourceLocation Loc; ///< `error` to `}`
+};
+
 class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name;
   std::string SourceName; ///< see getSourceName()
@@ -322,6 +340,9 @@ public:
   // DX-5: the declared return type as written (`int` in `): int {`), for the
   // span a `return` of the wrong type points back at. Line 0 when unknown.
   SourceLocation RetTypeLoc{0, 0, ""};
+  /// The errors the function lists after its return type; none when the
+  /// `!T` is open.
+  std::optional<WrittenErrorSet> ErrorSet;
   /// Where each of getTypeParams() is written in `<...>` (empty for a lambda,
   /// whose type parameters are its enclosing function's).
   std::vector<SourceLocation> TypeParamLocs;
@@ -380,6 +401,7 @@ public:
     Cloned->IsLambda = IsLambda;
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
+    Cloned->ErrorSet = ErrorSet;
     Cloned->TypeParamLocs = TypeParamLocs;
     Cloned->SizeParams = SizeParams;
     Cloned->SourceName = SourceName;

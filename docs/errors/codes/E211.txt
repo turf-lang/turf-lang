@@ -1,0 +1,26 @@
+An error the function does not list
+
+    error ConfigError { NotFound }
+    error NetError { Timeout }
+
+    fn fetch(): !int error { NetError } { ... }
+
+    fn load(): !int error { ConfigError } {
+        return try fetch();
+        // ERROR: This passes on `NetError` from `fetch`, and `load` does not list it.
+    }
+
+A function with an error set returns only the errors in it, so a caller can handle
+each one and be done. Every error that can leave the function is checked: one in a
+`return`, one passed on by `try` or by `return f();`, and the `err` of `recover as
+err`. A call that lists no errors can fail with any, so its error cannot be passed
+on from a function that has a set.
+
+Either add the error to the set, or convert it to one the set has:
+
+    fn load(): !int error { ConfigError } {
+        immut n: int = fetch() recover as err run {
+            return ConfigError::NotFound;
+        };
+        return n;
+    }

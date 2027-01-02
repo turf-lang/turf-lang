@@ -1038,8 +1038,8 @@ void Resolver::visitRecoverExpr(RecoverExprAST &Node) {
     }
 
     SourceLocation Loc = Node.getLoc();
-    SymTable_.declareVariable(Node.getBoundName(), TurfAnyError(),
-                              {Loc.Line, Loc.Col});
+    sem::setResolvedSymbol(Node, SymTable_.declareVariable(Node.getBoundName(), TurfAnyError(),
+                                                           {Loc.Line, Loc.Col}));
   }
 
   visitChild(const_cast<ExprAST *>(Node.getBlock()));

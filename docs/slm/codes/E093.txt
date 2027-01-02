@@ -6,8 +6,8 @@ CAUSE:
   Subjects that must be covered completely:
     - enum or machine: every variant;
     - `bool`: both `true` and `false`;
-    - an open error value (`err` in `recover as err run`): the set cannot be listed,
-      so it ALWAYS needs `otherwise` or `_`;
+    - `err` in `recover as err run`: every error the called function lists
+      (`!T error { ... }`); if it lists none, it ALWAYS needs `otherwise` or `_`;
     - a value of a DECLARED error type: all its variants, each by an unguarded
       variant pattern whose fields all match anything (`IOError::Denied(_, mode)`);
       a variant whose pattern can fail (`IOError::Denied(_, 0)`) is not covered.

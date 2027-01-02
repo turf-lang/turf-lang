@@ -17,8 +17,9 @@ names:
 
 - an enum or machine: every variant;
 - a `bool`: both `true` and `false`;
-- an error value (`err` in `recover as err run`): it can be any error a callee
-  returns, so the set can't be listed and it always needs `otherwise` or `_`.
+- an error value (`err` in `recover as err run`): every error the call lists, when
+  the function has an error set (`!T error { ... }`). Otherwise it can be any error,
+  so it always needs `otherwise` or `_`.
 
 A guarded arm never counts toward coverage, however complete it looks:
 

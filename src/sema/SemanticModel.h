@@ -15,6 +15,7 @@
 // (F-S4a): the driver's compile and each query-facade analysis own one and
 // make it current with a SemanticModelScope.
 
+#include "sema/ErrorSet.h"
 #include "sema/Intrinsics.h"
 #include "turf/ScopeAccessKind.h"
 #include "sema/Types.h"
@@ -207,6 +208,14 @@ public:
     FunctionNames_[NodeId] = std::move(Name);
   }
 
+  // The errors a function lists after its return type (FuncDefExprAST),
+  // resolved; null when its `!T` is open.
+  ErrorSetPtr errorSet(uint64_t NodeId) const {
+    auto It = ErrorSets_.find(NodeId);
+    return It != ErrorSets_.end() ? It->second : nullptr;
+  }
+  void setErrorSet(uint64_t NodeId, ErrorSetPtr Set) { ErrorSets_[NodeId] = std::move(Set); }
+
   // The module a method call's base names (`io` in `io.printline(...)`).
   const std::string &moduleName(uint64_t NodeId) const;
   void setModuleName(uint64_t NodeId, std::string Name) { ModuleNames_[NodeId] = std::move(Name); }
@@ -324,6 +333,7 @@ private:
   std::unordered_map<uint64_t, std::string> ModuleNames_;
   std::unordered_map<uint64_t, std::string> LeftIdentities_;
   std::unordered_map<uint64_t, std::string> FunctionNames_;
+  std::unordered_map<uint64_t, ErrorSetPtr> ErrorSets_;
   std::unordered_map<uint64_t, uint16_t> Facts_;
   std::unordered_map<uint64_t, TurfTypePtr> RoleTypes_;
   std::unordered_map<uint64_t, std::vector<TurfTypePtr>> FieldTypes_;
