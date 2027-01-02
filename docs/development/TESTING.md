@@ -15,7 +15,7 @@ in [Testing a TurfLang project](../guides/testing.md) and the reference,
 
 | Suite | What it checks | Run it after |
 |---|---|---|
-| `scripts/test_runner.sh` | every `.tr` file under `tests/` | any change |
+| `scripts/test_runner.sh` | every `.tr` file under `tests/` | any change, before it is merged |
 | `scripts/test_runner.sh -O0` | the same at `-O0` | codegen, runtime or GC changes |
 | `build/turf-api-tests` | the in-process query facade (`include/turf/Analysis.h`) | a change to the front end's global state, or a new error code |
 | `scripts/check/*.sh`, `*.py` | the repository against itself: error codes, docs, stdlib surface, boundaries | the matching area (section 6) |
@@ -24,6 +24,16 @@ in [Testing a TurfLang project](../guides/testing.md) and the reference,
 CI runs all of them, the suite at every optimisation level. Build first:
 `cmake --build build -j<n>` rebuilds `build/turfc`, `build/turf` (when Go is
 installed) and `build/turf-api-tests`.
+
+While you work, run the folders your change touches (section 2) and
+`python3 scripts/check/diagnostic_snapshots.py`, which takes seconds and fails
+on any reworded message. Run the whole suite once the change is ready to merge.
+
+Build `turfc` with `./scripts/cmake_build.sh --release`. A Debug `turfc`
+compiles each test about four times slower, and `test_runner.sh` prints a note
+when it is given one. Under WSL, the runner and `compat_corpus_check.py` leave
+the Windows directories out of `PATH`, because the linker is looked up in every
+entry; source `scripts/check/wsl_path.sh` to do the same in your own shell.
 
 Two habits save time. Use about half your cores (`cmake --build build -j8`,
 `TURF_TEST_JOBS=8`), so the machine stays usable. And do not export
