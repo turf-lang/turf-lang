@@ -379,11 +379,35 @@ typedef struct TurfErrorValue {
   const char *tag;     /* the qualified name, `IOError::NotFound`; static */
   const char *message; /* "" when the error was built without one */
   void *payload;       /* the variant's fields, or NULL */
+  struct TurfErrorTrace *trace; /* the `try`s it came through, or NULL */
 } TurfErrorValue;
+
+/* One `try`, a constant in the program: codegen builds it (getErrorSite()). */
+typedef struct TurfErrorSite {
+  const char *function; /* as a message names it, `Config.load` */
+  const char *file;
+  int64_t line;
+} TurfErrorSite;
+
+/*
+ * turf_rt_trace_error -- a `try` at @p site passes @p err on; returns the error
+ * to return. Called on the failure path only.
+ *
+ * The first `try` copies the error, so an error value with a trace has one
+ * owner: the constant that `return E::Bad;` returns is never written, and two
+ * errors on their way at once (one in a `defer`) never share a trace. @p desc is
+ * the error value's descriptor.
+ */
+TurfErrorValue *turf_rt_trace_error(const TurfErrorValue *err, const TurfErrorSite *site,
+                                    const TurfTypeDesc *desc);
+
+/* A `recover` handled @p err: if it is returned again, its trace starts fresh. */
+void turf_rt_forget_trace(TurfErrorValue *err);
 
 /*
  * turf_rt_report_error -- the report of an error `main` returned, on stderr:
- * `error: ` and the message, or the qualified name of an error without one.
+ * `error: ` and the message, or the qualified name of an error without one,
+ * then a line for each `try` it came through, the first one first.
  * Flushes stdout first, as turf_rt_panic() does. Returns the program's exit
  * status, 1. Called by the `main` wrapper of a program whose `main` returns
  * `!T` (WrapMainWithRuntimeBootstrap(), src/codegen/CodegenFunc.cpp).

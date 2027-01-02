@@ -1,0 +1,32 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: step 7 of 9 failed
+// EXPECT-RUNTIME:   returned from climb at
+// EXPECT-RUNTIME:   returned from main  at
+// #406: the first `try` copies the error and gives the copy a trace, and later
+// ones grow it. The message, the copy and the trace must survive a collection
+// at every step, with the frames that held the original gone.
+error E { Bad(code: int) }
+
+fn churn(): void {
+    for i in 0..200 {
+        immut s: string = "garbage " + (i to string);
+        if s.length() == 0 {
+            io::printline(s);
+        }
+    }
+    gc_collect();
+    return;
+}
+
+fn climb(n: int): !int {
+    defer churn();
+    if n == 0 {
+        immut at: int = 7;
+        return E::Bad(at, "step " + (at to string) + " of 9 failed");
+    }
+    return try climb(n - 1);
+}
+
+fn main(): !int {
+    return try climb(20);
+}

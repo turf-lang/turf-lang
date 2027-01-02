@@ -1268,9 +1268,8 @@ Value *ReturnExprAST::codegen() {
 // the enclosing `!V` function -- the same `{false, 0, error}` FallibleValue a
 // `return err;` builds, after the same pending `defer`s a `return` runs.
 //
-// The error value travels as the operand's own errorPayload pointer, never
-// copied or re-wrapped, so a `try` passes on exactly what failed: the same tag,
-// message and payload. `V` and `U` are unrelated (the error union is open), and
+// A `try` passes on exactly what failed, the same tag, message and payload, and
+// adds itself to the error's trace (TraceError(), #406). `V` and `U` are unrelated (the error union is open), and
 // the function's return type is always one fixed FallibleValue whatever `V` is,
 // so nothing here depends on either.
 //
@@ -1295,6 +1294,7 @@ Value *TryExprAST::codegen() {
   Builder->SetInsertPoint(FailBB);
   Value *ErrPayload = Builder->CreateExtractValue(FV, 2, "try.err");
   FlushPendingDefers(0);
+  ErrPayload = TraceError(ErrPayload, Loc);
   Builder->CreateRet(WrapFallibleValue(ErrPayload, /*IsError=*/true));
 
   Builder->SetInsertPoint(OkBB);

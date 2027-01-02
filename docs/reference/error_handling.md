@@ -812,8 +812,12 @@ fn main(): int {
 ```turflang
 error ConfigError { NotFound(path: string), Empty }
 
-fn read_config(path: string): !int {
+fn open(path: string): !int {
     return ConfigError::NotFound(path, "file not found: " + path);
+}
+
+fn read_config(path: string): !int {
+    return try open(path);
 }
 
 fn main(): !void {
@@ -825,7 +829,11 @@ fn main(): !void {
 
 ```text
 error: file not found: config.toml
+  returned from read_config at config.tr:8
+  returned from main        at config.tr:12
 ```
+
+Below the error is its **trace**: each `try` that passed it on, the first one first. The newest 32 are kept, and a line such as `(12 earlier steps not shown)` counts the others. An error that a `recover` handles loses its trace, so one that its block returns, even the same `err`, starts a fresh one. A call that succeeds costs nothing extra.
 
 An error that was built without a message is printed by its name, as in `error: ConfigError::Empty`. `main` still runs its `defer`s first, and what the program printed comes before the report.
 
