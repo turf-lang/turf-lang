@@ -636,13 +636,26 @@ without Codegen: the query facade calls the same `runFunctionFlowPasses()`
 
 ### The CFG
 
-`src/analysis/CFG.h`, `CFG.cpp`. A `CFG` is a set of `TurfBasicBlock`s (a
+`src/analysis/CFG.h`, `CFG.cpp`, `CFGExpr.cpp`. Each function's graph is built
+once, by the flow phase (F-S4a), and has two levels.
+
+A `CFG` is a set of `TurfBasicBlock`s (a
 name, a list of `ExprAST *` statements, predecessors, successors, and a
 `TerminatorKind` of `None`, `Return`, `Break`, `Continue`, `Branch` or
 `Unconditional`), an entry block, and a virtual exit block that every return
 path and fallthrough reaches. `CFGBuilder::buildCFG()` walks the body once,
 starting a new block at every branch point, and finishes with
-`computeReachability()` (a breadth-first search from the entry).
+`computeReachability()` (a breadth-first search from the entry). A branch
+inside a statement (`a && b`, a ternary, `try`) does not split one.
+
+Each `TurfBasicBlock` is made of one or more `FlowBlock`s, the basic blocks of
+the code that is emitted (`CFG::getFlowBlocks()`). They have the edges a
+statement hides: the short circuit of `&&` and `||`, both arms of a ternary,
+the exit a failing `try` takes through the pending `defer`s, a `recover`'s
+block, and the tests of a `compare` used as a value. `CFGExpr.cpp` builds them
+in the order Codegen evaluates, so a change to how Codegen branches belongs
+there too. The passes below read `TurfBasicBlock`s; a pass that asks what holds
+at a point inside an expression needs the `FlowBlock`s (F-S4b, #416).
 
 Two diagnostics come out of construction itself:
 
@@ -680,11 +693,12 @@ allPathsRecurse()                  RecursionWithoutBaseError
 ConstructorFieldAssignmentPass     only for `fn S.new`
 ```
 
-A fatal error raises and ends the sequence for that function. Before the body
-is generated, `FuncDefExprAST::codegen()` also lints it (`LintExpression()`)
-and builds a throwaway early CFG for `ValueRangePass::markElidableChecks()`,
-so Codegen can leave out bounds and overflow checks the analysis proves
-redundant. That early pass never raises a diagnostic.
+A fatal error raises and ends the sequence for that function.
+`ValueRangePass` also records the bounds and overflow checks it proves
+redundant in `AnalysisFacts`, and Codegen leaves those out. For a function the
+flow phase left to Codegen, `FuncDefExprAST::codegen()` lints the body, builds
+the CFG and calls `ValueRangePass::markElidableChecks()` before generating it,
+then runs the sequence on the same graph.
 
 ### Cyclomatic complexity
 
@@ -705,6 +719,17 @@ OUT[b] = IN[b] union Defs(b)
 IN[b]  = intersection of OUT[pred] over all predecessors
 ```
 
+`AssignmentVisitor` finds `Defs(b)`. It follows the paths inside a statement: the
+right side of `&&`, a value of a ternary, an arm of a `compare` used as a value and
+a `recover`'s fallback define a variable only if every way through does, and a
+condition gives each of its two edges its own set. What a `defer` assigns is
+dropped, since it has not run.
+
+`runForwardDataflow()` is the fixed point, shared with `NullabilityPass`. It also
+follows the edges the blocks do not have: a `break` or `continue` out of a region
+(`CFGRegion`, the `recover` block of a condition) is recorded in `ExitFacts` with
+what holds there, and joins the loop's exit or its next round.
+
 Intersection is the load-bearing choice: a variable is definitely assigned
 only if it is assigned on every incoming path. The pass iterates to a fixed
 point and then reports each read of a body-declared symbol that is not in the
@@ -724,7 +749,17 @@ block therefore sees only what was assigned before the statement. It records
 that in `AnalysisFacts` (`RecoverBlockInCFG`), and the statement walkers (`AnalysisVisitor` for
 liveness and definite assignment, `EscapeCheckVisitor`, `NarrowingVisitor`)
 skip a block the CFG holds. A `recover` block in a loop condition, and a
-`defer`'s statement, are not split; they are walked inside their statement.
+`defer`'s statement, do not split the statement they are in. The first is a
+`CFGRegion` (`CFG::regionOf()`), which `NullabilityPass` analyses with its own
+entry set; the other statement walkers walk both inside their statement.
+
+### Ways out of the middle of a statement
+
+A `break`, `continue` or `return` in a region, and a `try` that fails, leave while
+a statement is evaluated. Their edges are `TurfBasicBlock::InnerSuccessors`, apart
+from `Successors` because nothing the block's test proves holds on them.
+`getAllSuccessors()` gives both. The range and constant solvers, the escape check,
+use after free, liveness, reachability and the endless-loop check follow them.
 
 ### Dead stores and unused variables: `LivenessAnalysisPass`
 
@@ -736,7 +771,9 @@ LiveOut[B] = union of LiveIn[S] over successors S
 LiveIn[B]  = Gen[B] union (LiveOut[B] - Kill[B])
 ```
 
-to a fixed point. A body-declared variable that is never read anywhere is
+to a fixed point. What the pending `defer`s read is live at a `try`, which runs
+them when it fails, and in a condition whose `recover` block leaves. What a `for`'s
+step reads is live at the end of its body. A body-declared variable that is never read anywhere is
 `UnusedVariableWarning`. That test uses a separate `EverRead` set, because
 `Gen` records only upward-exposed reads and a declare-then-use inside one block
 is never upward-exposed. A write whose target is not live afterwards is
@@ -760,10 +797,13 @@ AST-pattern check with similar wording; the two are independent.
 
 `allPathsRecurse()` is a depth-first search from entry to exit asking whether
 every path passes through a call to the enclosing function. A back edge counts
-as "recurses", since a cycle proves no base case. `blockContainsSelfCall()`
+as "recurses", since a cycle proves no base case. A statement that holds a call
+may end without making it (`n > 0 && f(n - 1)`, `try g(n)`), so the exit is then
+searched for along the `FlowBlock`s, the branches inside statements. `isSelfCall()`
 compares the call's mangled target name (which encodes parameter types) rather
 than the bare name, so `assert(cond)` calling `assert(cond, msg)` is not
-mistaken for self-recursion. The result is `RecursionWithoutBaseError` (E010,
+mistaken for self-recursion. `allPathsCall()` does both searches, also for E182
+and E183. The result is `RecursionWithoutBaseError` (E010,
 fatal).
 
 ### Use after free and double free: `AliasAnalysisPass`
@@ -799,6 +839,17 @@ a parameter or heap value; a call to a collection mutator (`push`, `set`,
 parameter to a raw pointer turns its `Param` provenance into `Stack`, because
 that cast erases the aliasing information. Every other cast into a raw
 pointer type leaves tracking: `unsafe` is the user opting out of this net.
+
+Two facts about a callee are used at its calls, each found once per function
+from its resolved body and kept in `AnalysisFacts`. `returnedFrom()` is the
+parameter its result points into. `storedFrom()` lists the parameters it stores
+and the object, also reached from a parameter, each is stored in, including what
+the functions it calls store. `EscapeCheckVisitor::applyStores()` reads the second
+one: a `Stack` argument stored in a `Param` object is E086 at the argument; one
+stored in an object of this frame, or in a `heap()` object a local refers to, marks
+that place `MayStack`, which is an error when the object leaves the function. A
+store into the payload of an enum or an error has no object (`StoredParam::Into`
+is empty) and is E086 for any `Stack` argument. A place whose origin is not certain gives no fact.
 
 ### Constant propagation and array bounds: `ValueRangePass`
 
@@ -1138,12 +1189,12 @@ directory (`#include "frontend/Parser.h"`).
 |---|---|
 | Lexer | `src/frontend/Lexer.h`, `src/frontend/Lexer.cpp` |
 | Parser | `src/frontend/Parser.h`, `ParserInternal.h`, `ParserCore.cpp`, `ParserDecl.cpp`, `ParserStmt.cpp`, `ParserLiteral.cpp`, `ParserModule.cpp`; AST in `AST.h`, `ASTExpr.h`, `ASTStmt.h`, `ASTDecl.h`, `ASTAccess.h`; visitors in `ASTVisitor.h`, `ASTChildWalker.h`, `ASTPrinter.h` (all under `src/frontend/`) |
-| Resolver | `src/resolve/Resolver.h`; `ResolverCore.cpp`, `ResolverTypeIdentity.cpp`, `ResolverDecl.cpp`, `ResolverExpr.cpp`, `ResolverStmt.cpp`, `ResolverCall.cpp`, `ResolverVisibility.cpp`; tables in `ResolverSymbolTable.h`, `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`, `ResolverSymbolBase.h` |
-| TypeChecker | `src/sema/TypeChecker.h`; `TypeCheckerCore.cpp`, `TypeCheckerCall.cpp`, `TypeCheckerDecl.cpp`, `TypeCheckerExpr.cpp`, `TypeCheckerStmt.cpp`, `TypeCheckerPattern.cpp`, `TypeCheckerSlice.cpp`, `TypeCheckerVisibility.cpp` |
+| Resolver | `src/resolve/Resolver.h`; `ResolverCore.cpp`, `ResolverTypeIdentity.cpp`, `ResolverDecl.cpp`, `ResolverExpr.cpp`, `ResolverStmt.cpp`, `ResolverCall.cpp`, `ResolverErrorSet.cpp`, `ResolverVisibility.cpp`; tables in `ResolverSymbolTable.h`, `ResolverScopeTable.h`, `ResolverModuleTable.h`, `ResolverTypeRegistry.h`, `ResolverSymbolBase.h` |
+| TypeChecker | `src/sema/TypeChecker.h`; `TypeCheckerCore.cpp`, `TypeCheckerCall.cpp`, `TypeCheckerDecl.cpp`, `TypeCheckerExpr.cpp`, `TypeCheckerStmt.cpp`, `TypeCheckerPattern.cpp`, `TypeCheckerErrorSet.cpp`, `TypeCheckerSlice.cpp`, `TypeCheckerVisibility.cpp` |
 | Type system | `src/sema/Types.h`, `Types.cpp` |
 | Monomorphizer, type walker | `src/sema/Monomorphize.h`, `Monomorphize.cpp`; `src/sema/TypeWalk.h`, `TypeWalk.cpp` |
 | Codegen | `src/codegen/Codegen.h`, `CodegenInternal.h`, `CodegenCore.cpp`, `CodegenFunc.cpp`, `CodegenExpr.cpp`, `CodegenStruct.cpp`, `CodegenVar.cpp`, `CodegenArray.cpp`, `CodegenControlFlow.cpp`, `CodegenPattern.cpp` |
-| CFG subsystem | `src/analysis/CFG.h`, `CFG.cpp`; `Analysis.h`, `Analysis.cpp`; `AliasAnalysis.cpp`; `ValueRange.h`, `ValueRange.cpp`; `Lint.h`, `Lint.cpp`; `Algorithms.h` |
+| CFG subsystem | `src/analysis/CFG.h`, `CFG.cpp`, `CFGExpr.cpp`; `Analysis.h`, `Analysis.cpp`; `AliasAnalysis.cpp`; `ValueRange.h`, `ValueRange.cpp`; `Lint.h`, `Lint.cpp`; `Algorithms.h` |
 | Diagnostics | `src/diagnostics/Errors.h` and the `Errors*.h` family, `ErrorCodes.h`, `ErrorCategory.h` |
 | Driver | `src/driver/main.cpp` |
 | Query facade | `include/turf/Analysis.h`, `include/turf/FrontEndIsolation.h`, `src/tooling/AnalysisFacade.cpp`; tests in `tests/api/analysis_test.cpp` |

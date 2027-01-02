@@ -682,7 +682,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
   auto join = [&](size_t b) -> State {
     State In;
     bool first = true;
-    for (auto *P : Blocks[b]->getPredecessors()) {
+    for (auto *P : Blocks[b]->getAllPredecessors()) {
       size_t pi = index[P];
       if (!Visited[pi]) continue;
       const State &PO = OUT[pi];
@@ -782,6 +782,13 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
         else if (auto Vd = dynamic_cast<const VarDeclExprAST*>(N)) recurse(Vd->getInitializer());
         else if (auto Bl = dynamic_cast<const BlockExprAST*>(N)) for (const auto &e : Bl->getExpressions()) recurse(e.get());
         else if (auto If = dynamic_cast<const IfExprAST*>(N)) { for (const auto &Br : If->getBranches()) { recurse(Br.Cond.get()); recurse(Br.Body.get()); } recurse(If->getElse()); }
+        else if (auto Cmp = dynamic_cast<const CompareExprAST*>(N); Cmp && Cmp->isValue()) {
+          recurse(Cmp->getSubject());
+          for (const auto &Arm : Cmp->getArms()) {
+            for (const auto &G : Arm.Guards) recurse(G.get());
+            recurse(Arm.Body.get());
+          }
+        }
       };
 
       recurse(Stmt);
@@ -796,7 +803,7 @@ void AliasAnalysisPass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*Initi
     if (!Visited[b] || Out != OUT[b]) {
       Visited[b] = true;
       OUT[b] = std::move(Out);
-      for (auto *Succ : Blocks[b]->getSuccessors()) work.push(index[Succ]);
+      for (auto *Succ : Blocks[b]->getAllSuccessors()) work.push(index[Succ]);
     }
   }
 

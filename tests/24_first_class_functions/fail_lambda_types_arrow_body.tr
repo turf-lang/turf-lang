@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E107
+// EXPECT-DIAG: A Turf function has a block body, not `=>`
+// LG-5 (#401, FREEZE F-FN-7): with the types left out, an arrow body is still
+// told to write a block, not that a `:` is missing.
+
+fn apply(f: fn(int): int, x: int): int {
+    return f(x);
+}
+
+fn main(): int {
+    return apply(fn(x) => x + 1, 2);
+}

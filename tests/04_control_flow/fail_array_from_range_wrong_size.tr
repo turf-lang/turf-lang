@@ -1,0 +1,6 @@
+// EXPECT-DIAG: E003
+// EXPECT-DIAG: `a` has 100 elements and the range `1..100` has 99.
+fn main(): int {
+    mut a: int[100] = 1..100;
+    return a[0];
+}

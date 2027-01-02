@@ -814,6 +814,39 @@ c opts_skip_tag "$O" --test --skip-tag slow --skip-tag net
 expect_no_out "--skip-tag leaves a tagged test out" opts_skip_tag "fails_at_every_level"
 expect_no_out "--skip-tag leaves each named tag out" opts_skip_tag "binds_a_port"
 expect_out "--skip-tag runs the rest" opts_skip_tag "options.tr: prints_three ... PASS"
+# A `levels:` entry that is the run's own level reuses the run's program, and
+# any other gets a build of its own. With no -O flag the run's level is the
+# compiler's default, O2. A `cc` ahead of the real one logs what is linked
+# (`u0` is the run's program, `uO0_0` the build at O0). Windows starts `cc`
+# without a shell, so a script cannot stand in for it there.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) echo "skip levels: which builds are made (no cc script on Windows)" ;;
+*)
+  LV="$WORK/levelbuilds"
+  fixture "$LV" tests/levels.tr <<'EOF'
+import test;
+
+@test(levels: [O0, O2])
+fn adds(): void {
+    test::assert(1 + 1 == 2, "1 + 1 is 2");
+}
+EOF
+  mkdir -p "$WORK/ccbin"
+  printf '#!/bin/sh\necho "$@" >> "%s"\nexec "%s" "$@"\n' "$WORK/links" "$(command -v cc)" > "$WORK/ccbin/cc"
+  chmod +x "$WORK/ccbin/cc"
+  # builds <name> <own build expected> <level reused> [-O flag]
+  builds() {
+    : > "$WORK/links"
+    (export PATH="$WORK/ccbin:$PATH" TURF_LINKER=system; c "$1" "$LV" --test ${4:+"$4"})
+    expect_rc "levels: $1" "$1" 0
+    grep -q "/u$2_0 " "$WORK/links" || fail "levels: $1: no build at $2 was made"
+    if grep -q "/u$3_0 " "$WORK/links"; then fail "levels: $1: $3 is the run's level and was built again"; fi
+  }
+  builds levels_default O0 O2
+  builds levels_at_o0 O2 O0 -O0
+  ;;
+esac
+
 c opts_empty_tag "$O" --test --tag ""
 expect_rc "--tag with an empty tag" opts_empty_tag 2
 

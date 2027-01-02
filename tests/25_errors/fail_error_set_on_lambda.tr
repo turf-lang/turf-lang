@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E210
+// EXPECT-DIAG: I cannot give a lambda an error set
+// Test (fail): the set belongs to a declaration, and a lambda is a value.
+error E {
+    Bad
+}
+
+fn main(): int {
+    mut f: fn(): !int = fn(): !int error { E } { return E::Bad; };
+    return f() recover produce 0;
+}

@@ -1,0 +1,12 @@
+tests/25_errors/fail_error_set_generic.tr (1 error)
+
+● `T` is a type parameter, and an error set lists error types by name.
+  error [E210] invalid error set · tests/25_errors/fail_error_set_generic.tr:8:30
+
+  8 │ fn<T> keep(x: T): !T error { T } {
+    │                              ━ an error set cannot hold this
+
+  Hint: List the error types the function returns, or delete the set.
+
+  More: turf explain E210
+

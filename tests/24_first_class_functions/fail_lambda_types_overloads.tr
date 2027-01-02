@@ -1,0 +1,20 @@
+// EXPECT-DIAG: E125
+// EXPECT-DIAG: a lambda with types left out does not say which one you mean
+// LG-5 (#401, FREEZE F-FN-7): the body never picks the overload.
+
+import list::List;
+
+fn pick(f: fn(int): int): int {
+    return f(1);
+}
+
+fn pick(f: fn(string): string): int {
+    return f("a").length();
+}
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    pick(fn(x) { return x; });
+    return 0;
+}

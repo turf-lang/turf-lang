@@ -1,0 +1,19 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: stored by `put_first`
+// A `T[]` parameter is the caller's array, so what `put_first` stores in it
+// outlives `fill`.
+struct Item { v: int }
+
+fn put_first(xs: (&Item)[], r: &Item): void { xs[0] = r; }
+
+fn fill(xs: (&Item)[]): void {
+    mut a: Item = Item::default();
+    put_first(xs, &a);
+}
+
+fn main(): int {
+    mut one: Item = Item::default();
+    mut xs: (&Item)[1] = [&one];
+    fill(xs);
+    return xs[0].v;
+}

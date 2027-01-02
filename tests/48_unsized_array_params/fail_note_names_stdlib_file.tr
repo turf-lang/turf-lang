@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E060
+// EXPECT-DIAG: `list::List.push` changes it through a slice of one of its arrays
+// EXPECT-DIAG: std/collections/list.tr:
+// EXPECT-NO-DIAG: one of its arrays · fail_note_names_stdlib_file.tr
+// EXPECT-FIX: replace 'immut' with 'mut'
+import list::List;
+
+fn main(): int {
+    immut l: List<int> = List::default();
+    l.push(1);
+    return 0;
+}

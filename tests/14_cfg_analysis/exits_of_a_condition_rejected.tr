@@ -1,0 +1,69 @@
+// A `break`, `continue` or `return` in the `recover` block of a condition leaves
+// it like any other (#423, #425). All of these compiled.
+error Oops {
+    Bad,
+}
+
+struct Node {
+    val: int,
+}
+
+@ownership(acquires)
+extern fn malloc(size: int): int*;
+@ownership(releases: p)
+extern fn free(p: int*): void;
+
+fn fails(): !int {
+    return Oops::Bad;
+}
+
+// The function returned 0 after the `break`.
+@test(compile_error, E009, "")
+fn rejects_break_to_the_end_without_a_return(): void {
+    immut f = fn(): int {
+        while true {
+            if (fails() recover run { break; }) > 0 {
+                return 1;
+            }
+        }
+    };
+}
+
+@test(compile_error, E012, "")
+fn rejects_statement_after_return_in_condition(): void {
+    mut n: int = 0;
+    if (fails() recover run { return; n = 2; }) > 0 {
+        n = 1;
+    }
+}
+
+// `p` still points at the local `n` when the `break` leaves.
+@test(compile_error, E086, "")
+fn rejects_local_that_leaves_by_the_break(): void {
+    immut f = fn(): &Node {
+        mut n: Node = Node::default();
+        mut p: &Node = &n;
+        while true {
+            if (fails() recover run { break; }) > 0 {
+                p = heap(n);
+            }
+            p = heap(n);
+        }
+        return p;
+    };
+}
+
+@test(compile_error, E018, "after it was freed")
+fn rejects_use_after_free_past_the_break(): void {
+    unsafe {
+        mut p: int* = malloc(8);
+        while true {
+            free(p);
+            if (fails() recover run { break; }) > 0 {
+                return;
+            }
+            return;
+        }
+        p[0] = 1;
+    }
+}

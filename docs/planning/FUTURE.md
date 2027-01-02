@@ -209,9 +209,9 @@ REL-002). Later:
 ### F-14 / F-14b — Pattern matching beyond 2.0's (§27 D14 remainder)
 
 2.0 ships destructuring, bindings, guards, error-payload patterns (ROADMAP
-LEC-003/004). Later: **F-14** `compare` as an expression, range patterns,
-nested or-patterns; **F-14b** payloads on plain `enum`s (sum types) —
-LEC-004's payload representation is designed to be reused.
+LEC-003/004). 2.5 ships **F-14**, `compare` as an expression with range patterns
+and nested alternatives, and **F-14b**, payloads on `enum`s. Later: generic
+enums (`enum Option<T>`).
 
 ### F-15 — Error handling beyond 2.0's (§27 D15 remainder)
 

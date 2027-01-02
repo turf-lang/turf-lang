@@ -1,0 +1,26 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// The loop variable is `b.get(i)`, which is the address of a field of `b`.
+struct N { val: int }
+struct Box { n: N }
+
+fn Box.length(): int {
+    return 1;
+}
+
+fn Box.get(i: int): &N {
+    return &self.n;
+}
+
+fn make(): &N {
+    mut b: Box = Box::default();
+    for p in b {
+        return p;
+    }
+    return heap(N::default());
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return r.val;
+}

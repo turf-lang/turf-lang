@@ -1,0 +1,25 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// `via` returns a local variable that holds the address of a field of its
+// receiver.
+struct N { val: int }
+struct Box { n: N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn Box.via(): &N {
+    mut r: &N = &self.n;
+    return r;
+}
+
+fn make(): &N {
+    mut b: Box = Box::default();
+    return b.via();
+}
+
+fn main(): int {
+    mut r: &N = make();
+    return 0;
+}

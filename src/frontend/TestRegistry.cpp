@@ -22,14 +22,14 @@ bool before(const SourceLocation &A, const SourceLocation &B) {
   return A.Line < B.Line || (A.Line == B.Line && A.Col < B.Col);
 }
 
-bool inside(const Test &T, const DiagnosticEngine::Diag &D) {
-  return T.BodyEnd.Line > 0 && D.Filename == T.File && !before(D.Loc, T.DeclLoc) &&
-         before(D.Loc, T.BodyEnd);
+bool inside(const Test &T, const std::string &File, const SourceLocation &Loc) {
+  return T.BodyEnd.Line > 0 && File == T.File && !before(Loc, T.DeclLoc) &&
+         before(Loc, T.BodyEnd);
 }
 
 Test *testAround(const DiagnosticEngine::Diag &D) {
   for (auto &T : g_State.Tests)
-    if (inside(T, D))
+    if (inside(T, D.Filename, D.Loc))
       return &T;
   return nullptr;
 }
@@ -79,6 +79,16 @@ void noteTest(const FuncDefExprAST &F) {
   T.SpecOk = TestAnnotation::parse(*Ann, T.Spec).empty();
   T.ReturnsError = sem::returnType(F) && sem::returnType(F)->isErrorUnion();
   g_State.Tests.push_back(std::move(T));
+}
+
+bool isExpectedToFail(const FuncDefExprAST &F) {
+  if (TestAnnotation::isCompileErrorTest(F))
+    return true;
+  const SourceLocation &At = F.getLoc();
+  return F.IsLambda && std::any_of(g_State.Tests.begin(), g_State.Tests.end(), [&](const Test &T) {
+           return T.SpecOk && T.Spec.Kind == TestAnnotation::Outcome::CompileError &&
+                  inside(T, At.Filename, At);
+         });
 }
 
 bool captureError(const DiagnosticEngine::Diag &D) {

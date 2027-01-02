@@ -13,6 +13,7 @@
 
 #include "turf/Analysis.h"
 
+#include "analysis/CFG.h"
 #include "frontend/Lexer.h"
 #include "frontend/Parser.h"
 #include "resolve/SymbolTable.h"
@@ -27,10 +28,13 @@
 #include "diagnostics/LintLevels.h"
 #include "diagnostics/PrimaryLabels.h"
 
+#include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -2198,7 +2202,7 @@ static void testErrorPayloadDiagnostics() {
        "E093", "neither does one whose payload pattern can fail to match"},
       {"try in main",
        "fn main(): int { immut n: int = try open(\"x\"); return n; }", "E095",
-       "Handle the error here with"},
+       "Declare `main` as `fn main(): !int`"},
       {"try in a function returning int",
        "fn f(): int { return try open(\"x\"); }\nfn main(): int { return 0; }", "E095",
        "Declare the function `!int`"},
@@ -2895,6 +2899,384 @@ static void testUndecidedVariable() {
   CHECK_EQ(turf::typeSpelling(R.typeAt("undecided.tr", 4, 12)), std::string("int"));
 }
 
+// ── The CFG (analysis/CFG.h, F-S4b) ─────────────────────────────────────────
+// An expression as the tests below write it. An operand with a step of its own
+// was evaluated in an earlier step and shows as `_`.
+static std::string stepText(const CFG &G, const ExprAST *E, bool AtRoot = true) {
+  if (!E)
+    return "";
+  if (!AtRoot && G.hasOwnStep(E))
+    return "_";
+  auto Sub = [&](const ExprAST *Part) { return stepText(G, Part, false); };
+  auto Args = [&](const std::vector<std::unique_ptr<ExprAST>> &List) {
+    std::string Out = "(";
+    for (const auto &A : List)
+      Out += (Out.size() > 1 ? ", " : "") + Sub(A.get());
+    return Out + ")";
+  };
+  if (const auto *V = dynamic_cast<const VariableExprAST *>(E))
+    return V->getName();
+  if (const auto *N = dynamic_cast<const NumberExprAST *>(E))
+    return std::to_string(N->getIntVal());
+  if (const auto *B = dynamic_cast<const BoolExprAST *>(E))
+    return B->getVal() ? "true" : "false";
+  if (const auto *B = dynamic_cast<const BinaryExprAST *>(E)) {
+    const int Op = B->getOp();
+    const std::string Text = Op == TOK_AND ? "&&" : Op == TOK_OR ? "||" : Op == TOK_EQ ? "=="
+                             : Op == TOK_NEQ ? "!=" : std::string(1, static_cast<char>(Op));
+    return Sub(B->getLHS()) + " " + Text + " " + Sub(B->getRHS());
+  }
+  if (const auto *D = dynamic_cast<const VarDeclExprAST *>(E))
+    return D->getName() + " := " + Sub(D->getInitializer());
+  if (const auto *D = dynamic_cast<const ArrayDeclExprAST *>(E))
+    return D->getName() + " := array";
+  if (const auto *P = dynamic_cast<const PostfixExprAST *>(E))
+    return Sub(P->getOperand()) + "++";
+  if (const auto *A = dynamic_cast<const AssignmentExprAST *>(E))
+    return Sub(A->getLHS()) + " = " + Sub(A->getRHS());
+  if (const auto *R = dynamic_cast<const ReturnExprAST *>(E))
+    return R->getVal() ? "return " + Sub(R->getVal()) : "return";
+  if (const auto *C = dynamic_cast<const FuncCallExprAST *>(E))
+    return Sub(C->getCallee()) + Args(C->getArgs());
+  if (const auto *C = dynamic_cast<const MethodCallExprAST *>(E))
+    return Sub(C->getBase()) + "." + C->getMethod() + Args(C->getArgs());
+  if (const auto *F = dynamic_cast<const FieldAccessExprAST *>(E))
+    return Sub(F->getBase()) + "." + F->getFieldName();
+  if (const auto *A = dynamic_cast<const ArrayAccessExprAST *>(E))
+    return Sub(A->getBase()) + "[" + Sub(A->getIndex()) + "]";
+  if (const auto *T = dynamic_cast<const TryExprAST *>(E))
+    return "try " + Sub(T->getOperand());
+  if (const auto *R = dynamic_cast<const RecoverExprAST *>(E))
+    return Sub(R->getWrapped()) + " recover";
+  if (dynamic_cast<const IfExprAST *>(E))
+    return "give";
+  if (dynamic_cast<const CompareExprAST *>(E))
+    return "compare";
+  if (dynamic_cast<const WildcardPatternExprAST *>(E))
+    return "any";
+  if (dynamic_cast<const BreakExprAST *>(E))
+    return "break";
+  if (dynamic_cast<const ContinueExprAST *>(E))
+    return "continue";
+  return "?";
+}
+
+// The blocks reachable from the entry, in the order they are first reached
+// (a branch's first successor first): "name: steps -> successors". A second
+// block of the same name is `name.2`.
+static std::string flowText(const CFG &G) {
+  std::vector<const FlowBlock *> Order;
+  std::function<void(const FlowBlock *)> Reach = [&](const FlowBlock *B) {
+    if (std::find(Order.begin(), Order.end(), B) != Order.end())
+      return;
+    Order.push_back(B);
+    for (const FlowBlock *S : B->getSuccessors())
+      Reach(S);
+  };
+  Reach(G.getEntryBlock()->FlowEntry);
+  std::map<const FlowBlock *, std::string> Names;
+  std::map<std::string, int> Seen;
+  for (const FlowBlock *B : Order) {
+    const int N = ++Seen[B->getName()];
+    Names[B] = B->getName() + (N > 1 ? "." + std::to_string(N) : "");
+  }
+  std::string Out;
+  for (const FlowBlock *B : Order) {
+    if (B == G.getExitBlock()->FlowEntry)
+      continue;
+    Out += Names[B] + ":";
+    for (size_t I = 0; I < B->getSteps().size(); ++I)
+      Out += (I ? "; " : " ") + stepText(G, B->getSteps()[I]);
+    for (size_t I = 0; I < B->getSuccessors().size(); ++I)
+      Out += (I ? " | " : " -> ") + Names[B->getSuccessors()[I]];
+    Out += "\n";
+  }
+  return Out;
+}
+
+static FuncDefExprAST *functionNamed(const turf::AnalysisResult &R, const std::string &Name) {
+  for (const auto &D : R.program())
+    if (auto *F = dynamic_cast<FuncDefExprAST *>(D.get()); F && F->getName() == Name)
+      return F;
+  return nullptr;
+}
+
+// Counts how often a walk over the steps of a graph reaches each node.
+class StepWalker : public ASTChildWalker {
+  const CFG &G;
+  const ExprAST *Root = nullptr;
+
+public:
+  std::map<const ExprAST *, int> Reads;
+  explicit StepWalker(const CFG &G) : G(G) {}
+  void walk(ExprAST *Step) {
+    Root = Step;
+    Step->accept(*this);
+  }
+#define TURF_COUNT_STEP(Name, Class)                                           \
+  void visit##Name(Class &N) override {                                        \
+    if (&N != Root && G.hasOwnStep(&N))                                        \
+      return;                                                                  \
+    ++Reads[&N];                                                               \
+    ASTChildWalker::visit##Name(N);                                            \
+  }
+  TURF_AST_NODE_LIST(TURF_COUNT_STEP)
+#undef TURF_COUNT_STEP
+};
+
+static const char *const CfgPrelude = "error Oops { Bad }\n"
+                                      "fn f(n: int): !int { if n > 9 { return Oops::Bad; } return n; }\n"
+                                      "fn log(n: int): void { }\n"
+                                      "fn yes(n: int): bool { return n > 0; }\n";
+
+// The graph of `t`, whose body is Body.
+static std::string flowOf(const std::string &Signature, const std::string &Body) {
+  auto R = turf::analyze(
+      {{"cfg.tr", CfgPrelude + ("fn t(" + Signature + " {\n" + Body + "\n}\n") +
+                      "fn main(): int { return 0; }\n"}});
+  if (!R.succeeded())
+    return "does not check:\n" + render(R);
+  FuncDefExprAST *F = functionNamed(R, "t");
+  if (!F)
+    return "no function";
+  auto G = CFGBuilder().buildCFG("t", TurfVoid(), F->getBodyMut());
+
+  // Whatever the shape: edges are recorded at both ends, a block has at most
+  // two successors, and a branch says what decides it.
+  for (const auto &B : G->getFlowBlocks()) {
+    CHECK(B->getSuccessors().size() <= 2);
+    CHECK((B->getSuccessors().size() == 2) == (B->getBranch() != FlowBlock::Branch::None));
+    for (const FlowBlock *S : B->getSuccessors()) {
+      const auto &P = S->getPredecessors();
+      CHECK(std::count(P.begin(), P.end(), B.get()) >= 1);
+    }
+  }
+  // And every expression is evaluated by one step, but for a deferred one,
+  // which each exit has a copy of.
+  if (Body.find("defer") == std::string::npos) {
+    StepWalker W(*G);
+    for (const auto &B : G->getFlowBlocks())
+      for (ExprAST *Step : B->getSteps())
+        W.walk(Step);
+    for (const auto &[Node, Times] : W.Reads)
+      CHECK_EQ(Times, 1);
+  }
+  return "\n" + flowText(*G);
+}
+
+static void testCfgLogicalOperators() {
+  CurrentTest = "CFG: && and ||";
+  // The right operand is a block of its own, and the statement goes on where
+  // both ways meet.
+  CHECK_EQ(flowOf("a: bool, n: int): bool", "return a && yes(n);"), std::string(R"(
+entry: a -> and.rhs | and.merge
+and.rhs: yes(n) -> and.merge
+and.merge: _ && _; return _ -> exit
+)"));
+  // `||` is decided by true: its first successor is the merge.
+  CHECK_EQ(flowOf("a: bool, n: int): bool", "return a || yes(n);"), std::string(R"(
+entry: a -> or.merge | or.rhs
+or.merge: _ || _; return _ -> exit
+or.rhs: yes(n) -> or.merge
+)"));
+  // As a condition: the branch of the `if` tests the merged value, as the
+  // emitted code does.
+  CHECK_EQ(flowOf("a: bool, b: bool, c: bool): void", "if (a && b) || c { log(1); }"),
+           std::string(R"(
+entry: a -> and.rhs | and.merge
+and.rhs: b -> and.merge
+and.merge: _ && _ -> or.merge | or.rhs
+or.merge: _ || _ -> if.then | if.end
+if.then: log(1) -> if.end
+if.end: -> exit
+or.rhs: c -> or.merge
+)"));
+  // What comes before the operator in the statement is evaluated before it.
+  CHECK_EQ(flowOf("a: bool, xs: int[4], n: int): void",
+                  "mut ys: int[4] = xs; ys[(a && yes(n)) give 1 otherwise 2] = n + 1; log(ys[0]);"),
+           std::string(R"(
+entry: ys := array; n + 1; a -> and.rhs | and.merge
+and.rhs: yes(n) -> and.merge
+and.merge: _ && _ -> then | else
+then: 1 -> ifcont
+ifcont: give; ys[_] = _; log(ys[0]) -> exit
+else: 2 -> ifcont
+)"));
+  // A loop's condition branches again on every round.
+  CHECK_EQ(flowOf("a: bool, n: int): void", "while a && yes(n) { log(n); }"), std::string(R"(
+entry: -> while.cond
+while.cond: a -> and.rhs | and.merge
+and.rhs: yes(n) -> and.merge
+and.merge: _ && _ -> while.body | while.end
+while.body: log(n) -> while.cond
+while.end: -> exit
+)"));
+}
+
+static void testCfgTernary() {
+  CurrentTest = "CFG: ternary";
+  CHECK_EQ(flowOf("a: bool, n: int): int", "return a give n + 1 otherwise n;"), std::string(R"(
+entry: a -> then | else
+then: n + 1 -> ifcont
+ifcont: give; return _ -> exit
+else: n -> ifcont
+)"));
+}
+
+static void testCfgTry() {
+  CurrentTest = "CFG: try";
+  CHECK_EQ(flowOf("n: int): !int", "mut x: int = try f(n);\nreturn x;"), std::string(R"(
+entry: f(n) -> try.ok | try.fail
+try.ok: try _; x := _; return x -> exit
+try.fail: -> exit
+)"));
+  // An error leaves through every pending `defer`, last one first, and
+  // through none that is not reached yet (INV-ERR-1).
+  CHECK_EQ(flowOf("n: int): !int",
+                  "defer log(1);\ndefer log(2);\nmut x: int = try f(n);\ndefer log(3);\nreturn x;"),
+           std::string(R"(
+entry: f(n) -> try.ok | try.fail
+try.ok: try _; x := _; return x; log(3); log(2); log(1) -> exit
+try.fail: log(2); log(1) -> exit
+)"));
+  // One in the second operand of `&&` is reached only through the first.
+  CHECK_EQ(flowOf("a: bool, n: int): !bool", "return a && yes(try f(n));"), std::string(R"(
+entry: a -> and.rhs | and.merge
+and.rhs: f(n) -> try.ok | try.fail
+try.ok: try _; yes(_) -> and.merge
+and.merge: _ && _; return _ -> exit
+try.fail: -> exit
+)"));
+  // An `if` that is deferred is a branch at each exit it runs at.
+  CHECK_EQ(flowOf("a: bool, n: int): !int", "defer if a { log(1); };\nreturn try f(n);"),
+           std::string(R"(
+entry: f(n) -> try.ok | try.fail
+try.ok: try _; return _ -> defer
+defer: a -> if.then | if.end
+if.then: log(1) -> if.end
+if.end: -> exit
+try.fail: -> defer.2
+defer.2: a -> if.then.2 | if.end.2
+if.then.2: log(1) -> if.end.2
+if.end.2: -> exit
+)"));
+}
+
+static void testCfgRecover() {
+  CurrentTest = "CFG: recover";
+  CHECK_EQ(flowOf("n: int): void", "mut x: int = f(n) recover produce n + 1;\nlog(x);"),
+           std::string(R"(
+entry: f(n) -> recover.ok | recover.fail
+recover.ok: -> recover.merge
+recover.merge: _ recover; x := _; log(x) -> exit
+recover.fail: n + 1 -> recover.merge
+)"));
+  // A run block of a statement: entered after the call, not before it.
+  CHECK_EQ(flowOf("n: int): void", "mut x: int = f(n) recover run { log(1); return; };\nlog(x);"),
+           std::string(R"(
+entry: -> recover.call
+recover.call: f(n) -> recover.ok | recover.fail
+recover.ok: -> recover.merge
+recover.merge: _ recover; x := _; log(x) -> exit
+recover.fail: -> recover.run
+recover.run: log(1); return -> exit
+)"));
+  // One in a condition is a region: its statements are in the graph, and a
+  // `break` in it leaves the loop around the condition's own statement.
+  const std::string InCondition =
+      flowOf("n: int): void", "while true { if (f(n) recover run { log(1); break; }) > 0 { log(2); } }");
+  CHECK_EQ(InCondition, std::string(R"(
+entry: -> while.cond
+while.cond: true -> while.body
+while.body: f(n) -> recover.ok | recover.fail
+recover.ok: -> recover.merge
+recover.merge: _ recover; 0; _ > _ -> if.then | if.end
+if.then: log(2) -> if.end
+if.end: -> while.cond
+recover.fail: -> recover.run
+recover.run: log(1); break -> while.end
+while.end: -> exit
+)"));
+}
+
+static void testCfgCompare() {
+  CurrentTest = "CFG: compare";
+  // As a value: headers are tried in order, a guard only once its pattern
+  // matched, and either one failing goes on to the next header.
+  CHECK_EQ(flowOf("n: int): int", "return compare n { 0 => 10, 1 | 2 if yes(n) => 20, _ => n };"),
+           std::string(R"(
+entry: n -> compare.test
+compare.test: 0 -> compare.arm | compare.test.2
+compare.arm: 10 -> compare.end
+compare.end: compare; return _ -> exit
+compare.test.2: 1 -> compare.guard | compare.test.3
+compare.guard: yes(n) -> compare.arm.2 | compare.test.3
+compare.arm.2: 20 -> compare.end
+compare.test.3: 2 -> compare.guard.2 | compare.test.4
+compare.guard.2: yes(n) -> compare.arm.2 | compare.test.4
+compare.test.4: any -> compare.arm.3
+compare.arm.3: n -> compare.end
+)"));
+  // The statement form, whose arms are statements.
+  CHECK_EQ(flowOf("n: int): void",
+                  "compare n { matches 0: log(0); done matches 1 if yes(n): log(1); done "
+                  "otherwise: log(2); }"),
+           std::string(R"(
+entry: n -> compare.test
+compare.test: 0 -> compare.arm | compare.test.2
+compare.arm: log(0) -> compare.end
+compare.end: -> exit
+compare.test.2: 1 -> compare.guard | compare.otherwise
+compare.guard: yes(n) -> compare.arm.2 | compare.otherwise
+compare.arm.2: log(1) -> compare.end
+compare.otherwise: log(2) -> compare.end
+)"));
+}
+
+static void testCfgLoops() {
+  CurrentTest = "CFG: loops";
+  // A range's bounds and an iterable are evaluated once, the step each round.
+  CHECK_EQ(flowOf("a: bool, n: int): void",
+                  "for i in (a give 0 otherwise 1)..n { if i == 3 { continue; } log(i); }"),
+           std::string(R"(
+entry: a -> then | else
+then: 0 -> ifcont
+ifcont: give; n -> for.cond
+for.cond: -> for.body | for.end
+for.body: i == 3 -> if.then | if.end
+if.then: continue -> for.step
+for.step: i++ -> for.cond
+if.end: log(i) -> for.step
+for.end: -> exit
+else: 1 -> ifcont
+)"));
+  CHECK_EQ(flowOf("xs: int[4]): void", "for x in xs { defer log(0); if x == 3 { break; } log(x); }"),
+           std::string(R"(
+entry: xs -> foreach.cond
+foreach.cond: -> foreach.body | foreach.end
+foreach.body: x == 3 -> if.then | if.end
+if.then: log(0); break -> foreach.end
+foreach.end: -> exit
+if.end: log(x); log(0) -> foreach.step
+foreach.step: -> foreach.cond
+)"));
+}
+
+static void testCfgClosure() {
+  CurrentTest = "CFG: closures";
+  // A lambda's body runs when it is called, in a function and a graph of its
+  // own: here it is one value.
+  CHECK_EQ(flowOf("a: bool, n: int): void",
+                  "mut g: fn(int): int = fn(k: int): int { return a && k > n give k otherwise n; };\n"
+                  "log(a give g(1) otherwise 0);"),
+           std::string(R"(
+entry: g := lambda@6:23; a -> then | else
+then: g(1) -> ifcont
+ifcont: give; log(_) -> exit
+else: 0 -> ifcont
+)"));
+}
+
 int main() {
   ScratchDir Dir;
   testFormatterGuarantees();
@@ -2944,6 +3326,13 @@ int main() {
   testCompileErrorTests();
   testBuiltinDocRouting();
   testUndecidedVariable();
+  testCfgLogicalOperators();
+  testCfgTernary();
+  testCfgTry();
+  testCfgRecover();
+  testCfgCompare();
+  testCfgLoops();
+  testCfgClosure();
 
   if (Failures) {
     std::cerr << Failures << " check(s) failed\n";

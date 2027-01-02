@@ -39,6 +39,8 @@
 #      attempt, which never actually reached this path); linking with
 #      TURF_HOME pointing at a runtime-less tree gives a TurfLang
 #      diagnostic, not cc's own generic linker error.
+#   8. `main` returning `!int` or `!void` (#406): the exact exit status and the exact
+#      report on stderr, trace included, at -O0 and -O2.
 #
 # Usage: scripts/smoke/runtime_smoke.sh
 # Exit:  0 = every check passed; 1 = at least one failed.
@@ -196,10 +198,10 @@ if "$TURF" "$WORKDIR/types.tr" --emit-llvm -o "$WORKDIR/types" > /dev/null 2>&1;
   # pointer) } -- bit 2 (word 16/8) set => 4.
   check_desc "WithPointer" 24 3 "4"
   # ListHeader<int> { data: T* (@0, a pointer), len: int (@8), cap: int
-  # (@16) } -- bit 0 set => 1, and List<int> is one `h: &ListHeader<int>`
+  # (@16), viewed: bool (@24) } -- bit 0 set => 1, and List<int> is one `h: &ListHeader<int>`
   # pointer (LEC-009). Named `list.…_gen1_int`: a module-owned type's LLVM
   # struct (and so its descriptor) is `module.Name` (FDN-003).
-  check_desc "list.ListHeader_gen1_int" 24 3 "1"
+  check_desc "list.ListHeader_gen1_int" 32 4 "1"
   check_desc "list.List_gen1_int" 8 1 "1"
   # OVH-001: Big70 { f0..f69: int (70 * 8B = 560B), name: string (8B @560,
   # a pointer) } -- word_count = ceil(568/8) = 71, so the bitmap array has
@@ -411,6 +413,49 @@ if cc -std=gnu11 -I runtime "$WORKDIR/bus.c" "$LIBTURFRT" -o "$WORKDIR/bus" > "$
 else
   fail "bus.c failed to compile:"; cat "$WORKDIR/bus.compile.log"
 fi
+
+echo -e "${BOLD}8. an error that main returns is reported, and the exit status is right${RESET}"
+# check_main NAME STATUS STDERR SOURCE
+check_main() {
+  printf '%s\n' "$4" > "$WORKDIR/$1.tr"
+  for LEVEL in -O0 -O2; do
+    if ! "$TURF" "$WORKDIR/$1.tr" "$LEVEL" -o "$WORKDIR/$1" > "$WORKDIR/$1.log" 2>&1; then
+      fail "$1 $LEVEL failed to compile:"; cat "$WORKDIR/$1.log"; continue
+    fi
+    "$WORKDIR/$1" > "$WORKDIR/$1.out" 2> "$WORKDIR/$1.err"
+    STATUS=$?
+    if [ "$STATUS" -eq "$2" ] && [ "$(cat "$WORKDIR/$1.err")" = "$3" ]; then
+      pass "$1 $LEVEL: exit $STATUS, stderr as expected"
+    else
+      fail "$1 $LEVEL: expected exit $2 and '$3', got exit $STATUS:"; cat "$WORKDIR/$1.err"
+    fi
+  done
+}
+check_main main_value 7 "" 'fn main(): !int { return 7; }'
+check_main main_void 0 "" 'fn main(): !void { return; }'
+check_main main_error 1 "error: E::Bad" 'error E { Bad }
+fn main(): !void { return E::Bad; }'
+check_main main_try 1 "error: no such file
+  returned from main at $WORKDIR/main_try.tr:3" 'error E { Bad(n: int) }
+fn a(): !int { return E::Bad(1, "no such file"); }
+fn main(): !int { return try a(); }'
+check_main main_trace 1 "error: E::First
+  returned from second at $WORKDIR/main_trace.tr:3
+  returned from P.go   at $WORKDIR/main_trace.tr:5
+  returned from main   at $WORKDIR/main_trace.tr:6" 'error E { First }
+fn first(): !int { return E::First; }
+fn second(): !int { return try first(); }
+struct P { x: int }
+fn P.go(): !int { return try second(); }
+fn main(): !int { immut p: P = P::default(); defer second() recover produce 0; return try p.go(); }'
+STEPS=""
+for _ in $(seq 31); do STEPS="$STEPS
+  returned from down at $WORKDIR/main_limit.tr:2"; done
+check_main main_limit 1 "error: E::Bad
+  (12 earlier steps not shown)$STEPS
+  returned from main at $WORKDIR/main_limit.tr:3" 'error E { Bad }
+fn down(n: int): !int { if n == 0 { return E::Bad; } return try down(n - 1); }
+fn main(): !int { return try down(43); }'
 
 echo
 if [ "$FAIL" -eq 0 ]; then

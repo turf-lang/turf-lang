@@ -1,0 +1,20 @@
+// The program of tests/compat/2.0/04_control_flow/fail_foreach_over_list.tr,
+// which `for` over a collection makes valid (F-ITER-1, #402), with elements to
+// walk as well as none.
+import list::List;
+import test;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    for value in l {
+        test::assert(false, "an empty list has nothing to walk");
+    }
+    l.push(3);
+    l.push(4);
+    mut sum: int = 0;
+    for value in l {
+        sum = sum * 10 + value;
+    }
+    test::assert(sum == 34, "each element once, in order");
+    return 0;
+}

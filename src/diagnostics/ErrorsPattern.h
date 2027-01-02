@@ -64,6 +64,19 @@ public:
     Message = Msg;
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
+  /// A `compare` used as a value, which covers every case of every type.
+  NonExhaustiveCompareError(SourceLocation Loc, const std::string &SubjectType,
+                            const std::vector<std::string> &Missing, const std::string &Hint)
+      : TurfError(Loc, "", Hint) {
+    std::string Msg = Colors::BRIGHT_RED + "This `compare` on `" + Colors::CYAN +
+                      SubjectType + Colors::BRIGHT_RED +
+                      "` gives a value, and it does not cover every case." + Colors::RESET +
+                      "\n  Missing cases:";
+    for (const auto &M : Missing)
+      Msg += "\n    " + M;
+    Message = Msg;
+    Category_ = SLM::ErrorCategory::CONTROL_FLOW;
+  }
 };
 
 /**
@@ -87,6 +100,16 @@ public:
             "in source order.") {
     Category_ = SLM::ErrorCategory::CONTROL_FLOW;
     withRelated(WhyLoc, "this header matches everything");
+  }
+  /// @p What matches nothing the headers above it, taken together, do not.
+  UnreachableArmWarning(SourceLocation Loc, const std::string &What)
+      : TurfWarning(Loc,
+                    TurfWarning::WarningLabel() + What +
+                        " can never match, because the arms above it already cover "
+                        "every value it names." + Colors::RESET,
+                    "Delete it, or move it above the arms that cover it: arms are "
+                    "tried in source order.") {
+    Category_ = SLM::ErrorCategory::CONTROL_FLOW;
   }
 };
 

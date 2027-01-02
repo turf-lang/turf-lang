@@ -40,6 +40,11 @@ enum class ScopeAccessKind {
     // (Named ErrorVariantConstructWithMessage until LEC-004 gave variants
     // fields of their own.)
     ErrorVariantConstruct,
+    // Shape::Empty -- a variant of an `enum` some of whose variants carry
+    // fields (F-14b): a value where the variant has none, and a pattern's head.
+    PayloadEnumVariant,
+    // Shape::Circle(2.0) -- builds one, a value per field.
+    PayloadEnumConstruct,
 };
 
 #endif

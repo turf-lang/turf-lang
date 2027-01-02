@@ -11,11 +11,13 @@ THE CASES:
   - Struct pattern over a non-struct value, over a struct of a different name, or
     over a `&?T` / raw-pointer subject. (A field the struct does not have is E068.)
   - A field left out without `..`: list every field or end with `..`.
-  - A field pattern that is not a literal (int, char, string, bool), an enum
-    variant, `_`, a binding name or a nested struct pattern. To compare with a
+  - A field pattern that is not a literal (int, char, string, bool), a range
+    (`1..10`), an enum variant, `_`, a binding name or a nested struct pattern. To compare with a
     variable or expression, bind and use a guard:
         matches Point { x, .. } if x == limit:
     A `double` literal is never a pattern; test it in a guard.
+  - A range with bounds that are not int/char literals, or that is empty (`5..5`).
+  - Alternatives inside a pattern (`0 | 1`) that bind different names/types.
   - A name bound twice in one pattern, or a field listed twice.
   - Stacked `matches` headers (sharing one body) that bind different names/types.
   - A guard that is not `bool`.

@@ -224,6 +224,16 @@ pub static fn<T> Set.from(items: T[]): Set<T> {
     return out;
 }
 
+// The i-th element, in the order `s[i]` reads them: insertion order until the
+// first remove(), which moves the last element into the gap.
+@caller_location
+pub fn<T> Set.get(i: int): T {
+    if (i < 0 || i >= self.h.len) {
+        sys::panic(caller_location + ": Set.get: index out of bounds");
+    }
+    return self.h.items[i];
+}
+
 // An independent set with the same members in the same order (F-COLL-1), so
 // `s.copy()[i] == s[i]` until either one changes.
 pub fn<T> Set.copy(): Set<T> {

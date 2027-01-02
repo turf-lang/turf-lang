@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E148
+// EXPECT-DIAG: `Slice` takes 1 type argument (T), but I found 2.
+fn escapes(s: Slice<int, int>): void {
+    s.length();
+}
+
+fn main(): int { return 0; }

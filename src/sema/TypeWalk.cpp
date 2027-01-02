@@ -167,7 +167,7 @@ void unify(const TurfTypePtr &Pattern, const TurfTypePtr &Concrete,
     return;
 
   if (const auto *GP = dynamic_cast<const TurfGenericParamType *>(Pattern.get())) {
-    Subst.emplace(GP->getName(), Concrete);
+    Subst.emplace(GP->getName(), settledType(Concrete));
     return;
   }
   if (const auto *PPtr = dynamic_cast<const TurfPointerType *>(Pattern.get())) {
@@ -314,6 +314,22 @@ SubstMap structTypeArgSubst(const TurfStructType &STy,
   for (const auto &F : STy.getFields())
     collectOrderedFieldSubstitution(F.Type, TypeArgs, Subst, IsKnownNamedType);
   return Subst;
+}
+
+std::vector<size_t> methodStructParamSlots(const std::vector<std::string> &StructParams,
+                                           const std::vector<std::string> &MethodParams) {
+  std::vector<size_t> Slots(StructParams.size());
+  bool NamesAll = !StructParams.empty();
+  for (size_t J = 0; J < StructParams.size() && NamesAll; ++J) {
+    auto It = std::find(MethodParams.begin(), MethodParams.end(), StructParams[J]);
+    NamesAll = It != MethodParams.end();
+    if (NamesAll)
+      Slots[J] = static_cast<size_t>(It - MethodParams.begin());
+  }
+  if (!NamesAll)
+    for (size_t J = 0; J < Slots.size(); ++J)
+      Slots[J] = J;
+  return Slots;
 }
 
 } // namespace TypeWalk

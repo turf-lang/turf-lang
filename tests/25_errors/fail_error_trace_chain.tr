@@ -1,0 +1,20 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: file not found: config.toml
+// EXPECT-RUNTIME:   returned from read_config   at
+// EXPECT-RUNTIME: trace_module.tr:9
+// EXPECT-RUNTIME:   returned from load_settings at
+// EXPECT-RUNTIME: fail_error_trace_chain.tr:13
+// EXPECT-RUNTIME:   returned from main          at
+// EXPECT-RUNTIME: fail_error_trace_chain.tr:17
+// AN-9 (#406): an error that ends the program prints the `try`s it came through.
+import trace_module;
+
+fn load_settings(): !int {
+    return try trace_module::read_config("config.toml");
+}
+
+fn main(): !void {
+    immut n: int = try load_settings();
+    io::printline(n);
+    return;
+}

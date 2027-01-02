@@ -348,6 +348,16 @@ void Resolver::visitForEach(ForEachExprAST &Node) {
     }
   }
 
+  // The hidden variables of a loop over a collection, and the calls on them.
+  // `guess` until TypeChecker::visitForEach() knows what is walked.
+  if (Node.GetCall) {
+    SymTable_.declareVariable(Node.SeqName, TurfGuess(), Loc);
+    SymTable_.declareVariable(Node.CounterName, TurfInt(), Loc);
+    visitChild(Node.KeysCall.get());
+    visitChild(Node.LengthCall.get());
+    visitChild(Node.GetCall.get());
+  }
+
   visitChild(Node.getBody());
 
   SymTable_.exitScope();

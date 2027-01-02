@@ -1,4 +1,4 @@
-An error variant's payload is declared or used wrongly
+The fields of an error's or an enum's variant are declared or used wrongly
 
     error IOError {
         NotFound(path: string),
@@ -40,6 +40,10 @@ What this code reports:
   fields: without its payload there is no value. It is still fine as an `==`
   or `!=` operand (`err == IOError::NotFound`, which compares the variant only)
   and as the head of a pattern.
+
+An `enum` variant follows the same rules, except that it has no message:
+`Shape::Circle(2.0)` takes one argument per field and no more, and `==` does not
+compare enums that have fields.
 
 An unknown field type is the ordinary unknown-type error, and a pattern that
 does not fit its variant is E092.

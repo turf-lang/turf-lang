@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be stored into an array that outlives this function
+struct N { v: int }
+
+fn escapes(c: Slice<&N>): void {
+    mut n: N = N::default();
+    c[0] = &n;
+}
+
+fn main(): int { return 0; }

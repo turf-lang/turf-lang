@@ -1,0 +1,107 @@
+// A `Slice<T>` is a view that can be stored, returned and collected
+// (TDP-2-011). It comes from `.copy()`, from `List.slice`, or from part of
+// another `Slice`, so what it views is on the GC heap. A `T[]` parameter takes
+// one as it is.
+import test;
+import list::List;
+
+error BadLength { NEGATIVE }
+struct Line { text: Slice<int>, number: int }
+struct N { v: int }
+
+fn first(buf: Slice<int>, n: int): Slice<int> { return buf[0..n]; }
+fn total(xs: int[]): int {
+    mut t: int = 0;
+    for x in xs { t += x; }
+    return t;
+}
+fn made(): Slice<int> {
+    mut a: int[4] = [5, 6, 7, 8];
+    mut c = a.copy();
+    c[0] = 50;
+    return c[1..];
+}
+fn<T> pick(s: Slice<T>, i: int): T { return s[i]; }
+fn fallible(n: int): !Slice<int> {
+    if n < 0 { return BadLength::NEGATIVE; }
+    return made()[0..n];
+}
+// A variable that also views another array is a plain `T[]`.
+fn rebound(a: int[]): int {
+    mut v = a.copy();
+    mut n: int = v.length();
+    v = a[1..];
+    return n + v.length();
+}
+fn element(xs: N[]): &N { return &xs[0]; }
+fn boxed(): &N {
+    mut a: N[1] = [N::default()];
+    a[0].v = 9;
+    mut s = a.copy();
+    return element(s);
+}
+fn refs(n: &N): Slice<&N> {
+    mut a: (&N)[1] = [n];
+    return a.copy();
+}
+
+@test
+fn stored_and_returned(): void {
+    mut l: Line = Line::default();
+    test::assert(l.text.length() == 0, "the default is empty");
+    l.text = first(made(), 2);
+    test::assert(l.text.length() == 2 && l.text[1] == 7, "a field keeps a view");
+    test::assert(total(l.text) == 13, "a Slice<int> is an int[] argument");
+    test::assert(pick(l.text, 0) == 6, "T is inferred from a Slice<T>");
+    mut kept: Slice<int> = l.text;
+    kept[0] = 1;
+    test::assert(l.text[0] == 1, "assigning a slice shares its elements");
+    test::assert(boxed().v == 9, "an element of a slice outlives the call");
+    mut n: N = N::default();
+    n.v = 4;
+    test::assert(refs(&n)[0].v == 4, "a slice of the caller's references");
+    mut f: Slice<int> = fallible(1) recover produce made();
+    test::assert(f.length() == 1, "a fallible slice");
+}
+
+@test
+fn copies(): void {
+    mut a: int[3] = [1, 2, 3];
+    mut c = a.copy();
+    mut s: Slice<int> = c;
+    test::assert(typeof(c) == "int[]" && typeof(s) == "Slice<int>", "the types' names");
+    test::assert(rebound(a) == 5, "a copy variable may view another array");
+    mut either = (a[0] == 1 give a[1..] otherwise a.copy());
+    test::assert(either.length() == 2, "a view or a copy is a T[]");
+    mut get: fn(int): int = fn(i: int): int { return s[i]; };
+    test::assert(get(2) == 3, "a lambda captures a slice");
+}
+
+@test
+fn list_views(): void {
+    mut xs: List<int> = List::from([10, 20, 30, 40, 50, 60, 70, 80]);
+    mut v: Slice<int> = xs.slice(1, -1);
+    test::assert(v.length() == 6, "a negative bound counts from the end");
+    v[0] = 21;
+    test::assert(xs[1] == 21, "the view shares the list's elements");
+    xs[2] = 31;
+    test::assert(v[1] == 31, "both ways");
+    for i in 0..100 { xs.push(i); }
+    xs[1] = 99;
+    test::assert(v[0] == 21 && total(v) == 21 + 31 + 40 + 50 + 60 + 70,
+        "a list that has grown leaves the view its old elements");
+    test::assert(xs[7] == 80 && xs[107] == 99, "and keeps all of its own");
+    test::assert(xs.slice(108, 108).length() == 0, "one past the end is empty");
+    mut none: List<int> = List<int>::default();
+    test::assert(none.slice(0, 0).length() == 0, "an empty list has an empty slice");
+    mut all: List<Slice<int>> = List<Slice<int>>::default();
+    for i in 0..20 { all.push(made()); }
+    test::assert(total(all[19]) == 21, "a list of slices");
+}
+
+@test(panic, "Slice range out of bounds")
+fn list_slice_out_of_range(): void {
+    mut xs: List<int> = List::from([1, 2, 3]);
+    mut v = xs.slice(1, 4);
+    test::assert(v.length() == 3, "unreachable");
+}

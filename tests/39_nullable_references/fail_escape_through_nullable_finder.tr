@@ -1,0 +1,27 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// `find` returns `null` or the address of a field of its receiver, and the
+// second is a reference into this frame.
+struct N { val: int }
+struct Box { n: N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn Box.find(v: int): &?N {
+    if self.n.val == v {
+        return &self.n;
+    }
+    return null;
+}
+
+fn make(): &?N {
+    mut b: Box = Box::default();
+    return b.find(0);
+}
+
+fn main(): int {
+    mut r: &?N = make();
+    return 0;
+}

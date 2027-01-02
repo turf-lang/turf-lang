@@ -1,0 +1,16 @@
+// EXPECT-DIAG: E129
+// EXPECT-DIAG: I cannot tell the type of `x`: it depends on `T` of `probe`
+// LG-5 (#401, FREEZE F-FN-7): no other argument binds `T`.
+
+import list::List;
+
+fn<T> probe(f: fn(T): int): int {
+    return 1;
+}
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    probe(fn(x) { return 1; });
+    return 0;
+}

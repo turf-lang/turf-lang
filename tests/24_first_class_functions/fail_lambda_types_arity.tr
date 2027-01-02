@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E044
+// EXPECT-DIAG: This lambda takes 1 parameter
+// LG-5 (#401, FREEZE F-FN-7): the expected type fixes the count.
+
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    l.sort(fn(a) { return 0; });
+    return 0;
+}

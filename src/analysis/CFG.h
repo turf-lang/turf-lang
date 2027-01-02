@@ -3,15 +3,29 @@
 
 #include "frontend/Lexer.h"
 #include "sema/Types.h"
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 // Forward declarations
 class ExprAST;
+class BinaryExprAST;
+class CompareExprAST;
+class ForEachExprAST;
 class ForExprAST;
+class FuncCallExprAST;
+class IfExprAST;
+class RecoverExprAST;
+class TryExprAST;
+class TurfBasicBlock;
+struct CFGRegion;
 
 // Unique identifier for each basic block
 using BlockID = size_t;
@@ -26,20 +40,69 @@ enum class TerminatorKind {
   Unconditional // Unconditional jump (end of then/else, loop body)
 };
 
-// Represents a single basic block in the control flow graph
-// A basic block is a maximal sequence of statements with:
+// The graph has two levels, built together by CFGBuilder and owned by one CFG:
+//
+//   - TurfBasicBlock, a run of whole statements. An `if`, a loop or a
+//     `compare` splits it; `a && b` or a `try` inside a statement does not.
+//   - FlowBlock, a basic block of the code that is emitted. Every
+//     TurfBasicBlock is made of one or more of them, and they are joined
+//     by the edges the program really takes: `&&`, `||`, a ternary, `try`,
+//     `recover` and `compare` branch, a `try` that fails runs the pending
+//     `defer`s and leaves the function, and a `defer` runs at each exit.
+//
+// A pass that looks at whole statements reads the first. One that asks what
+// holds at a point inside an expression needs the second.
+
+// A basic block as the generated code has it (Codegen's own block names).
+class FlowBlock {
+public:
+  // What decides between two successors. Successors[0] is the one taken when
+  // the condition is true, the call succeeded, the pattern matched, or the loop
+  // goes round again.
+  enum class Branch { None, Condition, Success, Match, Loop };
+
+  FlowBlock(const TurfBasicBlock *Host, const char *Part) : Host(Host), Part(Part) {}
+
+  const TurfBasicBlock *getHost() const { return Host; }
+  // "and.rhs"; the name of the TurfBasicBlock for the first of its blocks.
+  std::string getName() const;
+  // What is evaluated here, in order. An operand evaluated before its
+  // statement branches is listed on its own, in the block where that
+  // happens, and the expression it belongs to is listed where its value is
+  // complete: `x = a && f(b);` is [a] -> [f(b)] -> [a && f(b), x = ...]. A walk
+  // over a step stops at an operand that has a step of its own
+  // (CFG::hasOwnStep()), or it would see that operand twice.
+  const std::vector<ExprAST *> &getSteps() const { return Steps; }
+  const std::vector<FlowBlock *> &getPredecessors() const { return Predecessors; }
+  const std::vector<FlowBlock *> &getSuccessors() const { return Successors; }
+  Branch getBranch() const { return Successors.size() == 2 ? Kind : Branch::None; }
+  // The condition, the call or the pattern a two-way branch tests.
+  const ExprAST *getTested() const { return Tested; }
+
+private:
+  friend class CFG;
+  friend class CFGBuilder;
+  const TurfBasicBlock *Host;
+  const char *Part; // null for the first block of Host, named like it
+  std::vector<ExprAST *> Steps;
+  std::vector<FlowBlock *> Predecessors, Successors;
+  Branch Kind = Branch::None;
+  const ExprAST *Tested = nullptr;
+};
+
+// Represents a single block of statements in the control flow graph:
+// a maximal sequence of statements with:
 // - Single entry point (at the beginning)
-// - Single exit point (at the end)
-// - No branches except at the end
+// - No branches between two statements except at the end
 class TurfBasicBlock {
 private:
   BlockID ID;       // Unique identifier
   std::string Name; // Human-readable name (e.g., "entry", "if.then")
   std::vector<ExprAST *> Statements; // Statements in this block (non-owning)
   // Statements plus, interleaved where they run, each `defer`'s statement at
-  // the exits of its scope (CFGBuilder's DeferScopes). Read by EscapePass
-  // and LivenessAnalysisPass; every other pass still sees a `defer` where it
-  // is written.
+  // the exits of its scope (CFGBuilder's DeferScopes). Read by EscapePass,
+  // LivenessAnalysisPass and NullabilityPass; every other pass still sees a
+  // `defer` where it is written.
   std::vector<ExprAST *> StatementsWithDeferredRuns;
   std::vector<TurfBasicBlock *> Predecessors; // Blocks that can jump here
   std::vector<TurfBasicBlock *> Successors;   // Blocks this can jump to
@@ -60,6 +123,32 @@ public:
   TurfBasicBlock *FalseSucc = nullptr;
   const ForExprAST *ForTest = nullptr;
   const ForExprAST *ForStep = nullptr;
+  // A for-each loop is entered from the end of one block (ForEachEntered:
+  // the iterable's address is taken there, once) and binds its value variable
+  // at the start of its body block (ForEachBound). Read by EscapePass.
+  const ForEachExprAST *ForEachEntered = nullptr;
+  const ForEachExprAST *ForEachBound = nullptr;
+  // The first block of a `recover ... run { }`: the statement whose wrapped
+  // call failed. Its edge comes from before that statement, but the call ran.
+  const ExprAST *FailedStatement = nullptr;
+  // In a region, the deferred statements of the scopes around it that run when
+  // this block leaves it, in order. The region's own are in
+  // StatementsWithDeferredRuns.
+  std::vector<ExprAST *> OuterDeferredRuns;
+  // The edges out of this block that start in a region (CFGRegion) inside one of
+  // its statements: a `return`, or a `break` or `continue` of a loop around it, in
+  // the `recover` block of a condition, or a `try` that fails (to the exit
+  // block). They leave while the statement is evaluated, so nothing its outcome
+  // proves holds on them. A pass that follows Successors for what can run next
+  // has to follow these too, or it takes the loop's test for the only way out.
+  std::vector<TurfBasicBlock *> InnerSuccessors;
+  std::vector<TurfBasicBlock *> InnerPredecessors;
+  // The first and the last of the FlowBlocks this block is made of. An edge
+  // between two TurfBasicBlocks joins the last of one to the first of the other.
+  FlowBlock *FlowEntry = nullptr;
+  FlowBlock *FlowEnd = nullptr;
+  // The region this block is in, null for a block of the function itself.
+  const CFGRegion *Region = nullptr;
 
   TurfBasicBlock(BlockID ID, std::string Name)
       : ID(ID), Name(std::move(Name)), Terminator(TerminatorKind::None),
@@ -77,6 +166,17 @@ public:
   }
   const std::vector<TurfBasicBlock *> &getSuccessors() const {
     return Successors;
+  }
+  // Every block that can run next: Successors, then InnerSuccessors.
+  std::vector<TurfBasicBlock *> getAllSuccessors() const {
+    std::vector<TurfBasicBlock *> All = Successors;
+    All.insert(All.end(), InnerSuccessors.begin(), InnerSuccessors.end());
+    return All;
+  }
+  std::vector<TurfBasicBlock *> getAllPredecessors() const {
+    std::vector<TurfBasicBlock *> All = Predecessors;
+    All.insert(All.end(), InnerPredecessors.begin(), InnerPredecessors.end());
+    return All;
   }
   TerminatorKind getTerminator() const { return Terminator; }
   const SourceLocation &getTerminatorLoc() const { return TerminatorLoc; }
@@ -106,6 +206,33 @@ public:
   }
 };
 
+inline std::string FlowBlock::getName() const { return Part ? Part : Host->getName(); }
+
+// Statements that run in the middle of an expression: the block of a `recover
+// ... run { }` in a condition, and a deferred `if` or loop, once for each exit
+// it runs at. CFG::getBlocks() does not list their blocks, since the statement
+// they are inside is one entry there; their FlowBlocks are in the graph like
+// any other. An edge that leaves the region (a `return`, a `break` of a loop
+// around it) is one of Host's InnerSuccessors.
+struct CFGRegion {
+  TurfBasicBlock *Host;  // the block whose statement it is inside
+  bool Deferred = false; // in a deferred statement
+  std::vector<TurfBasicBlock *> Blocks; // the first is where it is entered
+  // The place and the word of the `return`, `break` or `continue` that a
+  // statement in the region follows, when one does (E012). That statement
+  // and the ones after it are not in the graph.
+  std::optional<std::pair<SourceLocation, std::string>> Unreachable;
+  // The `recover` expressions whose run block is a branch of this region.
+  std::vector<uint64_t> RecoverBlocks;
+};
+
+// Where a `try` in a statement leaves the function, and the deferred statements
+// that run then, in order.
+struct TryExit {
+  SourceLocation Loc;
+  std::vector<ExprAST *> Runs;
+};
+
 // Represents the control flow graph for a function
 class CFG {
 private:
@@ -113,7 +240,7 @@ private:
   // Mangled identity of this function (e.g. "turf_assert_bool_string"),
   // distinct from FunctionName ("assert") whenever overloading is in play.
   // Empty when the caller didn't supply one (buildCFG's mangled-name param
-  // defaults to ""). Exists solely so allPathsRecurse()/blockContainsSelfCall
+  // defaults to ""). Exists solely so isSelfCall()
   // can tell "this function calls ITSELF" apart from "this function calls a
   // same-named sibling overload" -- see that function's doc comment for the
   // false-positive this fixes. FunctionName stays the plain, user-facing
@@ -126,8 +253,19 @@ private:
   TurfBasicBlock *EntryBlock; // First block (entry point)
   TurfBasicBlock *ExitBlock;  // Virtual exit block (all returns jump here)
   BlockID NextID;             // Next available block ID
+  std::vector<std::unique_ptr<TurfBasicBlock>> RegionBlocks;
+  std::vector<std::unique_ptr<CFGRegion>> Regions;
+  std::unordered_map<const ExprAST *, const CFGRegion *> RegionOf;
+  std::unordered_map<const ExprAST *, TryExit> TryExits;
+  std::vector<std::unique_ptr<FlowBlock>> FlowBlocks; // every one, regions' included
+  std::unordered_set<const ExprAST *> OwnSteps;
+  friend class CFGBuilder;
 
 public:
+  // Whether the value-range analysis already recorded which of this
+  // function's checks can never fire (ValueRangePass).
+  bool ElidableChecksRecorded = false;
+
   // FuncLoc defaults to {0, 0} (not left uninitialized): SourceLocation is a
   // plain aggregate with no default member initializers, so before this
   // explicit default, a CFG built via the single-arg constructor (still
@@ -155,8 +293,27 @@ public:
     return Blocks;
   }
 
-  // Block creation
-  TurfBasicBlock *createBlock(std::string Name);
+  const std::vector<std::unique_ptr<CFGRegion>> &getRegions() const { return Regions; }
+  // The graph of the emitted code. Its entry is getEntryBlock()->FlowEntry
+  // and its exit getExitBlock()->FlowEntry.
+  const std::vector<std::unique_ptr<FlowBlock>> &getFlowBlocks() const { return FlowBlocks; }
+  // Whether E, a part of some step, was evaluated by a step of its own before
+  // (or, for the block of a `recover ... run { }`, by its statements' steps).
+  bool hasOwnStep(const ExprAST *E) const { return OwnSteps.count(E) > 0; }
+  // The region of a `recover ... run { }` inside a condition or another
+  // expression the statement graph does not split; null for any other.
+  const CFGRegion *regionOf(const ExprAST *E) const {
+    auto It = RegionOf.find(E);
+    return It != RegionOf.end() ? It->second : nullptr;
+  }
+  // Null when no `try` in Stmt has a deferred statement to run.
+  const TryExit *getTryExit(const ExprAST *Stmt) const {
+    auto It = TryExits.find(Stmt);
+    return It != TryExits.end() ? &It->second : nullptr;
+  }
+
+  // Block creation, in the function or, when In is given, in that region
+  TurfBasicBlock *createBlock(std::string Name, CFGRegion *In = nullptr);
 
   // Set entry/exit blocks
   void setEntryBlock(TurfBasicBlock *BB) { EntryBlock = BB; }
@@ -206,7 +363,12 @@ public:
   std::unordered_set<const TurfBasicBlock *> blocksReachingExitWithoutSelfCall() const;
 
 private:
+  bool isSelfCall(const FuncCallExprAST *Call) const;
   std::unordered_set<const TurfBasicBlock *> selfCallBlocks() const;
+  // Whether every path from entry to exit makes a call IsTarget is true for,
+  // never following an edge in Dead.
+  bool allPathsCall(const std::function<bool(const FuncCallExprAST *)> &IsTarget,
+                    const std::set<Edge> &Dead = {}) const;
   // allPathsRecurse()'s walk, for any set of "calls into the cycle" blocks,
   // never following an edge in Dead.
   bool allPathsThrough(const std::unordered_set<const TurfBasicBlock *> &Blocks,
@@ -239,6 +401,27 @@ private:
   // leave the scopes above it.
   size_t LoopDeferDepth = 0;
 
+  // ── The FlowBlock side (CFGExpr.cpp) ──────────────────────────────────────
+  const ExprAST *Evaluating = nullptr;  // the statement or condition Flow is in
+  FlowBlock *Flow = nullptr;            // where the next step goes
+  TurfBasicBlock *Host = nullptr;       // the block Flow is part of
+  // The nodes that branch, or hold an operand that does.
+  std::unordered_set<const ExprAST *> Branching;
+  // The region being built, null in the function itself, and DeferScopes.size()
+  // where it started: a `return` in it runs the scopes below as well, which
+  // are not the region's own.
+  CFGRegion *Region = nullptr;
+  size_t RegionDeferDepth = 0;
+  bool InDeferred = false; // building what a `defer` runs
+  // A `recover` whose run block branchToRecoverBlocks() already built: its
+  // first block, and the FlowBlock that goes on to the statement (null when,
+  // as E066 asks, none does).
+  struct RunBlock {
+    TurfBasicBlock *Entry;
+    FlowBlock *End;
+  };
+  std::unordered_map<const RecoverExprAST *, RunBlock> RunBlocks;
+
 public:
   CFGBuilder()
       : CurrentCFG(nullptr), CurrentBlock(nullptr), LoopContinueTarget(nullptr),
@@ -251,13 +434,6 @@ public:
                                 TurfTypePtr ReturnType, ExprAST *Body,
                                 SourceLocation FuncLoc = {0, 0},
                                 const std::string &MangledFunctionName = "");
-
-  // A CFG of one block nested inside a function (NullabilityPass analyses a
-  // `recover run { }` block this way). A `break`/`continue` aimed at a loop
-  // outside the block leaves the region: an edge to its exit, like `return`,
-  // instead of the "outside of a loop" error a whole function would get.
-  std::unique_ptr<CFG> buildRegionCFG(const std::string &Name, ExprAST *Body,
-                                      SourceLocation Loc);
 
 private:
   // Visit methods for different AST nodes
@@ -281,6 +457,47 @@ private:
   // Records, in the current block, the deferred statements of every scope
   // from the innermost down to (not including) depth Depth, LIFO.
   void emitDeferredRuns(size_t Depth);
+
+  // Adds a statement or a condition to BB: to its statements, and to the
+  // FlowBlocks it is made of.
+  void addEvaluated(TurfBasicBlock *BB, ExprAST *E) {
+    BB->addStatement(E);
+    evaluateIn(BB, E);
+  }
+  void evaluateIn(TurfBasicBlock *BB, ExprAST *E);
+  // An edge between two blocks and between the FlowBlocks they end and start
+  // with. One that leaves a region belongs to the block the region is inside.
+  void link(TurfBasicBlock *From, TurfBasicBlock *To);
+  // An edge out of the middle of a statement of From: To is one of the
+  // InnerSuccessors of the block around it that To can see.
+  static void leave(TurfBasicBlock *From, TurfBasicBlock *To);
+  // From's two successors are decided by Tested.
+  static void decide(FlowBlock *From, FlowBlock::Branch Kind, const ExprAST *Tested);
+
+  // Fills Branching for a statement, before it is evaluated.
+  void findBranches(const ExprAST *E);
+
+  // The rest work at Flow and leave it where evaluation goes on.
+  FlowBlock *flowBlock(const char *Part);
+  static void flowEdge(FlowBlock *From, FlowBlock *To);
+  void evaluate(ExprAST *E);        // E's steps, ending with E
+  void operand(const ExprAST *E);   // the same, for a part of another expression
+  void place(const ExprAST *E);     // the operands of a place that is written, or whose address is taken
+  void evaluateLogical(BinaryExprAST &E);
+  void evaluateTernary(IfExprAST &E);
+  void evaluateTry(TryExprAST &E);
+  void evaluateRecover(RecoverExprAST &E);
+  void evaluateCompare(CompareExprAST &E);
+  // One `matches` header: Pattern, then Guard only if it matched, then Arm.
+  // Returns the blocks whose second successor is where a header that does not
+  // match goes, for the caller to link().
+  std::vector<FlowBlock *> evaluateHeader(const ExprAST *Pattern, const ExprAST *Guard,
+                                          FlowBlock *Arm);
+  // The deferred statements of every scope above Depth, innermost first.
+  void runDeferred(size_t Depth);
+  // Body as a region entered from Flow; returns where it ends, null if it
+  // never does.
+  FlowBlock *buildRegion(const ExprAST *Of, const char *Name, ExprAST *Body);
 
   // Utility methods
   TurfBasicBlock *createBlock(std::string Name);

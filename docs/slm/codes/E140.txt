@@ -46,7 +46,8 @@ INCORRECT (each is E140):
     keep(arr);                               // fn<T> keep(x: T): T -- T would be int[]
 
 FIX:
-  Give the array a size (`int[5]`), use `List<T>` for a growing collection, or make it a
+  To return or store a view, use `Slice<int>` and make it with `.copy()`: `return a[1..].copy();`.
+  Otherwise give the array a size (`int[5]`), use `List<T>` for a growing collection, or make it a
   function parameter or local view. For an extern fn, take `T*` plus a separate length and
   pass `arr to T*` inside `unsafe { }`. For a generic, declare the parameter as `T[]`.
   A local `T[]` needs an initializer (E128).

@@ -220,7 +220,7 @@ A struct is built by a constructor you write (`fn Point.new(...)`, called as `Po
 
 ### Errors, `recover` and `try`
 
-A function that can fail returns `!T`. The result cannot be used as a plain `T` until you deal with it: `recover produce v` supplies a fallback, `recover run { ... }` runs a block, and `recover as err run { ... }` binds the error. An `error` variant can carry data, which a `compare` reads back with a pattern. `try` hands a failure to your own caller unchanged.
+A function that can fail returns `!T`. The result cannot be used as a plain `T` until you deal with it: `recover produce v` supplies a fallback, `recover run { ... }` runs a block, and `recover as err run { ... }` binds the error. An `error` variant can carry data, which a `compare` reads back with a pattern. `try` hands a failure to your own caller unchanged. A function may list the errors it can return, as in `!int error { ConfigError, NetError::Timeout }`, and the compiler then checks that it returns no other and that a `compare` handles each.
 
 ```turflang
 error ParseError {
@@ -275,7 +275,7 @@ empty input
 0
 ```
 
-`try` is not allowed in `main` (it returns `int`, not `!V`); handle the error there with `recover`. [Error handling](docs/reference/error_handling.md) has the rest.
+`try` needs a function that returns `!T`. `main` may be one: declared `!int` or `!void`, it prints an error it returns, with the `try`s the error came through, and the program exits with 1. [Error handling](docs/reference/error_handling.md) has the rest.
 
 ### `defer`
 

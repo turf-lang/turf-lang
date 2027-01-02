@@ -18,7 +18,6 @@
 #include <optional>
 
 #include "frontend/AST.h"
-#include "frontend/ASTChildWalker.h"  // ReturnedParamScan
 #include "sema/Builtins.h"        // LookupBuiltin — for skipping bare intrinsics in visitFuncCall
 #include "diagnostics/Errors.h"          // ReferenceError, DuplicateDeclarationError
 #include "diagnostics/ErrorsStruct.h"    // StructLayoutCycleError
@@ -48,8 +47,15 @@ SourceLocation candidateLocation(const ResolverFunctionSymbol &Cand) {
       L.Filename = ResolveModuleFile(Cand.SourceModule, SourceFilename);
     if (L.Filename.empty())
       L.Filename = "<module " + Cand.SourceModule + ">";
+  } else if (Cand.Decl) {
+    // The program's own function, called from a module's generic body.
+    L.Filename = Cand.Decl->getNameLoc().Filename;
   }
   return L;
+}
+
+SourceLocation constantLocation(const ResolverConstantSymbol &C) {
+  return InModuleFile(toSourceLocation(C.DeclLoc), C.SourceModule);
 }
 
 
@@ -249,73 +255,6 @@ static bool WritesSelfValueStorage(const ExprAST *Target,
   return true; // the assigned slot is inside self's own storage
 }
 
-// ResolverFunctionSymbol::ReturnsParam: the one parameter every `return` in a
-// body names, bare, when nothing in the body assigns that name or declares
-// another variable with it. Runs in Pass 1, before names are resolved, so it
-// works on spellings; any doubt (a second name returned, an expression
-// returned, a shadowing declaration, a void `return;`) gives no summary.
-namespace {
-class ReturnedParamScan : public ASTChildWalker {
-public:
-  std::set<std::string> Returned; // names returned bare
-  bool OtherReturn = false;        // something else, or nothing, returned
-  std::set<std::string> Written;   // names assigned or (re)declared
-
-  void visitReturn(ReturnExprAST &Node) override {
-    if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getVal()))
-      Returned.insert(VE->getName());
-    else
-      OtherReturn = true;
-    ASTChildWalker::visitReturn(Node);
-  }
-  void visitAssignment(AssignmentExprAST &Node) override {
-    if (const auto *VE = dynamic_cast<const VariableExprAST *>(Node.getLHS()))
-      Written.insert(VE->getName());
-    ASTChildWalker::visitAssignment(Node);
-  }
-  void visitVarDecl(VarDeclExprAST &Node) override {
-    Written.insert(Node.getName());
-    ASTChildWalker::visitVarDecl(Node);
-  }
-  void visitArrayDecl(ArrayDeclExprAST &Node) override {
-    Written.insert(Node.getName());
-    ASTChildWalker::visitArrayDecl(Node);
-  }
-  void visitFor(ForExprAST &Node) override {
-    Written.insert(Node.getVarName());
-    ASTChildWalker::visitFor(Node);
-  }
-  void visitForEach(ForEachExprAST &Node) override {
-    Written.insert(Node.getValueVarName());
-    Written.insert(Node.getIndexVarName());
-    ASTChildWalker::visitForEach(Node);
-  }
-  void visitBindingPattern(BindingPatternExprAST &Node) override {
-    Written.insert(Node.getName());
-  }
-  void visitRecoverExpr(RecoverExprAST &Node) override {
-    Written.insert(Node.getBoundName());
-    ASTChildWalker::visitRecoverExpr(Node);
-  }
-};
-} // namespace
-
-static int ReturnedParamIndex(const FuncDefExprAST &Node) {
-  ReturnedParamScan Scan;
-  Scan.visitChild(Node.getBody());
-  if (Scan.OtherReturn || Scan.Returned.size() != 1)
-    return -1;
-  const std::string &Name = *Scan.Returned.begin();
-  if (Scan.Written.count(Name))
-    return -1;
-  const auto &Params = sem::params(Node);
-  for (size_t I = 0; I < Params.size(); ++I)
-    if (Params[I].Name == Name && Params[I].Type &&
-        (Params[I].Type->isReference() || Params[I].Type->isNullableReference()))
-      return static_cast<int>(I);
-  return -1;
-}
-
 static bool MutatesSelfField(const ExprAST *E, const StructDeclExprAST *SelfDecl,
                              const StructFinder &FindStruct) {
   if (!E)
@@ -431,7 +370,15 @@ static void CollectReturnedErrorTypeNames(
     return TypeIdentity::make(SA->getModuleQualifier(), SA->getLeftName());
   };
   if (auto *Ret = dynamic_cast<const ReturnExprAST *>(E)) {
-    if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
+    // `return c give E::A otherwise E::B;`: as for a `compare` arm, below.
+    if (auto *If = dynamic_cast<const IfExprAST *>(Ret->getVal())) {
+      for (const ExprAST *V : {static_cast<const ExprAST *>(If->getBranches().front().Body.get()),
+                               static_cast<const ExprAST *>(If->getElseBody())}) {
+        const auto *Made = dynamic_cast<const FuncCallExprAST *>(V);
+        FoundReboundError |=
+            dynamic_cast<const ScopeAccessExprAST *>(Made ? Made->getCallee() : V) != nullptr;
+      }
+    } else if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(Ret->getVal())) {
       Out.push_back(Spelling(SA));
     } else if (auto *FC = dynamic_cast<const FuncCallExprAST *>(Ret->getVal())) {
       if (auto *SA = dynamic_cast<const ScopeAccessExprAST *>(FC->getCallee()))
@@ -472,6 +419,18 @@ static void CollectReturnedErrorTypeNames(
   }
   if (auto *Assign = dynamic_cast<const AssignmentExprAST *>(E)) {
     CollectReturnedErrorTypeNames(Assign->getRHS(), Out, FoundReboundError, BoundErrNames);
+    return;
+  }
+  // An error returned from a `compare` arm, where one error is converted to
+  // another, is a real error too. Its name stays out of Out, and the flag says
+  // that Out is not the whole list: programs 2.0 accepted rely on the bare-error
+  // check (visitRecoverExpr()) not knowing it.
+  if (auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+    std::vector<std::string> InArms;
+    for (const auto &Arm : Cmp->getArms())
+      CollectReturnedErrorTypeNames(Arm.Body.get(), InArms, FoundReboundError, BoundErrNames);
+    CollectReturnedErrorTypeNames(Cmp->getOtherBody(), InArms, FoundReboundError, BoundErrNames);
+    FoundReboundError |= !InArms.empty();
     return;
   }
   if (auto *Rec = dynamic_cast<const RecoverExprAST *>(E)) {
@@ -525,6 +484,7 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
   Sym.HasCallerLocation = Node.hasCallerLocation();
   Sym.Annotations = Node.getAnnotations();
   Sym.IsPublic = Node.isPublic();
+  Sym.Errors = sem::errorSet(Node);
   // NM-3 (src/sema/Intrinsics.h, kind 5). A module key names the standard
   // library's module whenever it equals a stdlib name: a root module of that
   // name is an E090 at its import, and a dependency's module is keyed
@@ -574,7 +534,6 @@ Resolver::buildFunctionSymbol(const FuncDefExprAST &Node,
         Dot == std::string::npos ? nullptr : FindStructDecl(FnName.substr(0, Dot));
     Sym.MutatesSelf = MutatesSelfField(Node.getBody(), SelfDecl, FindStruct);
   }
-  Sym.ReturnsParam = ReturnedParamIndex(Node);
   CollectReturnedErrorTypeNames(Node.getBody(), Sym.PossibleErrorTypeNames,
                                 Sym.ReturnsReboundError);
   // LEC-004: a `try` returns another call's error, unchanged -- no type name
@@ -868,7 +827,8 @@ void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
       if (!T)
         continue;
       const std::string Base = BaseNameOf(T);
-      if (!SymTable_.isKnownStruct(Base) && !SymTable_.isEnumName(Base))
+      if (!SymTable_.isKnownStruct(Base) && !SymTable_.isEnumName(Base) &&
+          !SymTable_.lookupPayloadEnum(Base))
         continue;
       if (SymTable_.getTypeOwningModule(Base) == Sym.SourceModule) {
         OwnsOne = true;
@@ -961,7 +921,7 @@ void Resolver::validateOperatorDecl(const FuncDefExprAST &Node,
       continue;
     const std::string Name = DeclaredName(T);
     if (T->isStruct() || T->isEnum() || SymTable_.isKnownStruct(Name) ||
-        SymTable_.isEnumName(Name))
+        SymTable_.isEnumName(Name) || SymTable_.lookupPayloadEnum(Name))
       NamedOperands.push_back(Name);
   }
 

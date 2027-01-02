@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: be returned
+// Not a `Slice<T>`, or not one that may leave: a copy of references to locals.
+struct N { v: int }
+
+fn escapes(): Slice<&N> {
+    mut n: N = N::default();
+    mut a: (&N)[1] = [&n];
+    mut c = a.copy();
+    return c[0..1];
+}
+
+fn main(): int { return 0; }

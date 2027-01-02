@@ -1,0 +1,39 @@
+// A name a pattern binds to a function value can be called, in every form of
+// `compare`.
+import test;
+
+struct Step { apply: fn(int): int, times: int }
+
+enum Rule { Never, Apply(f: fn(int): int), Join(f: fn(string, string): string) }
+
+fn twice(x: int): int {
+    return x * 2;
+}
+
+fn join(a: string, b: string): string {
+    return a + b;
+}
+
+fn main(): int {
+    mut s: Step = Step::default();
+    s.apply = twice;
+    s.times = 3;
+    compare s {
+        matches Step { apply: f, times: n }:
+        test::assert(f(n) == 6, "from a struct");
+        done
+    }
+
+    immut r: Rule = Rule::Apply(twice);
+    test::assert(compare r { Rule::Apply(f) => f(21), _ => 0 } == 42, "from a variant");
+    test::assert(compare r { Rule::Apply(f) if f(1) == 2 => true, _ => false }, "in a guard");
+    compare Rule::Join(join) {
+        matches Rule::Join(f):
+        test::assert(f("a", "b") == "ab", "with other parameters");
+        done
+        matches _:
+        test::assert(false, "a join");
+        done
+    }
+    return 0;
+}

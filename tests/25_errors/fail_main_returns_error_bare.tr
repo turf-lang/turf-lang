@@ -1,0 +1,8 @@
+// RUNTIME_ABORT_EXPECTED
+// EXPECT-RUNTIME: error: ConfigError::NotFound
+// #406: an error without a message is reported by its qualified name.
+error ConfigError { NotFound }
+
+fn main(): !void {
+    return ConfigError::NotFound;
+}

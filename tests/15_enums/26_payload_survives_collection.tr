@@ -1,0 +1,44 @@
+// A payload is traced: what only a payload reaches survives a collection, at
+// any depth, and the zero value of an enum is its first variant.
+import test;
+
+enum Chain { Link(text: string, next: Chain), Stop }
+
+fn length(c: Chain): int {
+    compare c {
+        matches Chain::Link("", _):
+        return 0;
+        done
+        matches Chain::Link(_, next):
+        return 1 + length(next);
+        done
+        matches Chain::Stop:
+        return 0;
+        done
+    }
+}
+
+fn main(): int {
+    mut c: Chain = Chain::Stop;
+    for i in 0..2000 {
+        c = Chain::Link("item " + (i to string), c);
+        mut waste: string = "";
+        for j in 0..20 {
+            waste = waste + "0123456789";
+        }
+        test::assert(waste.length() == 200, "waste");
+    }
+    test::assert(length(c) == 2000, "every link is still there");
+    compare c {
+        matches Chain::Link(text, _):
+        test::assert(text == "item 1999", "and holds its text");
+        done
+        matches _:
+        test::assert(false, "a link");
+        done
+    }
+
+    mut zero: Chain[2];
+    test::assert(length(zero[1]) == 0, "zero-filled: the first variant, empty");
+    return 0;
+}

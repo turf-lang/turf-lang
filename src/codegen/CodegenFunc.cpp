@@ -200,6 +200,23 @@ static void EnsureArgvHelpers() {
   ArgvBuilder.CreateRet(ArgvBuilder.CreateGlobalString(""));
 }
 
+namespace {
+/// What the process exits with when `main` returns. FallibleNumber and
+/// FallibleOther are a `!T` main that succeeded: its value, or 0 for a `T`
+/// that is no number (`!void`, and `!string`, which 2.0 accepted).
+enum class MainStatusKind { Plain, FallibleNumber, FallibleOther };
+MainStatusKind MainStatus = MainStatusKind::Plain;
+
+MainStatusKind mainStatusOf(const TurfType *Ret) {
+  if (!Ret || !Ret->isErrorUnion())
+    return MainStatusKind::Plain;
+  const TurfType *T = static_cast<const TurfErrorUnionType *>(Ret)->getSuccessType();
+  return T && (T->isInt() || T->isInt32() || T->isBool() || T->isChar())
+             ? MainStatusKind::FallibleNumber
+             : MainStatusKind::FallibleOther;
+}
+} // namespace
+
 // RT-001 (docs/archive/ARCHITECTURE_OVERHAUL.md §8, F-MEM-4): see
 // src/codegen/Codegen.h's doc comment on WrapMainWithRuntimeBootstrap() for the
 // full contract and call-ordering requirement (must run after every
@@ -263,11 +280,12 @@ void WrapMainWithRuntimeBootstrap() {
   // and the process still needs a status, so its wrapper is `i32 main()`
   // returning 0. Before, the wrapper copied the void type and named the void
   // call's result, which the verifier rejected as an internal error.
+  // A `!T` main returns a FallibleValue, which is no status either (#406).
   const bool VoidMain = FT->getReturnType()->isVoidTy();
+  const bool FallibleMain = MainStatus != MainStatusKind::Plain;
+  Type *I32Ty = Type::getInt32Ty(*TheContext);
   FunctionType *WrapperFT =
-      VoidMain ? FunctionType::get(Type::getInt32Ty(*TheContext), FT->params(),
-                                   FT->isVarArg())
-               : FT;
+      VoidMain || FallibleMain ? FunctionType::get(I32Ty, FT->params(), FT->isVarArg()) : FT;
   Function *Wrapper = Function::Create(WrapperFT, Function::ExternalLinkage,
                                        "main", TheModule.get());
   BasicBlock *EntryBB = BasicBlock::Create(*TheContext, "entry", Wrapper);
@@ -281,6 +299,27 @@ void WrapMainWithRuntimeBootstrap() {
     ForwardedArgs.push_back(&A);
   Value *Result =
       WB.CreateCall(UserMain, ForwardedArgs, VoidMain ? "" : "user_main_result");
+
+  if (FallibleMain) {
+    BasicBlock *OkBB = BasicBlock::Create(*TheContext, "main.ok", Wrapper);
+    BasicBlock *FailBB = BasicBlock::Create(*TheContext, "main.fail", Wrapper);
+    WB.CreateCondBr(WB.CreateExtractValue(Result, 0, "isok"), OkBB, FailBB);
+
+    WB.SetInsertPoint(FailBB);
+    FunctionCallee Report = TheModule->getOrInsertFunction(
+        "turf_rt_report_error",
+        FunctionType::get(I32Ty, {PointerType::get(*TheContext, 0)}, false));
+    Value *Failed = WB.CreateCall(Report, {WB.CreateExtractValue(Result, 2, "err")});
+    WB.CreateCall(ShutdownFn, {});
+    WB.CreateRet(Failed);
+
+    WB.SetInsertPoint(OkBB);
+    WB.CreateCall(ShutdownFn, {});
+    WB.CreateRet(MainStatus == MainStatusKind::FallibleNumber
+                     ? WB.CreateTrunc(WB.CreateExtractValue(Result, 1, "bits"), I32Ty)
+                     : ConstantInt::get(I32Ty, 0));
+    return;
+  }
 
   WB.CreateCall(ShutdownFn, {});
   if (VoidMain)
@@ -423,7 +462,7 @@ Value *FuncDefExprAST::codegen() {
     return Constant::getNullValue(Type::getInt64Ty(*TheContext));
 
   std::string MangledName = Name;
-  const bool CompileErrorTest = TestAnnotation::isCompileErrorTest(*this);
+  const bool CompileErrorTest = TestRegistry::isExpectedToFail(*this);
   std::string Prefix = "";
   if (Symbols() && Symbols()->IsInModule()) {
     Prefix = Symbols()->GetCurrentModule() + "_";
@@ -495,6 +534,7 @@ Value *FuncDefExprAST::codegen() {
                     PointerType::get(*TheContext, 0)};
       ArgNames = {"argc", "argv"};
       Linkage = Function::ExternalLinkage;
+      MainStatus = mainStatusOf(sem::returnType(*this));
     } else {
       for (const auto &P : sem::params(*this)) {
         ParamTypes.push_back(getLLVMType(P.Type.get()));
@@ -652,6 +692,7 @@ Value *FuncDefExprAST::codegen() {
   auto SavedNamedValues = NamedValues;
   auto SavedReturnType = CurrentFuncReturnType;
   auto SavedFunction = CurrentFunction;
+  const std::string SavedFunctionName = CurrentFunctionName;
   auto *SavedInsertBlock = Builder->GetInsertBlock();
   auto SavedInsertPoint = Builder->GetInsertPoint();
   DISubprogram *SavedDebugScope = CurrentDebugScope;
@@ -662,6 +703,7 @@ Value *FuncDefExprAST::codegen() {
   NamedValues.clear();
   CurrentFuncReturnType = sem::returnTypePtr(*this);
   CurrentFunction = TheFunc;
+  CurrentFunctionName = sem::sourceName(*this);
   // TOOL-001: `getSubprogram()` reads back whichever of the two codegen()
   // calls actually built it (see the `if (!TheFunc)` block above) -- null
   // when `-g` is off, which is also what makes SetDebugLoc()/getDebugType()/
@@ -772,24 +814,22 @@ Value *FuncDefExprAST::codegen() {
   if (!flowChecked(getNodeID()))
     LintExpression(Body.get());
 
-  // OPT-002 (ARCHITECTURE_OVERHAUL.md §8, §17.3): a THROWAWAY, EARLY CFG,
-  // built and analyzed here purely so Codegen (about to run, right below)
-  // can consult its results while emitting THIS function's bounds/overflow
-  // checks. The "real" CFG build + full analysis suite a few dozen lines
-  // below (ValueRangePass::runOnCFG() included) necessarily runs AFTER
-  // Body->codegen() -- it needs the LLVM IR nowhere near ready yet -- which
-  // means its own constant-propagation results always arrive one compile
-  // too late to suppress anything: by the time it runs, every runtime
-  // check for this function is already baked into the IR. Building a
-  // second CFG from the same (not-yet-codegenned) Body AST costs a cheap
-  // AST walk, is thrown away immediately after, and is the only way this
-  // group's proofs can actually reach Codegen in time. ValueRangePass::
-  // markElidableChecks() never raises a diagnostic (see its own doc
-  // comment, ValueRange.cpp) -- the LATER runOnCFG() call remains the only
-  // place ArrayBoundsError fires, completely unaffected by this.
-  if (Body) {
-    auto ElisionCFG = CFGBuilder().buildCFG(Name, sem::returnTypePtr(*this), Body.get(), Loc, MangledName);
-    ValueRangePass().markElidableChecks(*ElisionCFG, ParamIDs);
+  // A function's CFG is built once. The phase before Codegen built it and
+  // recorded which runtime checks can never fire (OPT-002); for a function it
+  // left to Codegen that happens here, since the body about to be generated
+  // reads those facts, and the flow passes run on the same graph below.
+  CFG *FuncCFG = nullptr;
+  if (!flowChecked(getNodeID())) {
+    // Kept in GlobalCFGs, so it outlives an error the passes raise.
+    GlobalCFGs.push_back(CFGBuilder().buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this),
+                                               Body.get(), NameLoc.Line > 0 ? NameLoc : Loc,
+                                               MangledName));
+    FuncCFG = GlobalCFGs.back().get();
+    ValueRangePass().markElidableChecks(*FuncCFG);
+  } else if (malformedFlow(getNodeID())) {
+    // No graph could be built (a statement after a `return`), so no body can
+    // be generated either. The error is already reported.
+    throw RecoverUnwind{};
   }
 
   // Codegen the body -- or, for a kind-5 standard-library function
@@ -801,20 +841,11 @@ Value *FuncDefExprAST::codegen() {
   else
     Body->codegen();
 
-  // Build and analyze CFG for flow diagnostics, unless the phase before
-  // Codegen (runProgramFlowPasses(), F-S4a) already did.
-  if (Body && !flowChecked(getNodeID())) {
-    CFGBuilder CFGBuilder;
-    auto FuncCFG = CFGBuilder.buildCFG(sem::sourceName(*this), sem::returnTypePtr(*this), Body.get(),
-                                       NameLoc.Line > 0 ? NameLoc : Loc, MangledName);
-
-    // Store CFG for later use (push before analyses so it survives raises)
-    GlobalCFGs.push_back(std::move(FuncCFG));
-
-    // Every flow check (missing return, definite assignment, E017/E018, ...),
-    // shared with the query facade (Analysis.h).
-    runFunctionFlowPasses(*GlobalCFGs.back(), Name, Loc, ParamIDs);
-  }
+  // Every flow check (missing return, definite assignment, E017/E018, ...),
+  // shared with the query facade (Analysis.h), unless the phase before
+  // Codegen (runProgramFlowPasses(), F-S4a) already ran them.
+  if (FuncCFG)
+    runFunctionFlowPasses(*FuncCFG, Name, Loc, ParamIDs);
 
   // Emit a return if the block has no terminator yet.
   // IMPORTANT: ReturnExprAST::codegen() leaves the builder pointing at a
@@ -871,6 +902,7 @@ Value *FuncDefExprAST::codegen() {
   NamedValues = SavedNamedValues;
   CurrentFuncReturnType = SavedReturnType;
   CurrentFunction = SavedFunction;
+  CurrentFunctionName = SavedFunctionName;
   CurrentDebugScope = SavedDebugScope;
   Builder->SetCurrentDebugLocation(SavedDebugLoc);
   if (SavedInsertBlock)
@@ -1109,8 +1141,11 @@ Value *FuncCallExprAST::codegen() {
   // Resolver::visitFuncCall rejects it first. The arguments are evaluated in
   // source order, fields (each cast to its declared type, as a struct field
   // initialiser would be) and then the trailing message if one was written.
-  if (ScopeCallee &&
-      sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct) {
+  const bool BuildsEnum =
+      ScopeCallee && sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::PayloadEnumConstruct;
+  if (BuildsEnum ||
+      (ScopeCallee &&
+       sem::resolvedKind(*ScopeCallee) == ScopeAccessKind::ErrorVariantConstruct)) {
     const std::vector<TurfTypePtr> FieldTypes =
         ErrorVariantFieldTypes(sem::leftName(*ScopeCallee), ScopeCallee->getRightName());
     std::vector<Value *> FieldVals;
@@ -1124,6 +1159,9 @@ Value *FuncCallExprAST::codegen() {
       else
         MsgVal = V;
     }
+    if (BuildsEnum)
+      return CodegenEnumVariant(sem::leftName(*ScopeCallee), ScopeCallee->getRightName(),
+                                FieldVals);
     return CodegenErrorVariantConstruct(sem::leftName(*ScopeCallee),
                                         ScopeCallee->getRightName(), FieldVals,
                                         MsgVal);
@@ -1720,6 +1758,7 @@ Value *RecoverExprAST::codegen() {
     VarInfo SavedBinding;
     if (Kind == RecoverKind::AsRun) {
       AllocaInst *ErrAlloca = CreateEntryBlockAlloca(TheFunction, BoundName, TurfAnyError().get());
+      ForgetErrorTrace(ErrPayload);
       Builder->CreateStore(ErrPayload, ErrAlloca);
 
       auto OldBinding = NamedValues.find(BoundName);

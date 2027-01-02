@@ -1,0 +1,11 @@
+// EXPECT-DIAG: E056
+// EXPECT-DIAG: takes the argument types (int[]).
+// Not a `Slice<T>`, or not one that may leave: a view pushed.
+import list::List;
+
+fn escapes(l: &List<Slice<int>>): void {
+    mut a: int[3] = [1, 2, 3];
+    l.push(a[..]);
+}
+
+fn main(): int { return 0; }

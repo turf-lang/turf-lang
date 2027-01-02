@@ -30,7 +30,9 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include <cstdlib>
+#include <limits>
 #include <map>
+#include <optional>
 #include <regex>
 #include <memory>
 #include <unordered_map>
@@ -482,6 +484,7 @@ std::unique_ptr<ExprAST> ParseBlock() {
   getNextToken();
   std::vector<std::unique_ptr<ExprAST>> Exprs;
   bool LostStatement = false; // DX-8: a statement failed to parse
+  bool ClosedByLostStatement = false;
   // The block's own `{` depth: SkipToNextStatement() stays at it.
   const int BlockDepth = Parser().CurlyDepth;
 
@@ -624,13 +627,21 @@ std::unique_ptr<ExprAST> ParseBlock() {
     }
     Parser().LetNameSet = false;
     SkipToNextStatement(BlockDepth, StmtStart);
+    // The failed statement took the block's own `}` with it: the block is
+    // over, and there is no token of it left to skip to.
+    if (Parser().CurlyDepth < BlockDepth) {
+      ClosedByLostStatement = true;
+      break;
+    }
   }
 
-  if (Parser().CurTok != '}') {
-    ReportUnclosedBlock(OpenBraceLoc);
-    return nullptr;
+  if (!ClosedByLostStatement) {
+    if (Parser().CurTok != '}') {
+      ReportUnclosedBlock(OpenBraceLoc);
+      return nullptr;
+    }
+    getNextToken();
   }
-  getNextToken();
 
   // From `{` to `}`: the empty-body warnings (E195-E197) read the source
   // between them for a comment.
@@ -752,6 +763,23 @@ std::unique_ptr<ExprAST> ParseDoWhileExpr() {
                                           std::move(Cond));
 }
 
+void ForEachExprAST::makeCollectionCalls(SourceLocation At) {
+  // `@` cannot be in an identifier; the position keeps nested loops apart.
+  const std::string Id = std::to_string(Loc.Line) + ":" + std::to_string(Loc.Col);
+  SeqName = "for@" + Id;
+  CounterName = "for@" + Id + "@i";
+  auto Call = [&](const char *Method, bool WithIndex) {
+    std::vector<std::unique_ptr<ExprAST>> Args;
+    if (WithIndex)
+      Args.push_back(std::make_unique<VariableExprAST>(At, CounterName));
+    return std::make_unique<MethodCallExprAST>(
+        At, std::make_unique<VariableExprAST>(At, SeqName), Method, At, std::move(Args));
+  };
+  KeysCall = Call("keys", false);
+  LengthCall = Call("length", false);
+  GetCall = Call("get", true);
+}
+
 // ParseForExpr - parses three forms sharing a "for ... in <expr>" prefix:
 //   for <ident> in <start>..<end> step <step_expr> { body }   (range-based for)
 //   for <ident> in <iterable> { body }                        (for-each, single-var)
@@ -831,6 +859,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
   }
   getNextToken();
 
+  const SourceLocation IterableLoc = Lex().CurLoc;
   std::unique_ptr<ExprAST> Start = ParseExpression();
   if (!Start)
     return nullptr;
@@ -902,6 +931,7 @@ std::unique_ptr<ExprAST> ParseForExpr() {
                                                std::move(Start), std::move(Body));
   Loop->ValueVarLoc = VarLoc;
   Loop->IndexVarLoc = IndexVarLoc;
+  Loop->makeCollectionCalls(IterableLoc);
   return Loop;
 }
 
@@ -910,8 +940,11 @@ std::unique_ptr<ExprAST> ParseForExpr() {
 //   pattern := '_'                                   wildcard
 //            | Name [ '::' Name ] '{' fields '}'     struct pattern
 //            | Name '::' Name '(' subs ')'           error-variant pattern (LEC-004)
+//            | [ literal ] '..' [ literal ]          range pattern (F-14)
 //            | <any expression>                      value pattern
-//   (nested only: a bare identifier is a BINDING)
+//   (nested only: a bare identifier is a BINDING, and alternatives are joined
+//    by '|'. At the top of a `matches` header '|' is still bitwise or, which
+//    it was before or-patterns; headers are stacked there instead.)
 //   fields  := [ field { ',' field } [ ',' ] ] [ '..' ]
 //   field   := name                                  binds the field as `name`
 //            | name ':' pattern
@@ -936,6 +969,34 @@ struct PatternHeaderScope {
 
 std::unique_ptr<ExprAST> ParsePattern(bool Nested);
 
+// A pattern that no expression is spelled like.
+bool isPatternOnly(const ExprAST *E) {
+  return dynamic_cast<const WildcardPatternExprAST *>(E) ||
+         dynamic_cast<const StructPatternExprAST *>(E) ||
+         dynamic_cast<const RangePatternExprAST *>(E) ||
+         dynamic_cast<const ErrorVariantPatternExprAST *>(E);
+}
+
+// How many tokens after CurTok the `,` or `)` that ends this argument is, when
+// a `|` stands in it outside any bracket; 0 when none does.
+size_t ArgumentWithBar() {
+  int Depth = Parser().CurTok == '(' || Parser().CurTok == '[' || Parser().CurTok == '{';
+  bool Bar = false;
+  for (size_t N = 0;; ++N) {
+    const int T = peekToken(N);
+    if (T == TOK_EOF || T == ';')
+      return 0;
+    if (Depth == 0 && (T == ',' || T == ')'))
+      return Bar ? N + 1 : 0;
+    if (T == '(' || T == '[' || T == '{')
+      ++Depth;
+    else if (T == ')' || T == ']' || T == '}')
+      --Depth;
+    else if (T == '|' && Depth == 0)
+      Bar = true;
+  }
+}
+
 // Parses `( sub, sub, .. )` after an error variant's name was read -- the
 // `Type::Variant` in `matches IOError::Denied(path, _, ..):` (LEC-004,
 // FREEZE.md §6.18). Sub-patterns are exactly what a struct pattern's fields
@@ -955,7 +1016,9 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
       return nullptr;
     }
 
-    if (Parser().CurTok == TOK_RANGE) {
+    // `..` alone is the rest; `..5` is a range with no low bound.
+    if (Parser().CurTok == TOK_RANGE &&
+        (peekToken(0) == ')' || peekToken(0) == ',' || peekToken(0) == TOK_EOF)) {
       HasRest = true;
       RestLoc = Lex().CurLoc;
       getNextToken(); // eat '..'
@@ -972,9 +1035,23 @@ std::unique_ptr<ExprAST> ParseErrorVariantPatternBody(std::unique_ptr<ExprAST> H
       break;
     }
 
+    const size_t Length = Parser().CurTok == '|' ? 0 : ArgumentWithBar();
+    const auto Tokens = Length ? copyTokens(Parser().CurTok, Length) : std::vector<LexedToken>{};
+    const int FirstTok = Parser().CurTok;
     auto Sub = ParsePattern(/*Nested=*/true);
     if (!Sub)
       return nullptr;
+    if (auto *Or = dynamic_cast<OrPatternExprAST *>(Sub.get());
+        Or && Length && (Parser().CurTok == ',' || Parser().CurTok == ')') &&
+        std::all_of(Or->getAlternatives().begin(), Or->getAlternatives().end(),
+                    [](const auto &A) { return !isPatternOnly(A.get()); })) {
+      rewindTokens(Tokens);
+      Parser().CurTok = FirstTok;
+      auto Value = ParseExpression();
+      if (!Value)
+        return nullptr;
+      Or->setAsArgument(std::move(Value));
+    }
     Subs.push_back(std::move(Sub));
 
     if (Parser().CurTok == ',') {
@@ -1073,11 +1150,84 @@ std::unique_ptr<ExprAST> ParseStructPatternBody(SourceLocation Loc,
                                                 RestLoc);
 }
 
+// Whether CurTok can begin the high bound of a range pattern, rather than
+// follow one that has none (`10..:`, `E::V(10.., x)`).
+bool StartsRangeBound() {
+  switch (Parser().CurTok) {
+  case ')': case ',': case '|': case '}': case TOK_COLON: case TOK_IF: case TOK_FAT_ARROW:
+  case TOK_EOF:
+    return false;
+  default:
+    return true;
+  }
+}
+
+// `Low..High` with CurTok on the `..`; Low is null for `..High`.
+std::unique_ptr<ExprAST> ParseRangePatternAfter(std::unique_ptr<ExprAST> Low) {
+  const SourceLocation From = Low ? Low->getSpan() : Lex().CurLoc;
+  const SourceLocation Loc = Lex().CurLoc;
+  getNextToken(); // eat '..'
+  std::unique_ptr<ExprAST> High;
+  if (StartsRangeBound()) {
+    PatternHeaderScope Guard;
+    Parser().PatternBarPending = true;
+    High = ParseExpression();
+    Parser().PatternBarPending = false;
+    if (!High)
+      return nullptr;
+  } else if (!Low) {
+    InvalidPatternError(Loc, "I found a `..` with no bound on either side.",
+                        "Write `_` to match any value, or give the range a bound: "
+                        "`1..10`, `10..` or `..10`.")
+        .raise();
+    return nullptr;
+  }
+  auto R = std::make_unique<RangePatternExprAST>(From.Line > 0 ? From : Loc, std::move(Low),
+                                                 std::move(High));
+  if (From.Line > 0)
+    R->setSpan(spanFrom(From));
+  return R;
+}
+
+// @p StopAtBar: a `|` after it separates it from the next alternative.
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested, bool StopAtBar);
+
+// One pattern, or inside another pattern several joined by `|`.
+std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
+  auto First = ParseOnePattern(Nested, Nested);
+  if (!First || Parser().CurTok != '|')
+    return First;
+  if (!Nested) {
+    InvalidPatternError(Lex().CurLoc,
+                        "I cannot join patterns with `|` at the top of a `matches` header.",
+                        "Stack one header per pattern: `matches 1..5:` and then "
+                        "`matches 8..10:` share the body that follows.")
+        .raise();
+    return nullptr;
+  }
+  const SourceLocation Loc = First->hasSpan() ? First->getSpan() : Lex().CurLoc;
+  std::vector<std::unique_ptr<ExprAST>> Alternatives;
+  Alternatives.push_back(std::move(First));
+  while (Parser().CurTok == '|') {
+    getNextToken(); // eat '|'
+    auto Next = ParseOnePattern(Nested, Nested);
+    if (!Next)
+      return nullptr;
+    Alternatives.push_back(std::move(Next));
+  }
+  auto Or = std::make_unique<OrPatternExprAST>(Loc, std::move(Alternatives));
+  Or->setSpan(spanFrom(Loc));
+  return Or;
+}
+
 // Nested == true inside a struct pattern's field list, where a bare
 // identifier BINDS. At the top of a `matches` header it stays an ordinary
 // value expression (equality against a variable), which is what keeps every
 // pre-LEC-003 program meaning what it meant.
-std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
+std::unique_ptr<ExprAST> ParseOnePattern(bool Nested, bool StopAtBar) {
+  if (Parser().CurTok == TOK_RANGE)
+    return ParseRangePatternAfter(nullptr);
+
   if (Parser().CurTok == TOK_WILDCARD) {
     SourceLocation Loc = Lex().CurLoc;
     getNextToken(); // eat '_'
@@ -1091,11 +1241,16 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
     // Cleared again here, not only by the callee: a parse that fails before
     // reaching a primary must not leave it armed for the next expression.
     Parser().PatternHeadCallPending = true;
+    Parser().PatternBarPending = StopAtBar;
     E = ParseExpression();
     Parser().PatternHeadCallPending = false;
+    Parser().PatternBarPending = false;
   }
   if (!E)
     return nullptr;
+
+  if (Parser().CurTok == TOK_RANGE)
+    return ParseRangePatternAfter(std::move(E));
 
   // `Type::Variant(...)`: an error-variant pattern. Whether `Type` really is
   // an error type is the Resolver's to say (the parser never knows); when it
@@ -1158,6 +1313,100 @@ std::unique_ptr<ExprAST> ParsePattern(bool Nested) {
 //   • 'otherwise' before any remaining matches arm → error
 //   • Duplicate 'otherwise' → error
 //   • Empty compare{} → CompareWarning (not an error)
+//
+// The expression form (F-14), after its '{':
+//
+//   compare subject {
+//       pattern ['|' pattern]* [if guard] => value,
+//       ...
+//   }
+//
+// Its alternatives are headers sharing one arm, exactly what stacked `matches`
+// headers are, so every later pass has one shape to know.
+static std::unique_ptr<ExprAST> ParseCompareValueArms(SourceLocation CompareLoc,
+                                                      std::unique_ptr<ExprAST> Subject) {
+  std::vector<MatchesArm> Arms;
+  while (Parser().CurTok != '}' && Parser().CurTok != TOK_EOF) {
+    if (Parser().CurTok == TOK_MATCHES || Parser().CurTok == TOK_OTHERWISE) {
+      const bool Other = Parser().CurTok == TOK_OTHERWISE;
+      CompareError(Lex().CurLoc,
+                   std::string("I found `") + (Other ? "otherwise" : "matches") +
+                       "` in a `compare` whose arms are written with `=>`."
+                       "\n  Hint: " +
+                       (Other ? "Write `_ => value` for every value the other arms leave."
+                              : "Write each arm as `pattern => value,`, or every arm with "
+                                "`matches`: one `compare` uses one of the two."))
+          .raise();
+      return nullptr;
+    }
+    MatchesArm Arm;
+    Arm.Loc = Lex().CurLoc;
+    while (true) {
+      auto Val = ParseOnePattern(/*Nested=*/false, /*StopAtBar=*/true);
+      if (!Val)
+        return nullptr;
+      Arm.Values.push_back(std::move(Val));
+      if (Parser().CurTok != '|')
+        break;
+      getNextToken(); // eat '|'
+    }
+    std::unique_ptr<ExprAST> Guard;
+    if (Parser().CurTok == TOK_IF) {
+      getNextToken(); // eat 'if'
+      Guard = ParseExpression();
+      if (!Guard)
+        return nullptr;
+    }
+    // The guard is for the whole arm: it is tested whichever alternative matched.
+    for (size_t K = 0; K + 1 < Arm.Values.size(); ++K)
+      Arm.Guards.push_back(CloneExprAST(Guard.get()));
+    Arm.Guards.push_back(std::move(Guard));
+
+    if (Parser().CurTok != TOK_FAT_ARROW) {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected `=>` after this pattern."
+                 "\n  Hint: An arm of a `compare` that gives a value is `pattern => value,`. "
+                 "In one that runs statements it is `matches pattern: ... done`.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+    getNextToken(); // eat '=>'
+    if (Parser().CurTok == '{') {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected a value after `=>`, and I found a block."
+                 "\n  Hint: Write one expression. For statements, use the other form of "
+                 "`compare`: `matches pattern: ... done`.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+    Arm.Body = ParseExpression();
+    if (!Arm.Body)
+      return nullptr;
+    Arms.push_back(std::move(Arm));
+
+    if (Parser().CurTok == ',') {
+      getNextToken();
+    } else if (Parser().CurTok != '}') {
+      LogErrorAt(Lex().CurLoc, ErrCode::UnexpectedToken,
+                 "I expected a `,` between the arms of this `compare`."
+                 "\n  Hint: Write `pattern => value,` for each arm.",
+                 SLM::ErrorCategory::CONTROL_FLOW);
+      return nullptr;
+    }
+  }
+  if (Parser().CurTok != '}') {
+    LogErrorAt(CompareLoc, ErrCode::UnclosedDelimiter,
+               "I did not find the `}` that closes this `compare` block.",
+               SLM::ErrorCategory::CONTROL_FLOW);
+    return nullptr;
+  }
+  getNextToken(); // eat '}'
+  auto Cmp = std::make_unique<CompareExprAST>(CompareLoc, std::move(Subject), std::move(Arms),
+                                              nullptr, SourceLocation{0, 0});
+  Cmp->setIsValue();
+  return Cmp;
+}
+
 std::unique_ptr<ExprAST> ParseCompareExpr() {
   SourceLocation CompareLoc = Lex().CurLoc;
   getNextToken(); // eat 'compare'
@@ -1186,6 +1435,12 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
     return nullptr;
   }
   getNextToken(); // eat '{'
+
+  // `compare x { 0 => "none", ... }`: a pattern where a header would be.
+  if (Parser().CurTok != TOK_MATCHES && Parser().CurTok != TOK_OTHERWISE &&
+      Parser().CurTok != ';' && Parser().CurTok != '}' && Parser().CurTok != TOK_EOF &&
+      Parser().CurTok != TOK_DONE)
+    return ParseCompareValueArms(CompareLoc, std::move(Subject));
 
   // ── Arm parsing loop ──────────────────────────────────────────────────────
   std::vector<MatchesArm> Arms;
@@ -1314,7 +1569,9 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       std::unique_ptr<ExprAST> Val;
       if (Parser().CurTok == '(') {
         getNextToken(); // eat '('
-        Val = ParseExpression();
+        Val = Parser().CurTok == TOK_RANGE ? nullptr : ParseExpression();
+        if (Parser().CurTok == TOK_RANGE)
+          Val = ParseRangePatternAfter(std::move(Val));
         if (!Val) return nullptr;
         if (Parser().CurTok != ')') {
           LogErrorAt(Lex().CurLoc, ErrCode::UnclosedDelimiter, "I expected a `)` to close this `matches` pattern.", SLM::ErrorCategory::CONTROL_FLOW);
@@ -1452,6 +1709,67 @@ std::unique_ptr<ExprAST> ParseCompareExpr() {
       OtherLoc);
 }
 
+// The value of a whole-number literal, `5` or `-5`; nothing for any other
+// expression or for one that does not fit an `int`.
+static std::optional<int64_t> literalInt(const ExprAST *E) {
+  bool Negative = false;
+  if (const auto *U = dynamic_cast<const UnaryExprAST *>(E); U && U->getOpcode() == '-') {
+    Negative = true;
+    E = U->getOperand();
+  }
+  const auto *N = dynamic_cast<const NumberExprAST *>(E);
+  if (!N || !N->isInteger() || N->getIntValExact().getSignificantBits() > 63)
+    return std::nullopt;
+  const int64_t V = N->getIntValExact().getExtValue();
+  return Negative ? -V : V;
+}
+
+// `mut a: int[] = 1..100;`: the range gives the array its size, as a literal
+// `[1, 2, 3]` does, so its bounds must be literals: an array's size is part of
+// its type. Sets @p Size and returns the first element, or reports and returns
+// nothing.
+static std::optional<int64_t> SizeArrayFromRange(const FuncCallExprAST &Range,
+                                                 const std::string &Name,
+                                                 SourceLocation At, int &Size) {
+  const auto From = literalInt(Range.getArgs()[0].get());
+  const auto To = literalInt(Range.getArgs()[1].get());
+  if (!From || !To) {
+    LogErrorAt(At, ErrCode::InvalidArraySize,
+               "I cannot tell how many elements `" + Name +
+                   "` has: the bounds of its range are not both written as whole numbers."
+                   "\n  Hint: Write both as numbers, as in `mut " + Name +
+                   ": int[] = 1..100;`. For a length known only when the program runs, "
+                   "use a `List` and `push` in a loop.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  const llvm::APInt Count = llvm::APInt(128, static_cast<uint64_t>(*To), true) -
+                            llvm::APInt(128, static_cast<uint64_t>(*From), true);
+  const std::string Text = std::to_string(*From) + ".." + std::to_string(*To);
+  if (Count.sle(0) || Count.sgt(std::numeric_limits<int>::max())) {
+    LogErrorAt(At, ErrCode::InvalidArraySize,
+               (Count.sle(0) ? "The range `" + Text + "` is empty, and an array needs at least one element."
+                             : "The range `" + Text + "` has too many elements for an array.") +
+                   "\n  Hint: Put the smaller number first. The end is not included: "
+                   "`1..4` is 1, 2, 3.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  const int N = static_cast<int>(Count.getSExtValue());
+  if (Size >= 0 && Size != N) {
+    LogErrorAt(At, ErrCode::ArraySizeMismatch,
+               "`" + Name + "` has " + std::to_string(Size) + " elements and the range `" + Text +
+                   "` has " + std::to_string(N) +
+                   "."
+                   "\n  Hint: Leave the size out and the range sets it: `mut " + Name +
+                   ": int[] = " + Text + ";`. The end is not included.",
+               SLM::ErrorCategory::ARRAY_ERROR);
+    return std::nullopt;
+  }
+  Size = N;
+  return From;
+}
+
 std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
   SourceLocation Loc = Lex().CurLoc;
   getNextToken(); // eat mutable or immutable
@@ -1552,6 +1870,7 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     TypeReprPtr ElemType = AT->element();
 
     std::vector<std::unique_ptr<ExprAST>> InitList;
+    std::optional<int64_t> RangeStart;
     std::unique_ptr<ExprAST> InitExpr = nullptr;
     if (Parser().CurTok == '[') {
       getNextToken(); // eat '['
@@ -1592,9 +1911,15 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
         ArraySize = static_cast<int>(InitList.size());
       }
     } else {
-      InitExpr = ParseExpression();
+      InitExpr = ParseValue();
       if (!InitExpr)
         return nullptr;
+      const auto *Range = dynamic_cast<const FuncCallExprAST *>(InitExpr.get());
+      if (Range && Range->IsRange && AT->sizeParam().empty()) {
+        RangeStart = SizeArrayFromRange(*Range, Name, NameLoc, ArraySize);
+        if (!RangeStart)
+          return nullptr;
+      }
     }
     if (Parser().CurTok != ';') {
       LogErrorAt(MissingSemicolonLoc(), ErrCode::MissingSemicolon, "I expected a `;` after this statement.", SLM::ErrorCategory::SYNTAX_ERROR, MissingSemicolonHints());
@@ -1604,10 +1929,11 @@ std::unique_ptr<ExprAST> ParseLetStatement(bool IsImmutable) {
     auto Decl = std::make_unique<ArrayDeclExprAST>(NameLoc, Name, ElemType, ArraySize, std::move(InitList), std::move(InitExpr), IsImmutable);
     Decl->TypeLoc = TypeLoc;
     Decl->SizeParam = AT->sizeParam();
+    Decl->RangeStart = RangeStart;
     return Decl;
   }
 
-  auto Init = ParseExpression();
+  auto Init = ParseValue();
   if (!Init) return nullptr;
 
   if (Parser().CurTok != ';') {
@@ -1629,7 +1955,7 @@ std::unique_ptr<ExprAST> ParseReturnExpr() {
   if (Parser().CurTok == ';' || Parser().CurTok == '}' || Parser().CurTok == TOK_EOF) {
     return std::make_unique<ReturnExprAST>(RetLoc, nullptr);
   }
-  auto Val = ParseExpression();
+  auto Val = ParseValue();
   if (!Val)
     return nullptr;
   return std::make_unique<ReturnExprAST>(RetLoc, std::move(Val));

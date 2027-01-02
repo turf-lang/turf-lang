@@ -1,0 +1,16 @@
+// EXPECT-DIAG: E209
+// EXPECT-DIAG: `for` cannot walk a `Shelf`: it has no `get(i: int)` method.
+struct Shelf {
+    books: int
+}
+
+fn Shelf.length(): int {
+    return self.books;
+}
+
+fn main(): int {
+    mut s: Shelf = Shelf::default();
+    for book in s {
+    }
+    return 0;
+}

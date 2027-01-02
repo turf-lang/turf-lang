@@ -1,0 +1,5 @@
+// EXPECT-DIAG: E110
+// The second statement of the loop's body takes the body's own `}` with it. The
+// parser goes on after the block instead of waiting for a `}` that is gone.
+for i in 0..2 { extern from } "LLVM" fn :(m:{{}}int = t = s::default();
+    sb.reserve(strlen{{}}(s) * n);

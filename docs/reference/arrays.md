@@ -87,6 +87,30 @@ literal of any other length (`E003`). An empty literal has no size to give
 instead (`mut v: int[] = arr;`, `= arr[1..]`), a `T[]` is not sized by anything:
 it is a [view](#a-slice-shares-the-array-it-views).
 
+### Filling an array from a range
+
+A range sizes and fills an `int` array the same way:
+
+```turflang
+import io;
+
+fn main(): int {
+    mut a: int[] = 1..100;      // int[99]: 1, 2, ... 99
+    immut b: int[5] = -2..3;    // -2, -1, 0, 1, 2
+    a[0] = 7;
+    io::printline(a.length());
+    io::printline(a[98] + b[0]);
+    return 0;
+}
+```
+
+```text
+99
+97
+```
+
+The end is not included. Both bounds are written as whole numbers, because the size of an array is part of its type: `0..n` is `E123`, and so is an empty range such as `5..1`. A written size must match the range (`E003`), and the elements must be `int`s (`E004`). Without `int[]`, `mut a = 1..100;` is [a range](control_flow.md#ranges-as-values), not an array.
+
 ### Multidimensional arrays
 
 Nest the size suffix for more dimensions: `int[2][3]` is 2 rows of 3 columns.
@@ -404,8 +428,8 @@ fn main(): int {
 A `T[]` is only safe for as long as the array it points into exists. That holds
 inside one function, so a `T[]` may be a function parameter's type or a
 **local variable's** type (a view, see [Range slicing](#range-slicing-arrab)).
-A slice can never leave its function. Everywhere that could keep it longer
-is `E140`: a struct field or error payload, a return type, an inner dimension
+A `T[]` can never leave its function; a [`Slice<T>`](#keeping-a-view-slicet)
+can. Everywhere that could keep a `T[]` longer is `E140`: a struct field or error payload, a return type, an inner dimension
 (`int[3][]`, also for a local `int[2][]`), behind `&` or `*`, a generic type
 argument (`List<int[]>`), a function type (`fn(int[]): int`), a cast target, an
 `extern fn` signature (C has no matching type; take a `T*` and a length), and a
@@ -530,7 +554,8 @@ fn main(): int {
 #### What can't be sliced, and what a slice can't become
 
 Only arrays can be sliced. A `string` (use `strings::substring(s, start, end)`),
-a `List<T>`, a number or a struct is `E142`.
+a number or a struct is `E142`, and so is a `List<T>`, which has
+[`l.slice(a, b)`](stdlib/collections.md#listslicestart-int-end-int-slicet) instead.
 
 A `T[]` cannot become a `T[N]`, because its length is only known at run time:
 `mut b: int[3] = view;` is `E003`, and passing a slice to an `int[3]` parameter
@@ -572,14 +597,94 @@ Because the copy is not a view, an `immut` source is fine: `mut c = fixed.copy()
 is not `E144`, and `fill(fixed.copy(), 0)` is not `E141` (the writes land in the
 copy). The result can be indexed, sliced, used in a for-each, asked for
 `.length()`, copied again, and passed to a `T[]` parameter. An empty slice copies
-to an empty array (`a[i..i].copy()`). Like any `T[]` it is a local-only value: it
-cannot be returned or stored in a struct (`E140`), and it cannot initialize a
-`T[N]` (`E003`).
+to an empty array (`a[i..i].copy()`). It cannot initialize a `T[N]` (`E003`). Its
+elements outlive the function, so it can be returned or stored as a
+[`Slice<T>`](#keeping-a-view-slicet).
 
 `copy()` takes no arguments (`a.copy(1)` is `E131`), and `length()` and `copy()`
 are the only methods an array has (`a.reverse()` is `E131`). Strings and
 `List<T>` have no `copy()` in this sense; a `List` has its own
 [`List.copy()`](stdlib/collections.md#listcopy-listt).
+
+### Keeping a view: `Slice<T>`
+
+A `T[]` borrows an array for one call. A `Slice<T>` is a view you can keep: in a
+struct field, a return type, a `List`, a lambda. It is a pointer and a length,
+and it works like a `T[]`: index it, slice it, loop over it, ask for its
+`length()`, `copy()` it.
+
+```turflang
+import list::List;
+
+struct Line {
+    number: int,
+    fields: Slice<int>
+}
+
+fn tail(fields: Slice<int>): Slice<int> {
+    return fields[1..];
+}
+
+fn total(xs: int[]): int {
+    mut sum: int = 0;
+    for x in xs {
+        sum += x;
+    }
+    return sum;
+}
+
+fn main(): int {
+    mut row: int[4] = [10, 20, 30, 40];
+
+    mut line: Line = Line::default();
+    line.fields = tail(row.copy());
+
+    printline(line.fields.length());   // 3
+    printline(total(line.fields));     // 90: a Slice<int> is an int[] argument
+    return 0;
+}
+```
+
+A `Slice<T>` never points at memory that is gone, because it is only made from
+memory on the GC heap:
+
+- `arr.copy()`, for any array;
+- `l.slice(a, b)`, a view of a `List`'s elements;
+- part of another slice, `s[a..b]`.
+
+An array itself may be in a function's own storage, so an array or a `T[]` is
+not accepted where a `Slice<T>` is wanted. Write the copy:
+
+<!-- doc-example: fails E064 -->
+```turflang
+fn make(): Slice<int> {
+    mut a: int[3] = [1, 2, 3];
+    return a[1..];              // E064: write `return a[1..].copy();`
+}
+
+fn main(): int {
+    return make()[0];
+}
+```
+
+The other way needs nothing: a `T[]` parameter takes a `Slice<T>`. So write
+`T[]` for a parameter you only read or write during the call, and `Slice<T>` for
+one you keep.
+
+- Assigning or passing a slice shares its elements, as slicing an array does.
+- The collector keeps the whole block alive for as long as a slice points into
+  it, so a small slice of a large copy keeps all of it. A slice that starts one
+  past the end (`s[s.length()..]`) is empty, and keeps nothing alive.
+- The default is an empty slice, so a struct with a `Slice<T>` field has a
+  `default()`.
+- `mut c = arr.copy();` declares a `T[]` that can become a `Slice<T>`. If the
+  function later points `c` at another array (`c = other[1..];`), it is a plain
+  `T[]`. Write `mut c: Slice<int> = arr.copy();` to say which you mean.
+- A `Slice<&T>` cannot hold a reference into the function that returns or stores
+  it (`E086`), as for [arrays of references](#arrays-of-references-tn).
+- A `string` has no slice: its text ends at a NUL byte, which part of a string
+  does not have. Use `strings::substring`.
+- A program's own type named `Slice` takes the place of this one.
 
 ## Iterating with `for`
 
@@ -619,9 +724,8 @@ fn main(): int {
 
 The loop variable is a copy of the element: assigning to it, or to a field of a
 struct element, does not change the array. Write through the index instead
-(`a[i] = ...`). A `List<T>`, a map, a struct or a scalar cannot be iterated with
-for-each (`E005`, "I cannot use for-each on the type `list::List<int>`, which is not an array or a string"); iterate a list by index with a
-range `for` and `l[i]`.
+(`a[i] = ...`). For-each also walks strings, collections and types of your own;
+see [Control flow](control_flow.md#collections-and-types-of-your-own).
 
 ## Arrays of references: `(&T)[N]`
 
@@ -734,7 +838,8 @@ fn main(): int {
 ```
 
 A `T[]` slice cannot itself escape: it is only a parameter or local type
-(`E140` anywhere else, see [Where `T[]` may appear](#where-t-may-appear)).
+(`E140` anywhere else, see [Where `T[]` may appear](#where-t-may-appear)). Return a
+[`Slice<T>`](#keeping-a-view-slicet) for a length known only at run time.
 
 A generic function can take or return a `T[N]` of any length by declaring `N`
 as a [size parameter](generics_and_operators.md#size-parameters):

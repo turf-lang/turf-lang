@@ -28,6 +28,8 @@
 #include "sema/Types.h"           // RankedSuggestions
 
 #include <memory>
+#include <set>
+#include <optional>
 #include <unordered_set>
 
 
@@ -301,7 +303,7 @@ std::string Resolver::visibleTypeKind(const std::string &Name) const {
     return "";
   if (SymTable_.isKnownStruct(*Identity))
     return "struct";
-  if (SymTable_.isEnumName(*Identity))
+  if (SymTable_.isEnumName(*Identity) || SymTable_.lookupPayloadEnum(*Identity))
     return "enum";
   if (SymTable_.isErrorTypeName(*Identity))
     return "error type";
@@ -489,7 +491,7 @@ void Resolver::resolveArmPattern(
     // placeholder until TypeChecker::visitCompare() writes the field's real
     // one in -- the contract ForEachExprAST's loop variable already uses.
     ResolverSourceLocation Loc{B->getLoc().Line, B->getLoc().Col};
-    sem::setResolvedVar(*B, SymTable_.declareVariable(B->getName(), TurfInt(), Loc,
+    sem::setResolvedVar(*B, SymTable_.declareVariable(B->getName(), TurfGuess(), Loc,
                                                 /*IsImmutable=*/true));
     ArmNames[B->getName()] = sem::resolvedVar(*B);
     Arm.Bindings.push_back(sem::resolvedVar(*B));
@@ -517,6 +519,7 @@ void Resolver::resolveArmPattern(
         continue;
       }
       SeenFields.push_back(F.Name);
+      normalizeHeaderPattern(F.Sub);
       resolveArmPattern(F.Sub.get(), Arm, ArmNames, HeaderNames);
     }
     return;
@@ -532,8 +535,50 @@ void Resolver::resolveArmPattern(
       sem::setTagOperand(*Head, true);
       visitChild(Head);
     }
-    for (auto &Sub : EV->getSubsMut())
+    for (auto &Sub : EV->getSubsMut()) {
+      normalizeHeaderPattern(Sub);
       resolveArmPattern(Sub.get(), Arm, ArmNames, HeaderNames);
+    }
+    return;
+  }
+
+  if (auto *R = dynamic_cast<RangePatternExprAST *>(Pat)) {
+    visitChild(R->getLow());
+    visitChild(R->getHigh());
+    return;
+  }
+
+  // `a | b`: each alternative starts from the names bound so far, and all of
+  // them have to add the same ones, since the arm's body reads one symbol per
+  // name whichever matched.
+  if (auto *Or = dynamic_cast<OrPatternExprAST *>(Pat)) {
+    const std::vector<std::string> Before = HeaderNames;
+    std::optional<std::set<std::string>> Bound;
+    for (auto &A : Or->getAlternativesMut()) {
+      std::vector<std::string> Names = Before;
+      normalizeHeaderPattern(A);
+      resolveArmPattern(A.get(), Arm, ArmNames, Names);
+      std::set<std::string> Added(Names.begin() + Before.size(), Names.end());
+      if (!Bound) {
+        Bound = Added;
+        HeaderNames = Names;
+      } else if (*Bound != Added) {
+        std::string Differs;
+        for (const auto &N : *Bound)
+          if (!Added.count(N))
+            Differs = N;
+        for (const auto &N : Added)
+          if (!Bound->count(N))
+            Differs = N;
+        InvalidPatternError(
+            Or->getLoc(),
+            "The alternatives of this pattern do not all bind `" + Differs + "`.",
+            "Bind the same names in every alternative, or write `_` where the value "
+            "is not needed.")
+            .raise();
+        return;
+      }
+    }
     return;
   }
 
@@ -553,22 +598,31 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (!Head)
       return;
     resolveScopeLeftType(*Head, Head->getLeftLoc());
-    if (SymTable_.isErrorTypeName(sem::leftName(*Head)))
+    if (SymTable_.isVariantTypeName(sem::leftName(*Head)))
       return;
 
     std::vector<std::unique_ptr<ExprAST>> Args;
     for (auto &Sub : EV->getSubsMut()) {
       if (auto *B = dynamic_cast<BindingPatternExprAST *>(Sub.get())) {
         Args.push_back(std::make_unique<VariableExprAST>(B->getLoc(), B->getName()));
-      } else if (dynamic_cast<WildcardPatternExprAST *>(Sub.get()) ||
+        continue;
+      }
+      if (auto *Or = dynamic_cast<OrPatternExprAST *>(Sub.get()))
+        if (auto Value = Or->takeAsArgument()) {
+          Args.push_back(std::move(Value));
+          continue;
+        }
+      if (dynamic_cast<WildcardPatternExprAST *>(Sub.get()) ||
+                 dynamic_cast<OrPatternExprAST *>(Sub.get()) ||
+                 dynamic_cast<RangePatternExprAST *>(Sub.get()) ||
                  dynamic_cast<StructPatternExprAST *>(Sub.get()) ||
                  dynamic_cast<ErrorVariantPatternExprAST *>(Sub.get())) {
         InvalidPatternError(
             EV->getLoc(),
             "I cannot destructure `" + sem::leftName(*Head) + "::" + Head->getRightName() +
-                "(...)`, because it is not an error variant.",
+                "(...)`, because it is not a variant with fields.",
             "Pass plain arguments if `" + Head->getRightName() + "` is a function, "
-            "or check the type's name if you meant an error.")
+            "or check the type's name if you meant an error or an enum.")
             .raise();
         return;
       } else {
@@ -578,8 +632,8 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
     if (EV->hasRest()) {
       InvalidPatternError(
           EV->getRestLoc(), "I cannot use `..` here, because `" + sem::leftName(*Head) +
-              "` is not an error type.",
-          "Remove the `..`, or use an error type's variant.")
+              "` has no variants with fields.",
+          "Remove the `..`, or use a variant of an error type or an enum.")
           .raise();
       return;
     }
@@ -593,7 +647,7 @@ void Resolver::normalizeHeaderPattern(std::unique_ptr<ExprAST> &Slot) {
   // `E::V(..)` -- is the TypeChecker's rule, which knows the variant.)
   if (auto *SA = dynamic_cast<ScopeAccessExprAST *>(Slot.get())) {
     resolveScopeLeftType(*SA, SA->getLeftLoc());
-    if (!SymTable_.isErrorTypeName(sem::leftName(*SA)))
+    if (!SymTable_.isVariantTypeName(sem::leftName(*SA)))
       return;
     SourceLocation Loc = SA->getLoc();
     Slot = std::make_unique<ErrorVariantPatternExprAST>(

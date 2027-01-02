@@ -1,0 +1,69 @@
+// A function value written inside a `compile_error` test belongs to the test, in
+// every phase (#427). An error of the type checker in one stopped the whole build
+// with an internal error, and one of the resolver left out the other tests of the
+// file. The two plain tests at the end must still run.
+import test;
+
+struct P { v: int, next: &?P }
+
+@test(compile_error, E041, "nope")
+fn rejects_unknown_name(): void {
+    immut f = fn(): int { return nope(); };
+}
+
+@test(compile_error, E066, "")
+fn rejects_wrong_type(): void {
+    immut f = fn(): int {
+        mut x: int = "a";
+        return x;
+    };
+}
+
+@test(compile_error, E129, "leaves out a type")
+fn rejects_return_type_left_out(): void {
+    immut f = fn(x: int) {
+        mut y: int = "a";
+        return x;
+    };
+}
+
+@test(compile_error, E066, "")
+fn rejects_wrong_type_in_a_nested_function_value(): void {
+    immut f = fn(): int {
+        immut g = fn(): int {
+            mut x: int = "a";
+            return x;
+        };
+        return g();
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `q`")
+fn rejects_deferred_read_of_a_null(): void {
+    immut f = fn(p: &?P): !int {
+        mut q: &?P = p;
+        if q == null {
+            return 0;
+        }
+        defer q.v;
+        q = p;
+        return 1;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_read_of_a_null(): void {
+    immut f = fn(p: &?P): int { return p.v; };
+}
+
+@test
+fn runs_after_the_rejected_ones(): void {
+    immut twice = fn(x: int): int { return x * 2; };
+    test::assert(twice(4) == 8);
+}
+
+@test
+fn builds_a_list(): void {
+    immut words: string[2] = ["a", "b"];
+    test::assert(words[1] == "b");
+}

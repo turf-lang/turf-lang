@@ -421,6 +421,7 @@ add_library(turfcore STATIC
   src/tooling/AnalysisFacade.cpp
   src/sema/Builtins.cpp
   src/analysis/CFG.cpp
+  src/analysis/CFGExpr.cpp
   src/codegen/CodegenCore.cpp
   src/codegen/CodegenExpr.cpp
   src/codegen/CodegenVar.cpp
@@ -460,6 +461,7 @@ add_library(turfcore STATIC
   src/resolve/ResolverDecl.cpp
   src/resolve/ResolverCall.cpp
   src/resolve/ResolverTypeIdentity.cpp
+  src/resolve/ResolverErrorSet.cpp
   src/resolve/ResolverVisibility.cpp
   src/resolve/SymbolTable.cpp
   src/sema/TypeCheckerCore.cpp
@@ -469,6 +471,9 @@ add_library(turfcore STATIC
   src/sema/TypeCheckerCall.cpp
   src/sema/TypeCheckerVisibility.cpp
   src/sema/TypeCheckerPattern.cpp
+  src/sema/TypeCheckerErrorSet.cpp
+  src/sema/PatternCoverage.cpp
+  src/sema/TypeCheckerLambda.cpp
   src/sema/TypeCheckerSlice.cpp
   src/sema/SemanticModel.cpp
   src/sema/Types.cpp
@@ -611,6 +616,7 @@ add_library(turfrt STATIC
   runtime/turfrt_abi.c
   runtime/turfrt_alloc.c
   runtime/turfrt_convert.c
+  runtime/turfrt_error.c
   runtime/turfrt_gc.c
   runtime/turfrt_net.c
   runtime/turfrt_panic.c
@@ -657,6 +663,7 @@ if(TURF_RT_SANITIZE)
     runtime/turfrt_abi.c
     runtime/turfrt_alloc.c
     runtime/turfrt_convert.c
+    runtime/turfrt_error.c
     runtime/turfrt_gc.c
     runtime/turfrt_net.c
     runtime/turfrt_panic.c

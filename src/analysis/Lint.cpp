@@ -110,6 +110,7 @@ public:
   void visitBreak(BreakExprAST &) override { Found = true; }
   void visitContinue(ContinueExprAST &) override { Found = true; }
   void visitReturn(ReturnExprAST &) override { Found = true; }
+  void visitTry(TryExprAST &) override { Found = true; } // leaves when it fails
 };
 
 static bool ContainsLoopExit(const ExprAST *E) {
@@ -247,6 +248,17 @@ static bool MayModifyVariable(const ExprAST *E, const std::string &VarName) {
         return true;
     }
     return MayModifyVariable(If->getElseBody(), VarName);
+  }
+  if (auto *Cmp = dynamic_cast<const CompareExprAST *>(E)) {
+    for (const auto &Arm : Cmp->getArms()) {
+      for (const auto &G : Arm.Guards)
+        if (MayModifyVariable(G.get(), VarName))
+          return true;
+      if (MayModifyVariable(Arm.Body.get(), VarName))
+        return true;
+    }
+    return MayModifyVariable(Cmp->getSubject(), VarName) ||
+           MayModifyVariable(Cmp->getOtherBody(), VarName);
   }
   if (auto *W = dynamic_cast<const WhileExprAST *>(E)) {
     return MayModifyVariable(W->getCond(), VarName) ||

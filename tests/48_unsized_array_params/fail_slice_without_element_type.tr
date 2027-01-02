@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E138
+// EXPECT-DIAG: `Slice` is generic, so I need type arguments here.
+fn escapes(s: Slice): void {
+    s.length();
+}
+
+fn main(): int { return 0; }

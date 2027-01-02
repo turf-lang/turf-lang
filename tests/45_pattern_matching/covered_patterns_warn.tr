@@ -1,0 +1,19 @@
+// EXPECT-DIAG: E094
+// EXPECT-DIAG: This pattern can never match
+// The ranges above it match every value `5..15` does, though neither does alone.
+fn main(): int {
+    mut n: int = 3;
+    mut r: int = 0;
+    compare n {
+        matches 0..10:
+        r = 1;
+        done
+        matches 10..20:
+        r = 2;
+        done
+        matches 5..15:
+        r = 3;
+        done
+    }
+    return r - 1;
+}

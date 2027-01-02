@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E103
+// EXPECT-DIAG: I expected a `,` between the arms of this `compare`.
+fn main(): int {
+    mut n: int = 1;
+    n = compare n { 1 => 2 _ => 3 };
+    return n;
+}

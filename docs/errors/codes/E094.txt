@@ -19,3 +19,7 @@ the catch-all.
 A guarded header doesn't count as a catch-all, because its guard may be false.
 A duplicate value pattern (`matches 1:` twice) is a different and still
 hard error: see E133.
+
+The same warning covers a header that the ones above it leave nothing for,
+though none of them matches everything alone: `matches 5:` after
+`matches 0..10:`.

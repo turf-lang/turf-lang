@@ -1,0 +1,12 @@
+// EXPECT-DIAG: E067
+// EXPECT-DIAG: `List.map` uses what this lambda returns
+// LG-5 (#401, FREEZE F-FN-7): `map` needs a value to store.
+
+import list::List;
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    immut d = l.map(fn(x) { printline(x); });
+    return 0;
+}

@@ -1,0 +1,102 @@
+// Checks that hold on one path only, and were trusted on another (#421): the right
+// side of `&&` after its statement, a `recover` block entered after the call it
+// wraps, and a `break` or `continue` out of a `recover` block in a condition.
+struct P { v: int, next: &?P }
+error E { Bad }
+fn yes(): bool { return true; }
+fn fail(): !int { return E::Bad; }
+fn cut(p: &P): !int { p.next = null; return E::Bad; }
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_condition_as_a_statement(): void {
+    immut f = fn(p: &?P): int {
+        p != null && yes();
+        return p.v;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p.next`")
+fn rejects_call_that_clears_the_field(): void {
+    immut f = fn(p: &P): int {
+        if p.next != null {
+            return cut(p) recover run {
+                return p.next.v;
+            };
+        }
+        return 0;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_break_in_a_condition(): void {
+    immut f = fn(q: &P): int {
+        mut p: &?P = q;
+        for i in 0..3 {
+            if (fail() recover run { p = null; break; }) > 0 {
+                yes();
+            }
+        }
+        return p.v;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_continue_in_a_condition(): void {
+    immut f = fn(q: &P): int {
+        mut p: &?P = q;
+        mut t: int = 0;
+        for i in 0..3 {
+            t += p.v;
+            if (fail() recover run { p = null; continue; }) > 0 {
+                t++;
+            }
+        }
+        return t;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_break_out_of_while_true(): void {
+    immut f = fn(q: &P): int {
+        mut p: &?P = q;
+        while true {
+            if (fail() recover run { p = null; break; }) > 0 {
+                yes();
+            }
+        }
+        return p.v;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_break_from_a_nested_handler(): void {
+    immut f = fn(q: &P): int {
+        mut p: &?P = q;
+        for i in 0..3 {
+            if (fail() recover run {
+                if (fail() recover run { p = null; break; }) > 0 {
+                    yes();
+                }
+                return 0;
+            }) > 0 {
+                yes();
+            }
+        }
+        return p.v;
+    };
+}
+
+@test(compile_error, E081, "the field `v` of `p`")
+fn rejects_defer_run_by_the_break(): void {
+    immut f = fn(q: &P, r: &?P): int {
+        mut p: &?P = q;
+        while true {
+            defer p = r;
+            if (fail() recover run { break; }) > 0 {
+                return 1;
+            }
+            return 0;
+        }
+        return p.v;
+    };
+}

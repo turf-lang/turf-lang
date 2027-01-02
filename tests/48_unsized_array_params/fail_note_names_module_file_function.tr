@@ -1,0 +1,9 @@
+// EXPECT-DIAG: E141
+// EXPECT-DIAG: `blank` changes its parameter `xs` · array_writer_module.tr:13:
+import array_writer_module;
+
+fn main(): int {
+    immut a: int[3] = [1, 2, 3];
+    array_writer_module::blank(a);
+    return 0;
+}

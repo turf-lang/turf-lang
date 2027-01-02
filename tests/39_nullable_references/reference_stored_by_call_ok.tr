@@ -1,0 +1,133 @@
+// A reference a function stores may be the caller's, or on the heap. One to a
+// local may be stored in an object that is gone, or no longer holds it, when
+// the function returns.
+import io;
+import list::List;
+
+struct Item { v: int }
+struct Holder { item: &?Item, other: &?Item }
+struct Pair { left: &?Item, right: &?Item }
+struct Node { v: int, next: &?Node }
+struct Shelf { items: List<&Item> }
+
+fn store(h: &Holder, r: &Item): void { h.item = r; }
+fn reset(h: &Holder): void { h.item = null; }
+fn copy_left(h: &Holder, p: Pair): void { h.item = p.left; }
+fn Shelf.add(r: &Item): void { self.items.push(r); }
+fn append(head: &Node, n: &Node): void {
+    mut cur: &Node = head;
+    mut next: &?Node = cur.next;
+    while next != null {
+        cur = next;
+        next = cur.next;
+    }
+    cur.next = n;
+}
+
+// Stores and takes back before it returns.
+fn borrow(h: &Holder, r: &Item): int {
+    h.item = r;
+    immut seen: int = value(h);
+    h.item = null;
+    return seen;
+}
+// Copies the item; nothing is stored.
+fn copy_value(h: &Holder, r: &Item): void { h.item = heap(item(r.v)); }
+
+fn value(h: &Holder): int {
+    mut i: &?Item = h.item;
+    if i != null {
+        return i.v;
+    }
+    return 0;
+}
+
+fn item(v: int): Item {
+    mut i: Item = Item::default();
+    i.v = v;
+    return i;
+}
+
+fn from_heap(h: &Holder): void { store(h, heap(item(1))); }
+fn from_caller(h: &Holder, r: &Item): void { store(h, r); }
+fn borrowed(h: &Holder): int {
+    mut a: Item = item(3);
+    return borrow(h, &a);
+}
+fn copied(h: &Holder): void {
+    mut a: Item = item(4);
+    copy_value(h, &a);
+}
+// Only the field that is not a local's is stored.
+fn other_field(h: &Holder): void {
+    mut a: Item = item(5);
+    mut p: Pair = Pair::default();
+    p.right = &a;
+    p.left = heap(item(6));
+    copy_left(h, p);
+}
+fn local_struct(): int {
+    mut a: Item = item(7);
+    mut h: Holder = Holder::default();
+    store(&h, &a);
+    return value(&h);
+}
+fn local_heap_object(): int {
+    mut a: Item = item(8);
+    mut h: &Holder = heap(Holder::default());
+    store(h, &a);
+    return value(h);
+}
+fn replaced(): &Holder {
+    mut a: Item = item(9);
+    mut h: &Holder = heap(Holder::default());
+    store(h, &a);
+    h.item = heap(item(10));
+    return h;
+}
+fn cleared(): Holder {
+    mut a: Item = item(11);
+    mut h: Holder = Holder::default();
+    store(&h, &a);
+    reset(&h);
+    return h;
+}
+fn local_list(): int {
+    mut last: Node = Node::default();
+    last.v = 12;
+    mut head: Node = Node::default();
+    append(&head, &last);
+    mut n: &?Node = head.next;
+    if n != null {
+        return n.v;
+    }
+    return 0;
+}
+fn local_shelf(): int {
+    mut a: Item = item(13);
+    mut s: Shelf = Shelf::default();
+    s.add(&a);
+    return s.items.get(0).v;
+}
+
+fn main(): int {
+    mut h: Holder = Holder::default();
+    from_heap(&h);
+    io::printline(value(&h));
+    mut two: Item = item(2);
+    from_caller(&h, &two);
+    io::printline(value(&h));
+    io::printline(borrowed(&h));
+    copied(&h);
+    io::printline(value(&h));
+    other_field(&h);
+    io::printline(value(&h));
+    io::printline(local_struct());
+    io::printline(local_heap_object());
+    io::printline(value(replaced()));
+    mut c: Holder = cleared();
+    io::printline(value(&c));
+    io::printline(local_list());
+    io::printline(local_shelf());
+    return 0;
+}

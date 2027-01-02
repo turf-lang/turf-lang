@@ -521,6 +521,8 @@ enum Token {
                        ///< FOLLOWED by anything) is an ordinary TOK_IDENTIFIER.
   TOK_TRY = -108, ///< `try` keyword -- prefix error propagation, `try f()` (LEC-004,
                   ///< FREEZE.md §6.18 / F-ERR-1). Reserved: no identifier may be spelled `try`.
+  TOK_FAT_ARROW = -109, ///< `=>` token -- between the pattern and the value of an arm of a
+                        ///< `compare` used as an expression (F-14, FREEZE.md §6.17).
   TOK_CALLER_LOCATION = -105
                         ///< `caller_location` keyword — a bare, non-callable expression of type
                         ///< `string`, legal only inside a function declared `@caller_location`
@@ -552,6 +554,11 @@ int peekToken(size_t N);
 /// If a lexed-ahead token is waiting, make it the current token (its kind in
 /// `Tok`, its text and location in Lex()) and return true.
 bool takeLookaheadToken(int &Tok);
+/// The current token (whose kind is @p CurTok) and the @p N after it, to be
+/// read a second time: rewindTokens(), called when the last of them is the
+/// current one, puts the first back and the rest in the lookahead.
+std::vector<LexedToken> copyTokens(int CurTok, size_t N);
+void rewindTokens(const std::vector<LexedToken> &Tokens);
 // `Category` is the ground-truth SLM::ErrorCategory for this diagnostic,
 // same role as TurfError::Category_ (Errors.h) plays for a typed error --
 // LogErrorAt() is the untyped path (no TurfError subclass instance exists to
@@ -624,6 +631,7 @@ inline std::string OpToDisplayString(int Op) {
     case TOK_RSHIFT_ASSIGN: return ">>=";
     case TOK_POWER_ASSIGN: return "**=";
     case TOK_ARROW: return "->";
+    case TOK_FAT_ARROW: return "=>";
     default:
       if (Op >= 0 && Op <= 127 && isprint(Op))
         return std::string(1, static_cast<char>(Op));

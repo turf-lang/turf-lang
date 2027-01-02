@@ -124,9 +124,9 @@ if ($c.Rc -eq 0) {
   Test-Desc 'Plain' 16 2 '0'
   # WithPointer { p: Plain (16B), tag: string (8B @16, a pointer) } -- bit 2 => 4.
   Test-Desc 'WithPointer' 24 3 '4'
-  # ListHeader<int> { data: T* @0, len @8, cap @16 } -- bit 0 => 1; List<int> is
+  # ListHeader<int> { data: T* @0, len @8, cap @16, viewed @24 } -- bit 0 => 1; List<int> is
   # one `h: &ListHeader<int>` pointer (LEC-009). Module-owned names (FDN-003).
-  Test-Desc 'list.ListHeader_gen1_int' 24 3 '1'
+  Test-Desc 'list.ListHeader_gen1_int' 32 4 '1'
   Test-Desc 'list.List_gen1_int' 8 1 '1'
   # OVH-001: Big70 -- word 70 falls in the SECOND bitmap word at bit 6 => 64.
   Test-Desc 'Big70' 568 71 '0,64'
@@ -273,6 +273,34 @@ if ($c.Rc -eq 0) {
 # --- 7 ---------------------------------------------------------------------------------
 Write-Heading '7. a SIGBUS is reported like a SIGSEGV, not a bare crash'
 Write-Skip 'no SIGBUS on Windows; a bad access to a mapped page raises EXCEPTION_IN_PAGE_ERROR, which the vectored handler reports as an access violation (covered by the stack-overflow check above and tests/)'
+
+# --- 8 ---------------------------------------------------------------------------------
+Write-Heading '8. an error that main returns is reported, and the exit status is right'
+function Test-Main([string]$Name, [int]$Status, [string]$Report, [string]$Source) {
+  $src = Join-Path $work "$Name.tr"
+  Write-TextFile $src $Source
+  foreach ($level in @('-O0', '-O2')) {
+    $exe = Join-Path $work "$Name.exe"
+    $c = Invoke-Turfc -ArgList @($src, $level, '-o', $exe)
+    if ($c.Rc -ne 0) { Write-Fail "$Name $level failed to compile"; Write-Indented (Join-Output $c); continue }
+    $r = Invoke-Proc -File $exe -TimeoutSec 30
+    if ($r.Rc -eq $Status -and $r.Err.Replace("`r", '').TrimEnd("`n") -ceq $Report) {
+      Write-Pass "$Name $level`: exit $Status, stderr as expected"
+    } else {
+      Write-Fail "$Name $level`: expected exit $Status and '$Report', got exit $($r.Rc):"
+      Write-Indented $r.Err
+    }
+  }
+}
+Test-Main 'main_value' 7 '' "fn main(): !int { return 7; }`n"
+Test-Main 'main_void' 0 '' "fn main(): !void { return; }`n"
+Test-Main 'main_error' 1 'error: E::Bad' "error E { Bad }`nfn main(): !void { return E::Bad; }`n"
+Test-Main 'main_try' 1 "error: no such file`n  returned from main at $(Join-Path $work 'main_try.tr'):3" "error E { Bad(n: int) }`nfn a(): !int { return E::Bad(1, `"no such file`"); }`nfn main(): !int { return try a(); }`n"
+$at = Join-Path $work 'main_trace.tr'
+Test-Main 'main_trace' 1 "error: E::First`n  returned from second at ${at}:3`n  returned from P.go   at ${at}:5`n  returned from main   at ${at}:6" "error E { First }`nfn first(): !int { return E::First; }`nfn second(): !int { return try first(); }`nstruct P { x: int }`nfn P.go(): !int { return try second(); }`nfn main(): !int { immut p: P = P::default(); defer second() recover produce 0; return try p.go(); }`n"
+$at = Join-Path $work 'main_limit.tr'
+$steps = "`n  returned from down at ${at}:2" * 31
+Test-Main 'main_limit' 1 "error: E::Bad`n  (12 earlier steps not shown)$steps`n  returned from main at ${at}:3" "error E { Bad }`nfn down(n: int): !int { if n == 0 { return E::Bad; } return try down(n - 1); }`nfn main(): !int { return try down(43); }`n"
 
 if ($script:Failed -eq 0) { Write-Host ''; Write-Host 'All runtime smoke checks passed.' -ForegroundColor Green }
 Complete-Smoke

@@ -1,0 +1,12 @@
+tests/04_control_flow/fail_for_over_type_without_get.tr (1 error)
+
+● `for` cannot walk a `Shelf`: it has no `get(i: int)` method.
+  error [E209] type cannot be walked by for · tests/04_control_flow/fail_for_over_type_without_get.tr:13:17
+
+  13 │     for book in s {
+     │                 ━ `for` cannot walk this
+
+  Hint: Give the type both methods `for` calls: `length(): int`, and `get(i: int)` returning the element at position `i`.
+
+  More: turf explain E209
+

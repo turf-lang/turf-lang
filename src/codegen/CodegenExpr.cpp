@@ -290,8 +290,7 @@ Value *BinaryExprAST::codegen() {
     // no separate exclusion needed (see §8 SEM-002's own "Generic
     // interactions" note on why this group must not touch that case).
   // OPT-002 / NM-2: provenNoOverflow() (AnalysisFacts) holds the nodes
-  // ValueRangePass::markElidableChecks() (ValueRange.cpp) proved BEFORE
-  // Body->codegen() runs: the operands' ranges on every path reaching this
+  // ValueRangePass (ValueRange.cpp) proved before the body is generated: the operands' ranges on every path reaching this
   // node keep the exact checked result representable -- so `nsw` is sound here
   // specifically BECAUSE the trap was already proved unreachable (F-OPT-2,
   // §17.3), never attached speculatively.

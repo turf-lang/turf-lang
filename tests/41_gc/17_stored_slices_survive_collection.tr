@@ -1,0 +1,40 @@
+// A stored `Slice<T>` keeps the block it points into alive, though it points
+// inside it, in a field, a list of slices and a lambda's captures. Growing a
+// list that has been sliced must leave the old buffer alone.
+import test;
+import list::List;
+
+struct Node { name: string, part: Slice<string> }
+
+fn names(k: int): Slice<string> {
+    mut a: string[3] = ["a" + (k to string), "b" + (k to string), "c" + (k to string)];
+    return a.copy()[1..];
+}
+fn churn(): void {
+    mut n: int = 0;
+    for i in 0..2000 { n += names(i).length(); }
+    test::assert(n == 4000, "junk");
+}
+
+fn main(): int {
+    mut nodes: List<Node> = List<Node>::default();
+    mut parts: List<Slice<string>> = List<Slice<string>>::default();
+    for i in 0..50 {
+        mut n: Node = Node::default();
+        n.part = names(i);
+        nodes.push(n);
+        parts.push(names(i)[1..]);
+    }
+    mut held: Slice<string> = names(7);
+    mut get: fn(): string = fn(): string { return held[1]; };
+    mut words: List<string> = List<string>::default();
+    for i in 0..8 { words.push("w" + (i to string)); }
+    mut view: Slice<string> = words.slice(2, 5);
+    for i in 0..200 { words.push("x" + (i to string)); }
+    churn();
+    test::assert(nodes[49].part[0] == "b49" && nodes[0].part[1] == "c0", "in a field");
+    test::assert(parts[30][0] == "c30", "in a list");
+    test::assert(get() == "c7", "in a capture");
+    test::assert(view[0] == "w2" && view[2] == "w4", "over a list that has grown");
+    return 0;
+}

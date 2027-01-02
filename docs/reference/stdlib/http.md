@@ -133,7 +133,9 @@ A table from exact path to handler, and the loop that serves it. Create one with
 (`mut app: http::Server;`) is E008. The fields are private; `get`, `has_route`,
 `get_route` and `listen` are the interface.
 
-A handler is any function of type `fn(http::Request, http::Response): void`.
+A handler is any function of type `fn(http::Request, http::Response): void`,
+a lambda that captures included: `server.get("/hello", fn(req, res) {
+res.send_text(200, greeting); });`.
 Matching is **exact on the path** and ignores the method: `/users` does not match
 `/users/7` or `/users?page=2`, and a `POST /` goes to the same handler as
 `GET /`. A handler that needs the method reads `req.method`.

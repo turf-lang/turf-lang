@@ -79,6 +79,8 @@ class WildcardPatternExprAST;
 class BindingPatternExprAST;
 class StructPatternExprAST;
 class ErrorVariantPatternExprAST;
+class RangePatternExprAST;
+class OrPatternExprAST;
 
 
 // ─── The node list (single source of truth) ───────────────────────────────────
@@ -132,6 +134,8 @@ class ErrorVariantPatternExprAST;
   X(WildcardPattern, WildcardPatternExprAST)                                   \
   X(BindingPattern, BindingPatternExprAST)                                     \
   X(StructPattern, StructPatternExprAST)                                       \
+  X(RangePattern, RangePatternExprAST)                                         \
+  X(OrPattern, OrPatternExprAST)                                               \
   X(ErrorVariantPattern, ErrorVariantPatternExprAST)                           \
   /* Functions & calls */                                                      \
   X(FuncDef, FuncDefExprAST)                                                   \

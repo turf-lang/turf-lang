@@ -7,16 +7,16 @@
         immut n: int = try open("x");   // ERROR: `main` returns an `int`, so `try` has nowhere to return an error to.
         return n;
     }
-    //   Hint: Handle the error here instead: `f() recover as err run { ... }`.
+    //   Hint: Declare `main` as `fn main(): !int`, and the program prints the error and exits with 1.
 
 `try e` passes the error of `e` on: if `e` (a `!T`) failed, `try` returns that
 same error value -- same variant, same payload, same message -- from the
 function it is written in, after running that function's pending `defer`s
 exactly as a `return` would. On success it is just the value. So it needs:
 
-- **A function that returns `!V`** (any `V`). `main` returns `int`, so nothing can
-  fail out of it: handle the error there with `recover`. A function returning a
-  plain type can be declared `!T` to let errors leave it.
+- **A function that returns `!V`** (any `V`). A function returning a plain type can
+  be declared `!T` to let errors leave it. So can `main`: as `!int` or `!void` it
+  prints the error and the program exits with 1. Or handle the error with `recover`.
 - **A place a `return` is allowed.** A `defer` runs while the function is
   already returning, so a `try` anywhere inside one is an error. Handle the
   error inside the deferred statement: `defer f() recover run { ... };`.

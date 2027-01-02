@@ -1,0 +1,10 @@
+// EXPECT-DIAG: E141
+// EXPECT-DIAG: `s` is immutable, and `zero` writes to the array it takes as `xs`.
+fn zero(xs: int[]): void { xs[0] = 0; }
+
+fn escapes(): void {
+    immut s: Slice<int> = [1].copy();
+    zero(s);
+}
+
+fn main(): int { return 0; }

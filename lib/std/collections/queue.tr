@@ -94,6 +94,17 @@ pub fn<T> Queue.length(): int {
     return self.h.len;
 }
 
+// The i-th element counted from the front, so `get(0)` is the next one
+// dequeue() returns. Reads without dequeuing. `head` is added because the live
+// elements do not start at the buffer's first slot once one has been dequeued.
+@caller_location
+pub fn<T> Queue.get(i: int): T {
+    if (i < 0 || i >= self.h.len) {
+        sys::panic(caller_location + ": Queue.get: index out of bounds");
+    }
+    return self.h.data[self.h.head + i];
+}
+
 // An independent queue with the same elements in the same order (F-COLL-1).
 pub fn<T> Queue.copy(): Queue<T> {
     mut out: Queue<T> = Queue<T>::default();

@@ -1,0 +1,30 @@
+// LG-5 and List.map/List.filter: inferred closures, what they capture and the
+// lists they build stay alive while the collector runs inside them.
+
+import list::List;
+import test;
+
+struct Item { name: string, n: int }
+
+fn main(): int {
+    mut l: List<&Item> = List::default();
+    for i in 0..20 {
+        mut it = Item::default();
+        it.name = "item" + (i to string);
+        it.n = i;
+        l.push(heap(it));
+    }
+    immut prefix = "p" + (7 to string);
+    immut names = l.map(fn(x) {
+        gc_collect();
+        return prefix + x.name;
+    });
+    immut even = l.filter(fn(x) {
+        gc_collect();
+        return x.n % 2 == 0;
+    });
+    gc_collect();
+    test::assert(names.length() == 20 && names.get(19) == "p7item19", "map");
+    test::assert(even.length() == 10 && even.get(9).name == "item18", "filter");
+    return 0;
+}

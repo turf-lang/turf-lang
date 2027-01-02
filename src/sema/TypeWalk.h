@@ -225,6 +225,23 @@ SubstMap structTypeArgSubst(const TurfStructType &STy,
                             const std::vector<TurfTypePtr> &TypeArgs,
                             const NamedTypeIsKnownFn &IsKnownNamedType = nullptr);
 
+/// Which of a method's type parameters stand for its struct's (issue #399).
+/// Returns, for each of @p StructParams in declaration order, the index into
+/// @p MethodParams of the parameter bound to it. The one rule the TypeChecker
+/// (visitMethodCall()'s SubstFor) and Monomorphize (the type it gives `self`
+/// in cloneAndSubstituteSelfBound()) both apply: when they disagreed, `fn<U, T>
+/// Wrap.both(other: U): T` on a `Wrap<int>` type-checked with T = int, by name,
+/// and was instantiated with `self` a `Wrap<string>`, by position, so
+/// `return self.v;` failed as E064 in the instantiation.
+///
+/// A method that names every one of its struct's parameters binds them by
+/// name, wherever it lists them. One that does not (`fn<U> Wrap.pick`, or
+/// `fn<A> P.first` on `P<A, B>`) binds its leading parameters by position
+/// (turf-fuzz#55). An index past the end of @p MethodParams means the method
+/// declares fewer parameters than the struct and that one is unbound.
+std::vector<size_t> methodStructParamSlots(const std::vector<std::string> &StructParams,
+                                           const std::vector<std::string> &MethodParams);
+
 } // namespace TypeWalk
 
 #endif

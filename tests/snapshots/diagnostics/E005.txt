@@ -1,12 +1,12 @@
 tests/04_control_flow/fail_foreach_over_int.tr (1 error)
 
-● I cannot use for-each on the type `int`, which is not an array or a string.
+● I cannot use for-each on the type `int`, which is not an array, a string or a collection.
   error [E005] for loop over a non-array · tests/04_control_flow/fail_foreach_over_int.tr:5:18
 
   5 │     for value in x {
-    │                  ━ this is not an array
+    │                  ━ this cannot be walked
 
-  Hint: Loop over an array (`T[N]` or a `T[]` parameter) or a string, walk a `List` by index (`for i in 0..l.length()`), or loop over a `Map` through `keys()`.
+  Hint: Loop over an array, a string, a collection such as `List`, or any type with the methods `length(): int` and `get(i: int)`. To count, write a range: `for i in 0..10`.
 
   More: turf explain E005
 

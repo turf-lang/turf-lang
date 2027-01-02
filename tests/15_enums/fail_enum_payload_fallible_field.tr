@@ -1,0 +1,6 @@
+// EXPECT-DIAG: E096
+enum Slot { Free, Taken(by: !int) }
+
+fn main(): int {
+    return compare Slot::Free { Slot::Taken(_) => 1, Slot::Free => 0 };
+}

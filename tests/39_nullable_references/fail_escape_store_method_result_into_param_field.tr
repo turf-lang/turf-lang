@@ -1,0 +1,22 @@
+// EXPECT-DIAG: E086
+// EXPECT-DIAG: stored into a field that outlives this function
+// The result of `b.first()` points into this frame, and `h` is the caller's.
+struct N { val: int }
+struct Box { n: N }
+struct Holder { r: &N }
+
+fn Box.first(): &N {
+    return &self.n;
+}
+
+fn keep(h: &Holder): void {
+    mut b: Box = Box::default();
+    h.r = b.first();
+}
+
+fn main(): int {
+    mut h: Holder = Holder::default();
+    h.r = heap(N::default());
+    keep(&h);
+    return h.r.val;
+}

@@ -1,0 +1,134 @@
+// The accepted side of skipped_null_checks_rejected.tr (#418): the variable is
+// proven at every exit the deferred statement runs at, or checked inside it.
+import test;
+
+struct P { v: int, n: int, next: &?P }
+error E { Bad }
+fn P.keep(): void { self.n = self.n + 1; }
+fn bump(p: &P): void { p.n = p.n + 10; }
+fn fail(): !int { return E::Bad; }
+
+fn sliced(p: &?P, xs: int[]): int {
+    if p == null {
+        return -1;
+    }
+    immut s: int[] = xs[0..p.v];
+    return s.length();
+}
+fn stepped(p: &?P): int {
+    mut t: int = 0;
+    if p != null {
+        for i in 0..9 step i += p.v {
+            t += 1;
+        }
+    }
+    return t;
+}
+fn after_the_check(p: &?P, early: bool): int {
+    if p == null {
+        return 0;
+    }
+    defer p.keep();
+    defer bump(p);
+    if early {
+        return 1;
+    }
+    return 2;
+}
+fn through_try(p: &?P): !int {
+    if p == null {
+        return 0;
+    }
+    defer p.keep();
+    return try fail();
+}
+fn in_a_loop(p: &?P): void {
+    for i in 0..3 {
+        if p == null {
+            break;
+        }
+        defer p.keep();
+        if i == 1 {
+            continue;
+        }
+    }
+}
+// Set before the block ends, though not where the `defer` is written.
+fn set_later(q: &P): void {
+    mut p: &?P = null;
+    defer p.keep();
+    p = q;
+}
+
+// The check is inside the deferred statement.
+fn inside_if(p: &?P): void {
+    defer if p != null {
+        p.keep();
+        bump(p);
+    };
+}
+fn inside_if_field(h: &P): void {
+    defer if h.next != null {
+        bump(h.next);
+    };
+}
+fn inside_ternary(p: &?P, out: &P): void {
+    defer out.v = (p != null give p.v otherwise -5);
+}
+fn inside_loop(p: &?P): void {
+    defer for i in 0..3 {
+        if p == null {
+            continue;
+        }
+        p.keep();
+    };
+}
+// `w` moves on, possibly to null, before the deferred check runs.
+fn walk(first: &P): int {
+    mut w: &?P = first;
+    mut seen: int = 0;
+    while w != null {
+        defer if w != null {
+            seen += w.v;
+        };
+        w = w.next;
+    }
+    return seen;
+}
+
+fn main(): int {
+    mut p: P = P::default();
+    p.v = 2;
+    immut xs: int[4] = [1, 2, 3, 4];
+    test::assert(sliced(&p, xs) == 2, "slice");
+    test::assert(sliced(null, xs) == -1, "slice, null");
+    test::assert(stepped(&p) == 5, "step");
+    test::assert(stepped(null) == 0, "step, null");
+    test::assert(after_the_check(&p, true) == 1 && p.n == 11, "one exit");
+    test::assert(after_the_check(&p, false) == 2 && p.n == 22, "the other exit");
+    test::assert(after_the_check(null, true) == 0, "null leaves before the defer");
+    test::assert((through_try(&p) recover produce 7) == 7 && p.n == 23, "try");
+    in_a_loop(&p);
+    test::assert(p.n == 26, "loop");
+    in_a_loop(null);
+    set_later(&p);
+    test::assert(p.n == 27, "set after the defer");
+    inside_if(&p);
+    test::assert(p.n == 38, "checked in the defer");
+    inside_if(null);
+    mut h: P = P::default();
+    inside_if_field(&h);
+    h.next = &p;
+    inside_if_field(&h);
+    test::assert(p.n == 48, "a field checked in the defer");
+    mut out: P = P::default();
+    inside_ternary(&p, &out);
+    test::assert(out.v == 2, "ternary");
+    inside_ternary(null, &out);
+    test::assert(out.v == -5, "ternary, null");
+    inside_loop(&p);
+    test::assert(p.n == 51, "loop in the defer");
+    inside_loop(null);
+    test::assert(walk(&h) == 2, "walk");
+    return 0;
+}

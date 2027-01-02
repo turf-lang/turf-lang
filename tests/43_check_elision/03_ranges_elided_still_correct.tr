@@ -43,6 +43,28 @@ fn countdown(a: int[8]): int {
     return s;
 }
 
+// #425: a loop left by the `break` in its condition. `i` was tested before it, so
+// its check still goes.
+error Oops {
+    Bad,
+}
+
+fn fails(): !int {
+    return Oops::Bad;
+}
+
+fn left_by_break(i: int, a: int[16]): int {
+    if i < 0 || i > 15 {
+        return -1;
+    }
+    while true {
+        if (fails() recover run { break; }) > 0 {
+            return -2;
+        }
+    }
+    return a[i];
+}
+
 fn main(): int {
     mut a: int[16];
     for i in 0..16 {
@@ -55,6 +77,7 @@ fn main(): int {
     test::assert(reduced(9223372036854775807, a) == 45 + 0 + 7, "`&`, `%`, `>>` at the limit");
     test::assert(guarded(30) == 901, "guarded product");
     test::assert(guarded(5000) == -1, "guard");
+    test::assert(left_by_break(5, a) == 15, "left by a `break` in a condition");
     test::assert(countdown(b) == 77, "counting down");
     return 0;
 }

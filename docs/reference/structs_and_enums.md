@@ -615,7 +615,7 @@ with `::new(...)`.
 
 A raw `T*` field is also legal, but a struct that has one must be declared
 inside `unsafe { }`, and so must every use of the field (see [FFI, `unsafe
-{}`, and Pointers](ffi_and_unsafe.md#4-raw-pointers-ptr-and-t)). Without
+{}`, and Pointers](ffi_and_unsafe.md#3-raw-pointers)). Without
 the `unsafe`, the declaration is `E130` (``I cannot use the raw pointer type `Node*` outside an `unsafe` block ``). Even inside `unsafe`, no ordinary function
 may take or return a raw pointer in its signature (`E130`, ``The parameter `p` of `f` cannot have the raw pointer type `Node*` ``):
 
@@ -685,9 +685,8 @@ about, or declare `operator ==(a: T, b: T): bool` for the struct; see
 
 ## Enums
 
-An enum is a closed set of named variants. A plain enum carries no data;
-a variant that holds values belongs to an `error` type (see
-[Payloads](error_handling.md#payloads-data-on-a-variant)).
+An enum is a closed set of named variants. A variant is a name alone, or
+[carries fields](#variants-with-fields).
 
 ### Declaration and access
 
@@ -705,10 +704,9 @@ fn main(): int {
 }
 ```
 
-The body is a comma-separated list of bare variant names. A variant's
+The body is a comma-separated list of variants. A variant's
 ordinal is its 0-based declaration order. Variants are reached with `::`.
-There is no explicit value syntax (`A = 5`) and no payload syntax
-(`A(int)`); both are `E105` parse errors.
+There is no explicit value syntax (`A = 5`, `E105`).
 
 - A repeated variant name is `E114` (``Enum `E` already has a variant named `A` ``).
 - A name that is not a variant is `E039` (``I cannot find a variant `C` in the enum `E` ``).
@@ -719,9 +717,52 @@ There is no explicit value syntax (`A = 5`) and no payload syntax
 - `==` and `!=` work on two values of the same enum type with no overload.
   Ordering operators (`<`, `>`, `<=`, `>=`) do not (`E124`: ``I cannot order the enum `E` with `<`: only `==` and `!=` compare enum variants ``).
 
+### Variants with fields
+
+A variant can carry values, each field with a name and a type:
+
+```turflang
+import io;
+
+enum Shape {
+    Circle(radius: double),
+    Rectangle(width: double, height: double),
+    Empty,
+}
+
+fn area(s: Shape): double {
+    return compare s {
+        Shape::Circle(r) => 3.14 * r * r,
+        Shape::Rectangle(w, h) => w * h,
+        Shape::Empty => 0.0,
+    };
+}
+
+fn main(): int {
+    io::printline(area(Shape::Rectangle(2.0, 4.5)));
+    io::printline(area(Shape::Empty));
+    return 0;
+}
+```
+
+```text
+9
+0
+```
+
+- Build one with a value per field, in order: `Shape::Circle(2.0)`. A wrong number or type of values, or a variant with fields used without them, is `E096`.
+- Fields are read only by matching the variant in a `compare`, so a field of a variant the value is not cannot be read. `s.radius` does not exist.
+- A pattern lists every field or ends in `..`, as for an [error's payload](error_handling.md#payloads-data-on-a-variant): `Shape::Rectangle(w, ..)`. A field takes any pattern a struct's field does: a name binds, and `Shape::Circle(0 | 1)` tests.
+- A field can be any type a struct field can, including the enum itself: `enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }`. A `!T`, an error type and `void` are `E096`.
+- A value does not change after it is built. Assign a new one to the variable instead. A value holds its fields itself, in as much room as its variants need between them, so building or copying one allocates nothing. An enum that contains itself, like `Tree`, has no fixed size: its value is a pointer to fields on the GC heap, so building a variant with fields allocates and copying copies the pointer. A `List` of the enum does not count as containing it.
+- A field cannot hold a reference to a local (`E086`), even in a value that never leaves the function. That holds for a function you pass the reference to that builds the value, too. Put the value there with `heap(value)`.
+- Zero-filled storage, such as a new array's element or a field left out of a struct, holds the first variant with zero-filled fields. A `&T` has no such value, so the first variant cannot hold one (`E096`).
+- `==` does not compare two of them (`E124`). Use `compare`, or declare `operator ==`.
+- An enum with fields on any variant has no ordinals: the casts and members below are for enums whose variants are all names.
+
 ### Casts and built-in members
 
-Every enum gets these without declaring anything:
+An enum whose variants are all names gets these without declaring anything:
 
 | Form | Meaning |
 |---|---|

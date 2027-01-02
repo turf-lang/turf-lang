@@ -1,0 +1,13 @@
+// EXPECT-DIAG: E042
+// EXPECT-NO-DIAG: E121
+// The field's type does not exist, which is the mistake. The method call on
+// the field has no type to work with because of it, and is not a second one.
+struct Holder {
+    names: Missing<int>
+}
+
+fn main(): int {
+    mut h: Holder = Holder::default();
+    h.names.put(1);
+    return 0;
+}

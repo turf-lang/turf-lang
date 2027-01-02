@@ -1,0 +1,12 @@
+// `Slice<T>` is built in, and a program's own type of that name comes first.
+import test;
+
+struct Slice<T> { a: T, b: T }
+struct Holder { s: Slice<int> }
+
+fn main(): int {
+    mut h: Holder = Holder::default();
+    h.s.b = 4;
+    test::assert(h.s.b + h.s.a == 4 && typeof(h.s) == "Slice<int>", "the program's own Slice");
+    return 0;
+}

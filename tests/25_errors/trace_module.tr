@@ -1,0 +1,10 @@
+// A companion of the error trace tests: a step in another file.
+error ConfigError { NotFound(path: string) }
+
+fn open(path: string): !int {
+    return ConfigError::NotFound(path, "file not found: " + path);
+}
+
+pub fn read_config(path: string): !int {
+    return try open(path);
+}

@@ -319,7 +319,7 @@ static std::vector<ConstMap> solveConstants(const CFG &Cfg, const TrackedVars &T
     TurfBasicBlock *BB = Blocks[b].get();
 
     ConstMap NewIN;
-    const auto &Preds = BB->getPredecessors();
+    const auto Preds = BB->getAllPredecessors();
     if (Preds.empty()) {
       NewIN = IN[b];
     } else {
@@ -347,7 +347,7 @@ static std::vector<ConstMap> solveConstants(const CFG &Cfg, const TrackedVars &T
 
     if (Cur != OUT[b]) {
       OUT[b] = Cur;
-      for (auto *S : BB->getSuccessors()) work.push(index[S]);
+      for (auto *S : BB->getAllSuccessors()) work.push(index[S]);
     }
   }
   return IN;
@@ -356,7 +356,7 @@ static std::vector<ConstMap> solveConstants(const CFG &Cfg, const TrackedVars &T
 // ─── NM-2: intervals ───────────────────────────────────────────────────────
 // (TDP-2-002, issue #348). A second dataflow over the same CFG and the same
 // TrackedVars, keeping a closed interval [Lo, Hi] for each Ranged variable
-// instead of one constant. It is what check elision (markElidableChecks),
+// instead of one constant. It is what check elision (recordElidableChecks),
 // E181 and AN-3 (b) read; E001 keeps the constant dataflow above, so no
 // program is rejected on a range.
 //
@@ -720,7 +720,7 @@ static DepthFirst depthFirst(const CFG &Cfg,
   size_t Next = N;
   while (!Stack.empty()) {
     auto &[B, I] = Stack.back();
-    const auto &Succs = Blocks[B]->getSuccessors();
+    const auto Succs = Blocks[B]->getAllSuccessors();
     if (I < Succs.size()) {
       size_t S = Index.at(Succs[I++]);
       if (State[S] == 1) {
@@ -781,21 +781,26 @@ static RangeSolution solveRanges(const CFG &Cfg, const TrackedVars &TV) {
       NewIN = RangeMap{};
       First = false;
     }
-    for (const TurfBasicBlock *P : BB->getPredecessors()) {
-      size_t PI = Index[P];
-      if (!Sol.Reached[PI]) continue;
-      std::optional<RangeMap> E = edgeState(P, BB, OUT[PI], TV, Ev);
-      if (!E) continue;
+    const auto Join = [&](const RangeMap &E) {
       if (!NewIN) {
-        NewIN = std::move(*E);
-        continue;
+        NewIN = E;
+        return;
       }
       RangeMap Joined;
       for (const auto &[K, R] : *NewIN)
-        if (auto It = E->find(K); It != E->end())
+        if (auto It = E.find(K); It != E.end())
           store(Joined, K, hull(R, It->second));
       NewIN = std::move(Joined);
-    }
+    };
+    for (const TurfBasicBlock *P : BB->getPredecessors())
+      if (size_t PI = Index[P]; Sol.Reached[PI])
+        if (std::optional<RangeMap> E = edgeState(P, BB, OUT[PI], TV, Ev))
+          Join(*E);
+    // Left while P's test was being evaluated, so without what it proves (#425).
+    // Nothing in a region writes a tracked variable (computeTrackedVars()).
+    for (const TurfBasicBlock *P : BB->InnerPredecessors)
+      if (size_t PI = Index[P]; Sol.Reached[PI])
+        Join(OUT[PI]);
     if (BB == Entry && !NewIN) NewIN = RangeMap{};
     if (!NewIN) continue; // every way in is proven never taken
 
@@ -827,7 +832,7 @@ static RangeSolution solveRanges(const CFG &Cfg, const TrackedVars &TV) {
     if (BB->ForStep && BB->ForStep->getStep())
       applyRangeTransfer(BB->ForStep->getStep(), Cur, TV, Ev);
     OUT[B] = std::move(Cur);
-    for (const TurfBasicBlock *S : BB->getSuccessors())
+    for (const TurfBasicBlock *S : BB->getAllSuccessors())
       Work.insert(Index[S]);
   }
 
@@ -989,6 +994,13 @@ static void reportConstantOutOfBounds(const ExprAST *N, const ConstMap &cur,
   else if (auto If = dynamic_cast<const IfExprAST *>(N)) {
     for (const auto &Br : If->getBranches()) { checkAccesses(Br.Cond.get()); checkAccesses(Br.Body.get()); }
     checkAccesses(If->getElse());
+  } else if (auto Cmp = dynamic_cast<const CompareExprAST *>(N)) {
+    checkAccesses(Cmp->getSubject());
+    if (Cmp->isValue()) // a statement's arms are blocks of the CFG
+      for (const auto &Arm : Cmp->getArms()) {
+        for (const auto &G : Arm.Guards) checkAccesses(G.get());
+        checkAccesses(Arm.Body.get());
+      }
   } else if (auto Bl = dynamic_cast<const BlockExprAST *>(N)) {
     for (const auto &E2 : Bl->getExpressions()) checkAccesses(E2.get());
   } else if (auto F = dynamic_cast<const FuncCallExprAST *>(N)) {
@@ -1110,7 +1122,7 @@ static void reportEndlessLoops(const CFG &Cfg, const RangeSolution &RS, const Tr
     while (!Work.empty()) {
       size_t B = Work.back();
       Work.pop_back();
-      for (const TurfBasicBlock *P : Blocks[B]->getPredecessors())
+      for (const TurfBasicBlock *P : Blocks[B]->getAllPredecessors())
         if (size_t PI = Index.at(P); L.insert(PI).second) Work.push_back(PI);
     }
   }
@@ -1129,6 +1141,13 @@ static void reportEndlessLoops(const CFG &Cfg, const RangeSolution &RS, const Tr
     for (size_t B : L)
       for (const TurfBasicBlock *S : Blocks[B]->getSuccessors())
         if (!L.count(Index.at(S))) Exits.push_back({Blocks[B].get(), S});
+    // A way out in the middle of a condition is not an edge RS judged.
+    if (std::any_of(L.begin(), L.end(), [&](size_t B) {
+          const auto &Inner = Blocks[B]->InnerSuccessors;
+          return std::any_of(Inner.begin(), Inner.end(),
+                             [&](const TurfBasicBlock *S) { return !L.count(Index.at(S)); });
+        }))
+      continue;
     if (Exits.empty()) continue; // no way out at all: E157 / hasUnbreakableLoop()
 
     // The loop's own test: a `while` or `do while` block whose false edge
@@ -1224,6 +1243,9 @@ static void reportUnreachableBaseCase(const CFG &Cfg, const RangeSolution &RS) {
   }
 }
 
+// Records the checks RS proves can never fire (check elision, below).
+static void recordElidableChecks(CFG &Cfg, const RangeSolution &RS, const TrackedVars &TV);
+
 void ValueRangePass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*InitialAssigned*/) {
   // InitialAssigned (parameter SymbolIDs from the codegen-time SymbolTable)
   // is intentionally unused: the constant dataflow never tracks a
@@ -1247,15 +1269,13 @@ void ValueRangePass::runOnCFG(CFG &Cfg, const std::vector<SymbolID> & /*InitialA
   }
   reportUnreachableBaseCase(Cfg, RS);
   reportEndlessLoops(Cfg, RS, TV);
+  recordElidableChecks(Cfg, RS, TV);
 }
 
-// ─── OPT-002: check-elision pre-pass ───────────────────────────────────────
+// ─── OPT-002: check elision ────────────────────────────────────────────────
 // (ARCHITECTURE_OVERHAUL.md §8 OPT-002, DESIGN_NOTES.md §1 "Bounds Check
-// Elimination"). markElidableChecks() runs the same dataflow as runOnCFG() on
-// a throwaway CFG built BEFORE Body->codegen() -- see that call site's own
-// comment (CodegenFunc.cpp) for why runOnCFG(), which only ever runs AFTER
-// Body->codegen(), cannot be reused for this: its results would describe
-// checks Codegen has already emitted.
+// Elimination"). The nodes whose check can never fire, from the same solved
+// ranges runOnCFG() reports from, recorded before the body is generated.
 
 // Whether checked `op` (`+`/`-`/`*`) gives an `int` for every pair of
 // operands in L x R: the extreme results are at the corners.
@@ -1290,7 +1310,7 @@ static bool negProvablySafe(const Range &V) {
 }
 
 namespace {
-// What markElidableChecks() proved in the function being marked, printed
+// What recordElidableChecks() proved in the function being marked, printed
 // with TURF_ELISION_STATS=1 (BENCHMARKS.md counts them over the corpus).
 struct ElisionStats {
   unsigned long Overflow = 0, Bounds = 0;
@@ -1416,20 +1436,17 @@ static void markNode(ExprAST *N, const RangeMap &Cur, const TrackedVars &TV,
   }
 }
 
-void ValueRangePass::markElidableChecks(CFG &Cfg,
-                                        const std::vector<SymbolID> & /*InitialAssigned*/) {
-  const auto &Blocks = Cfg.getBlocks();
-  if (Blocks.empty()) return;
+static void recordElidableChecks(CFG &Cfg, const RangeSolution &RS, const TrackedVars &TV) {
   // TURF_NO_ELISION=1 keeps every check: the differential fuzz
   // (scripts/dev/fuzz/elision_diff.py) compares a program built with and
   // without, since a wrong range would silently drop a needed check.
-  if (std::getenv("TURF_NO_ELISION") || !Facts()) return;
-  TrackedVars TV = computeTrackedVars(Cfg);
-  // Converge first, then mark in one walk per block from the converged IN[],
-  // so every mark comes from dataflow state proven on EVERY path, never a
-  // not-yet-converged intermediate estimate. A block the analysis never
-  // reaches is walked with nothing known, which proves only literals.
-  RangeSolution RS = solveRanges(Cfg, TV);
+  if (Cfg.ElidableChecksRecorded || std::getenv("TURF_NO_ELISION") || !Facts()) return;
+  Cfg.ElidableChecksRecorded = true;
+  // One walk per block from the converged IN[], so every mark comes from
+  // dataflow state proven on EVERY path, never a not-yet-converged
+  // intermediate estimate. A block the analysis never reaches is walked with
+  // nothing known, which proves only literals.
+  const auto &Blocks = Cfg.getBlocks();
   RangeEval Ev(TV);
   Stats = {};
   for (size_t i = 0; i < Blocks.size(); ++i) {
@@ -1442,4 +1459,10 @@ void ValueRangePass::markElidableChecks(CFG &Cfg,
   if (std::getenv("TURF_ELISION_STATS"))
     std::fprintf(stderr, "[elision] %s overflow=%lu bounds=%lu\n",
                  Cfg.getFunctionName().c_str(), Stats.Overflow, Stats.Bounds);
+}
+
+void ValueRangePass::markElidableChecks(CFG &Cfg) {
+  if (Cfg.getBlocks().empty() || !Facts()) return;
+  TrackedVars TV = computeTrackedVars(Cfg);
+  recordElidableChecks(Cfg, solveRanges(Cfg, TV), TV);
 }

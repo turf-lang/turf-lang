@@ -547,6 +547,10 @@ inline const VariableSymbol *getResolvedSymbol(const VarDeclExprAST &N) { return
 /// substituted.
 inline const std::vector<LambdaCapture> &captures(const FuncDefExprAST &N) { return ReadModel().captures(N.getNodeID()); }
 inline std::vector<LambdaCapture> &mutCaptures(const FuncDefExprAST &N) { return WriteModel().capturesFor(N.getNodeID()); }
+/// LG-5: the variables a lambda's parameters declare, in order.
+inline std::vector<std::shared_ptr<VariableSymbol>> &lambdaParams(const FuncDefExprAST &N) {
+  return WriteModel().lambdaParamsFor(N.getNodeID());
+}
 /// The name the function is registered, looked up and mangled under: a
 /// method's with its receiver's TypeIdentity (`m::Pt.twice` for `fn
 /// Pt.twice()` on an imported `m::Pt`, which Pass 1b records, F-S3b), else
@@ -599,6 +603,21 @@ inline void setResolvedDef(const FuncDefExprAST &N, std::shared_ptr<ResolverFunc
 /// open parameter, F-S3), else the written one.
 inline const TurfType *returnType(const FuncDefExprAST &N) { return returnTypePtr(N).get(); }
 inline const ResolverFunctionSymbol *getResolvedDef(const FuncDefExprAST &N) { return resolvedDef(N).get(); }
+/// The errors the function lists (F-15b), or null when its `!T` is open. The
+/// Resolver records them; the Monomorphizer gives a clone its template's.
+inline ErrorSetPtr errorSet(const FuncDefExprAST &N) { return ReadModel().errorSet(N.getNodeID()); }
+inline void setErrorSet(const FuncDefExprAST &N, ErrorSetPtr Set) {
+  WriteModel().setErrorSet(N.getNodeID(), std::move(Set));
+}
+
+// ── RecoverExprAST ──────────────────────────────────────────────────────────
+/// The `err` of `recover as err run { ... }`; null for the other forms.
+inline const std::shared_ptr<VariableSymbol> &resolvedSymbol(const RecoverExprAST &N) {
+  return ReadModel().symbol(N.getNodeID(), SymbolSlot::Name);
+}
+inline void setResolvedSymbol(const RecoverExprAST &N, std::shared_ptr<VariableSymbol> Sym) {
+  WriteModel().setSymbol(N.getNodeID(), SymbolSlot::Name, std::move(Sym));
+}
 
 // ── ArrayDeclExprAST ────────────────────────────────────────────────────────
 /// The variable the Resolver declared for this node, in the SemanticModel

@@ -1,0 +1,34 @@
+// An enum with payloads is hashed by its variant and fields, never by address,
+// so with an `operator ==` it is a map key.
+import map::Map;
+import test;
+
+enum Key { Named(name: string), At(row: int, col: int), Root }
+
+operator ==(a: Key, b: Key): bool {
+    return compare a {
+        Key::Named(x) => compare b { Key::Named(y) => x == y, _ => false },
+        Key::At(r, c) => compare b { Key::At(r2, c2) => r == r2 && c == c2, _ => false },
+        Key::Root => compare b { Key::Root => true, _ => false },
+    };
+}
+
+fn main(): int {
+    mut m: Map<Key, int> = Map::default();
+    for i in 0..50 {
+        m.put(Key::Named("k" + (i to string)), i);
+        m.put(Key::At(i, 1), 100 + i);
+    }
+    m.put(Key::Root, 7);
+    for i in 0..50 {
+        test::assert(m.get(Key::Named("k" + (i to string))) == i, "by text");
+        test::assert(m.get(Key::At(i, 1)) == 100 + i, "by numbers");
+    }
+    test::assert(m.get(Key::Root) == 7, "a variant with no fields");
+    test::assert(!m.contains(Key::At(1, 2)), "another value");
+
+    mut zero: Key[1];
+    test::assert(zero[0] == Key::Named(""), "zero-filled");
+    test::assert(hash_of(zero[0]) == hash_of(Key::Named("")), "and hashes as what it equals");
+    return 0;
+}

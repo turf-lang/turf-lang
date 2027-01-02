@@ -131,3 +131,36 @@ fn climb(start: int, n: int): int {
 fn panics_range_overflow_still_traps(): void {
     climb(9223372036854775805, 9223372036854775807);
 }
+
+// #425: a `break` or `continue` in the `recover` block of a condition leaves
+// without the loop's test. `i >= 8` was taken as proven after the loop, the
+// check was elided, and both functions read `a[-8]`.
+error Boom { Bad }
+fn fails(): !int { return Boom::Bad; }
+
+@test(panic, "Array index out of bounds")
+fn panics_break_in_condition_not_elided(): void {
+    mut a: int[4] = [1, 2, 3, 4];
+    mut i: int = 0;
+    while i < 8 {
+        if (fails() recover run { break; }) > 0 {
+            i++;
+        }
+    }
+    if i > 10 {
+        return;
+    }
+    a[i - 8] = 42;
+}
+
+@test(panic, "Array index out of bounds")
+fn panics_continue_in_condition_not_elided(): void {
+    mut a: int[4] = [1, 2, 3, 4];
+    mut i: int = 0;
+    do {
+        if (fails() recover run { continue; }) > 0 {
+            return;
+        }
+        i = 9;
+    } while a[i - 8] > 100;
+}

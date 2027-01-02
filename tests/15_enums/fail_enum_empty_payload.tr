@@ -1,0 +1,7 @@
+// EXPECT-DIAG: E096
+// EXPECT-DIAG: has empty parentheses
+enum Slot { Free(), Taken }
+
+fn main(): int {
+    return 0;
+}

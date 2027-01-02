@@ -1,7 +1,7 @@
 tests/25_errors/fail_payload_field_missing_type.tr (1 error)
 
 ● I found no type for the field `path` of `IOError::NotFound`.
-  error [E096] invalid error payload · tests/25_errors/fail_payload_field_missing_type.tr:5:14
+  error [E096] invalid variant payload · tests/25_errors/fail_payload_field_missing_type.tr:5:14
 
   5 │     NotFound(path)
     │              ━━━━ this payload is not valid

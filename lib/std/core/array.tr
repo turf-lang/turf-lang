@@ -152,3 +152,38 @@ pub fn index_of(arr: string[], len: int, val: string): int {
     }
     return 0 - 1;
 }
+
+// ─── Range (#402) ────────────────────────────────────────────────────────────
+//
+// What `a..b` is as a value: the whole numbers from `start` up to but not
+// including `end`. It holds the two numbers and never the ones between, so a
+// range of any length is made without allocating. `for` walks it through
+// `length` and `get`, like any other type that has them; `for i in a..b` with
+// the range written in the loop is the counted loop and does not come here.
+pub struct Range {
+    start: int,
+    end: int
+}
+
+pub fn range(start: int, end: int): Range {
+    mut r: Range = Range::default();
+    r.start = start;
+    r.end = end;
+    return r;
+}
+
+// Zero when `end` is not above `start`: a range only counts up.
+pub fn Range.length(): int {
+    if self.end <= self.start {
+        return 0;
+    }
+    return self.end - self.start;
+}
+
+@caller_location
+pub fn Range.get(i: int): int {
+    if i < 0 || i >= self.length() {
+        sys::panic(caller_location + ": Range.get: index out of bounds");
+    }
+    return self.start + i;
+}

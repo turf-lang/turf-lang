@@ -1,0 +1,19 @@
+// #406: a `!void` main that succeeds exits 0.
+import test;
+
+error IOError { NotFound }
+
+fn check(ok: bool): !void {
+    if !ok {
+        return IOError::NotFound;
+    }
+    return;
+}
+
+fn main(): !void {
+    try check(true);
+    mut failed: bool = false;
+    check(false) recover run { failed = true; };
+    test::assert(failed, "the error was handled");
+    return;
+}

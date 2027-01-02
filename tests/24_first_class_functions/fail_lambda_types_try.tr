@@ -1,0 +1,21 @@
+// EXPECT-DIAG: E095
+// EXPECT-DIAG: this lambda does not say that it returns `!T`
+// LG-5 (#401, FREEZE F-FN-7): `!T` is never inferred.
+
+import list::List;
+
+error HalfError { Odd }
+
+fn half(x: int): !int {
+    if x % 2 == 1 {
+        return HalfError::Odd;
+    }
+    return x / 2;
+}
+
+fn main(): int {
+    mut l: List<int> = List::default();
+    l.push(1);
+    immut d = l.map(fn(x) { return try half(x); });
+    return 0;
+}

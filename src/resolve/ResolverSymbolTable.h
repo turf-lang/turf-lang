@@ -363,6 +363,26 @@ public:
   std::shared_ptr<TurfEnumType> lookupEnumType(const std::string& Name) const {
     return TypeRegistry_.lookupEnumType(Name);
   }
+  std::optional<ResolverSourceLocation>
+  registerPayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                      std::shared_ptr<TurfPayloadEnumType> ET,
+                      const std::string &ModuleName = "") {
+    return TypeRegistry_.registerPayloadEnum(Name, Loc, std::move(ET), ModuleName);
+  }
+  bool replacePayloadEnum(const std::string &Name, ResolverSourceLocation Loc,
+                          std::shared_ptr<TurfPayloadEnumType> ET) {
+    return TypeRegistry_.replacePayloadEnum(Name, Loc, std::move(ET));
+  }
+  bool isEnumDeclaredAt(const std::string &Name, ResolverSourceLocation Loc) const {
+    return TypeRegistry_.isEnumDeclaredAt(Name, Loc);
+  }
+  std::shared_ptr<TurfPayloadEnumType> lookupPayloadEnum(const std::string &Name) const {
+    return TypeRegistry_.lookupPayloadEnum(Name);
+  }
+  /// Whether `Name::V(...)` destructures or builds a value with fields.
+  bool isVariantTypeName(const std::string &Name) const {
+    return isErrorTypeName(Name) || lookupPayloadEnum(Name) != nullptr;
+  }
   bool isEnumName(const std::string& Name) const {
     return TypeRegistry_.isEnumName(Name);
   }

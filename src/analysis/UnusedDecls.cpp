@@ -72,6 +72,14 @@ public:
       UsedMethodNames.insert(Node.getMethod());
     ASTChildWalker::visitMethodCall(Node);
   }
+  // The methods a loop over a collection calls (F-2) are used by it, though
+  // the source does not name them.
+  void visitForEach(ForEachExprAST &Node) override {
+    for (const ExprAST *C : {Node.KeysCall.get(), Node.LengthCall.get(), Node.GetCall.get()})
+      if (const auto *Call = dynamic_cast<const MethodCallExprAST *>(C))
+        use(sem::getResolvedCallTarget(*Call));
+    ASTChildWalker::visitForEach(Node);
+  }
   void visitVariable(VariableExprAST &Node) override {
     use(sem::resolvedFunctionRef(Node).get());
   }

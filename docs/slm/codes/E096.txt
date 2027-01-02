@@ -1,4 +1,4 @@
-TURF E096 -- INVALID ERROR PAYLOAD:
+TURF E096 -- INVALID VARIANT PAYLOAD:
 
 CAUSE:
   An error variant's payload is declared or used wrongly. A variant may declare typed
@@ -6,7 +6,8 @@ CAUSE:
   or N+1 when the extra trailing argument is the `string` message (`err.message`
   reads it). A variant with no fields is written without parentheses and takes no
   arguments, or exactly one: its message. A payload is READ only by destructuring in
-  a `compare`.
+  a `compare`. An `enum` variant with fields (`Circle(radius: double)`) follows the same
+  rules, but takes exactly N arguments: it has no message.
 
 REPORTED FOR:
   - Empty parentheses in a declaration (`NotFound()`), a field with no type

@@ -228,6 +228,9 @@ public:
   /// { ... }` type, e.g. `IOError`/`MathError`). NOT related to `TurfError`
   /// (src/diagnostics/Errors.h), the compiler's own internal diagnostic base class.
   virtual bool isUserError() const { return false; }
+  /// An `enum` some of whose variants carry fields (F-14b, TurfPayloadEnumType).
+  /// Not isEnum(), which is an ordinal.
+  virtual bool isPayloadEnum() const { return false; }
 
   /// True if this type is a `TurfErrorUnionType` (a `!T` fallible return
   /// type -- T on success, or any declared error-type value on failure).
@@ -501,6 +504,19 @@ class ArrayType : public TurfType {
 
 public:
   static constexpr int kSymbolicSize = -2;
+  // `Slice<T>`: a `T[]` view that may be stored and returned, because it only
+  // ever comes from memory on the GC heap (TDP-2-011). It is laid out, indexed
+  // and sliced as a `T[]`; every `getSize() < 0` test covers both.
+  static constexpr int kStoredView = -3;
+  // What `arr.copy()` gives: spelled `T[]`, but on the GC heap, so it becomes
+  // a `Slice<T>` where one is wanted. Only an expression and the variable
+  // inferred from it have this type; settledType() makes it a `Slice<T>` once
+  // it is part of another type or bound to a type parameter.
+  static constexpr int kCopiedView = -4;
+  bool isStoredView() const { return Size == kStoredView || Size == kCopiedView; }
+  bool isCopiedView() const { return Size == kCopiedView; }
+  // `T[]` itself: borrowed for one call, so never stored (E140).
+  bool isBorrowedView() const { return Size == -1; }
 
   ArrayType(TypeTableKey, TurfTypePtr Elem, int Sz)
       : ElementType(std::move(Elem)), Size(Sz) {}
@@ -535,6 +551,8 @@ public:
     std::string Dims;
     const TurfType *Base = this;
     while (const auto *AT = dynamic_cast<const ArrayType *>(Base)) {
+      if (AT->Size == kStoredView)
+        return "Slice<" + AT->ElementType->getName() + ">" + Dims;
       Dims += AT->hasSymbolicSize() ? "[" + AT->SizeParam + "]"
               : AT->Size < 0        ? "[]"
                                     : "[" + std::to_string(AT->Size) + "]";
@@ -549,6 +567,8 @@ public:
     return Base->getName() + Dims;
   }
   std::string getMangledName() const override {
+    if (isStoredView())
+      return ElementType->getMangledName() + "_slice";
     return ElementType->getMangledName() + "_arr_" +
            (hasSymbolicSize() ? SizeParam : std::to_string(Size));
   }
@@ -960,6 +980,59 @@ template <class TypeT> struct BasicErrorVariantInfo {
 using ErrorPayloadField = BasicErrorPayloadField<TurfTypePtr>;
 using ErrorVariantInfo = BasicErrorVariantInfo<TurfTypePtr>;
 
+/// A type that is one of several named variants, each with fields of its own:
+/// what an `error` type and an `enum` with payloads share.
+class TurfVariantType : public TurfType {
+    std::string                   Name_;
+    std::vector<ErrorVariantInfo> VariantInfos_;
+    std::vector<std::string>      Variants_; // names only, in declaration order
+
+public:
+    TurfVariantType(std::string Name, std::vector<ErrorVariantInfo> Variants)
+        : Name_(std::move(Name)), VariantInfos_(std::move(Variants)) {
+        for (const auto &V : VariantInfos_)
+            Variants_.push_back(V.Name);
+    }
+
+    std::string getName() const override { return Name_; }
+    const std::vector<std::string>& getVariants() const { return Variants_; }
+    const std::vector<ErrorVariantInfo>& getVariantInfos() const { return VariantInfos_; }
+    bool hasVariant(const std::string& V) const { return getVariantInfo(V) != nullptr; }
+
+    /// The declaration of variant @p V, or nullptr if there is no such variant.
+    const ErrorVariantInfo *getVariantInfo(const std::string &V) const {
+        for (const auto &Info : VariantInfos_)
+            if (Info.Name == V) return &Info;
+        return nullptr;
+    }
+    /// The variant's place in the declaration.
+    size_t getVariantIndex(const std::string &V) const {
+        size_t I = 0;
+        while (I < Variants_.size() && Variants_[I] != V) ++I;
+        return I;
+    }
+
+    /// Alias for getVariants() -- for Damerau-Levenshtein suggestion
+    /// diagnostics (mirrors TurfEnumType::getVariants(), already bare names).
+    std::vector<std::string> getVariantNames() const { return Variants_; }
+};
+
+/**
+ * @brief `enum Shape { Circle(radius: double), Empty }`: an enum with at least
+ *        one variant that carries fields (F-14b, FREEZE.md §6.18 / F-ENUM-1).
+ *
+ * A value holds the variant's index and its fields, or for an enum that
+ * contains itself points to them on the GC heap (CodegenEnumVariant()). Its zero
+ * value is the first variant with zero-filled fields. An enum with no payload is
+ * a TurfEnumType, an integer.
+ */
+class TurfPayloadEnumType : public TurfVariantType {
+public:
+    using TurfVariantType::TurfVariantType;
+    bool isPayloadEnum() const override { return true; }
+    std::string getMangledName() const override { return getName() + "_enum"; }
+};
+
 /**
  * @brief A user-declared `error Name { Variant, Variant(field: T, ...) }` type
  * (docs/architecture/errors_and_recover.md). Deliberately NOT named
@@ -971,44 +1044,16 @@ using ErrorVariantInfo = BasicErrorVariantInfo<TurfTypePtr>;
  * FREEZE.md §6.18 / F-ERR-1), read back only by destructuring patterns -- which
  * fields exist depends on which variant occurred, so there is no `err.field`.
  */
-class TurfUserErrorType : public TurfType {
-    std::string                   Name_;
-    std::vector<ErrorVariantInfo> VariantInfos_;
-    std::vector<std::string>      Variants_;   // names only, in declaration order
-    bool                          IsBareForm_; // true for `error Name;` (implicit single DEFAULT variant)
+class TurfUserErrorType : public TurfVariantType {
+    bool IsBareForm_; // true for `error Name;` (implicit single DEFAULT variant)
 
 public:
     TurfUserErrorType(std::string Name, std::vector<ErrorVariantInfo> Variants, bool IsBareForm)
-        : Name_(std::move(Name)), VariantInfos_(std::move(Variants)), IsBareForm_(IsBareForm) {
-        for (const auto &V : VariantInfos_)
-            Variants_.push_back(V.Name);
-    }
+        : TurfVariantType(std::move(Name), std::move(Variants)), IsBareForm_(IsBareForm) {}
 
-    std::string getName() const override { return Name_; }
     bool isUserError() const override { return true; }
     bool isBareForm() const { return IsBareForm_; }
-
-    const std::vector<std::string>& getVariants() const { return Variants_; }
-    const std::vector<ErrorVariantInfo>& getVariantInfos() const { return VariantInfos_; }
-
-    bool hasVariant(const std::string& V) const {
-        for (const auto& Variant : Variants_)
-            if (Variant == V) return true;
-        return false;
-    }
-
-    /// The declaration of variant @p V, or nullptr if there is no such variant.
-    const ErrorVariantInfo *getVariantInfo(const std::string &V) const {
-        for (const auto &Info : VariantInfos_)
-            if (Info.Name == V) return &Info;
-        return nullptr;
-    }
-
-    /// Alias for getVariants() -- for Damerau-Levenshtein suggestion
-    /// diagnostics (mirrors TurfEnumType::getVariants(), already bare names).
-    std::vector<std::string> getVariantNames() const { return Variants_; }
-
-    std::string getMangledName() const override { return Name_ + "_error"; }
+    std::string getMangledName() const override { return getName() + "_error"; }
 };
 
 // ─── TurfErrorUnionType ───────────────────────────────────────────────────────
@@ -1147,6 +1192,8 @@ TurfTypePtr TurfUndecided();
 bool        isArrayType(const TurfType *T);
 const TurfType *getArrayElementType(const TurfType *T);
 TurfTypePtr makeArrayType(TurfTypePtr ElemType, int Size = -1);
+/// @p T, or `Slice<E>` when it is the `E[]` an `arr.copy()` gives.
+TurfTypePtr settledType(TurfTypePtr T);
 
 // ─── Type coercion helper ───────────────────────────────────────────────────
 

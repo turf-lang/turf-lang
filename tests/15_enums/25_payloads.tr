@@ -1,0 +1,111 @@
+// Variants of an enum can carry fields, read back by matching the variant.
+import io;
+import list::List;
+
+enum Shape {
+    Circle(radius: double),
+    Rectangle(width: double, height: double),
+    Empty,
+}
+
+enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }
+
+enum Token { End, Word(text: string), Number(value: int), Many(parts: List<string>) }
+
+error Bad { Long(text: string) }
+
+struct Holder { name: string, shape: Shape }
+
+fn area(s: Shape): double {
+    return compare s {
+        Shape::Circle(r) => r * r * 3.0,
+        Shape::Rectangle(w, h) => w * h,
+        Shape::Empty => 0.0,
+    };
+}
+
+fn insert(t: Tree, v: int): Tree {
+    return compare t {
+        Tree::Leaf => Tree::Node(Tree::Leaf, v, Tree::Leaf),
+        Tree::Node(l, x, r) if v < x => Tree::Node(insert(l, v), x, r),
+        Tree::Node(l, x, r) => Tree::Node(l, x, insert(r, v)),
+    };
+}
+
+fn sum(t: Tree): int {
+    compare t {
+        matches Tree::Leaf:
+        return 0;
+        done
+        matches Tree::Node(l, v, r):
+        return sum(l) + v + sum(r);
+        done
+    }
+}
+
+fn describe(t: Token): string {
+    return compare t {
+        Token::Word("if" | "else") => "keyword",
+        Token::Word(w) => w,
+        Token::Number(..0) => "negative",
+        Token::Number(0 | 1) => "bit",
+        Token::Number(n) if n > 100 => "big",
+        Token::Number(_) => "number",
+        Token::Many(ps) => ps.get(ps.length() - 1),
+        Token::End => "end",
+    };
+}
+
+fn flat(h: Holder): bool {
+    return compare h {
+        Holder { shape: Shape::Rectangle(_, _) | Shape::Empty, .. } => true,
+        _ => false,
+    };
+}
+
+fn parse(s: string): !Token {
+    if (s == "") {
+        return Token::End;
+    }
+    if (s.length() > 5) {
+        return Bad::Long(s);
+    }
+    return Token::Word(s);
+}
+
+fn main(): int {
+    io::printline(area(Shape::Circle(2.0)));
+    io::printline(area(Shape::Rectangle(2.0, 4.5)));
+    io::printline(area(Shape::Empty));
+
+    mut t: Tree = Tree::Leaf;
+    for v in [5, 2, 8, 1, 9] {
+        t = insert(t, v);
+    }
+    io::printline(sum(t));
+
+    mut parts: List<string> = List::default();
+    parts.push("a");
+    parts.push("last");
+    mut tokens: List<Token> = List::default();
+    tokens.push(Token::Word("else"));
+    tokens.push(Token::Word("name"));
+    tokens.push(Token::Number(-4));
+    tokens.push(Token::Number(1));
+    tokens.push(Token::Number(101));
+    tokens.push(Token::Number(7));
+    tokens.push(Token::Many(parts));
+    tokens.push(Token::End);
+    for token in tokens {
+        io::print(describe(token) + " ");
+    }
+    io::printline("");
+    mut h: Holder = Holder::default();
+    io::printline(flat(h));
+    io::printline(area(h.shape));
+    h.shape = Shape::Rectangle(1.0, 1.0);
+    io::printline(flat(h));
+    io::printline(describe(parse("x") recover produce Token::End));
+    io::printline(describe(parse("") recover produce Token::Number(0)));
+    return 0;
+}

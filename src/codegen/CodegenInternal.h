@@ -162,6 +162,18 @@ llvm::Value *CodegenErrorVariantConstruct(const std::string &ErrorTypeName,
                                           const std::string &VariantName,
                                           const std::vector<llvm::Value *> &FieldVals,
                                           llvm::Value *MessageVal);
+/// The value of a variant of an enum with payloads (F-14b) holding @p FieldVals.
+llvm::Value *CodegenEnumVariant(const std::string &EnumName, const std::string &VariantName,
+                                const std::vector<llvm::Value *> &FieldVals);
+/// Where the variant and fields of the enum value stored at @p Addr are: there,
+/// or in the heap block it points to.
+llvm::Value *CodegenEnumBlock(llvm::Value *Addr, const std::string &EnumName);
+/// Whether the value whose CodegenEnumBlock() is @p Block is the variant.
+llvm::Value *CodegenEnumIs(llvm::Value *Block, const std::string &EnumName,
+                           const std::string &VariantName);
+/// The address of the variant's field @p I, to be read only once it is that variant.
+llvm::Value *CodegenEnumField(llvm::Value *Block, const std::string &EnumName,
+                              const std::string &VariantName, size_t I);
 
 /// Reads field @p FieldIdx (0 = tag, 1 = message, 2 = payload) out of a
 /// runtime `TurfErrorValue*` value. Needed by CodegenStruct.cpp
@@ -169,6 +181,14 @@ llvm::Value *CodegenErrorVariantConstruct(const std::string &ErrorTypeName,
 /// CodegenPattern.cpp (tag and payload).
 llvm::Value *LoadErrorValueField(llvm::Value *ErrValPtr, unsigned FieldIdx,
                                  const char *Name);
+
+/// Records on an error value that the `try` at @p Loc passes it on, and returns
+/// the value to return in its place (turf_rt_trace_error(), #406). Needed by
+/// CodegenControlFlow.cpp (TryExprAST).
+llvm::Value *TraceError(llvm::Value *ErrValPtr, const SourceLocation &Loc);
+/// Drops the trace of an error that a `recover` binds, so that returning it
+/// again starts a fresh one. Needed by CodegenFunc.cpp (RecoverExprAST).
+void ForgetErrorTrace(llvm::Value *ErrValPtr);
 
 /// Wraps a raw success value (or, if IsError, an error payload i8*) into a
 /// `!T` FallibleValue for a `return` inside a `!T`-declared function.

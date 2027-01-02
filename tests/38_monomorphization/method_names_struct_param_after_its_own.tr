@@ -1,0 +1,57 @@
+// EXPECT-NO-DIAG: E064
+// EXPECT-RUNTIME: hi
+// EXPECT-RUNTIME: 42
+// Issue #399: a method that names every type parameter of its struct binds
+// them by name, wherever it lists them, in the type checker and in the
+// instantiation alike. `fn<U, T> Wrap.both` on a `Wrap<int>` type-checked
+// with T = int, but the instance gave `self` the type `Wrap<string>` (its
+// leading argument), so `return self.v;` was E064 in the instantiation.
+import test;
+import io;
+
+struct Wrap<T> {
+    v: T
+}
+
+fn<U, T> Wrap.both(other: U): T {
+    io::printline(other);
+    return self.v;
+}
+
+struct Pair<K, V> {
+    k: K,
+    v: V
+}
+
+// Same count as the struct, listed in the other order: still by name.
+fn<V, K> Pair.swapped(): V {
+    return self.v;
+}
+
+// Fewer than the struct, by position: A is P's first parameter (unchanged).
+struct P<A, B> {
+    a: A,
+    b: B
+}
+
+fn<A> P.first(): A {
+    return self.a;
+}
+
+fn main(): int {
+    mut w: Wrap<int> = Wrap::default();
+    w.v = 41;
+    io::printline(w.both("hi") + 1);
+    test::assert(w.both(2.5) == 41, "Wrap<int>.both<double> returns self.v");
+
+    mut p: Pair<int, string> = Pair::default();
+    p.k = 7;
+    p.v = "seven";
+    test::assert(p.swapped() == "seven", "fn<V, K> on Pair<K, V> binds V by name");
+
+    mut q: P<string, int> = P::default();
+    q.a = "first";
+    q.b = 2;
+    test::assert(q.first() == "first", "fn<A> P.first on P<A, B> binds A by position");
+    return 0;
+}

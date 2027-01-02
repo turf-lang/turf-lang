@@ -1,6 +1,8 @@
 #ifndef AST_DECL_H
 #define AST_DECL_H
 
+#include <cstdint>
+#include <optional>
 #include "frontend/AST.h"
 #include "frontend/Annotation.h"
 
@@ -205,6 +207,11 @@ inline std::vector<ErrorVariantInfo> lowerSyntax(const std::vector<WrittenErrorV
   }
   return Out;
 }
+// The variants @p Written of an `error` or `enum` with their payload types
+// resolved: those of the type registered as @p TypeName
+// (Resolver::registerResolvedPayloads()), or with none, lowerSyntax()'s.
+std::vector<ErrorVariantInfo> resolvedVariantsOf(const std::string &TypeName,
+                                                 const std::vector<WrittenErrorVariant> &Written);
 
 /**
  * @brief Mixin carried by every declaration that can be `pub`/`public`
@@ -228,6 +235,24 @@ public:
 };
 
 // fn RetType Name<T>(params...) { body }
+/// `error { ConfigError, NetError::Timeout }` after a return type (F-15b,
+/// #406), as written. What the names mean: sem::errorSet().
+struct WrittenErrorSet {
+  struct Entry {
+    std::vector<std::string> Path; ///< the names between the `::`s, 1 to 3
+    std::string ModuleKey;         ///< Path[0] read as a module (ModuleKeyFor())
+    SourceLocation Loc;            ///< the whole path
+    std::string spelling() const {
+      std::string S;
+      for (const auto &P : Path)
+        S += (S.empty() ? "" : "::") + P;
+      return S;
+    }
+  };
+  std::vector<Entry> Entries;
+  SourceLocation Loc; ///< `error` to `}`
+};
+
 class FuncDefExprAST : public ExprAST, public VisibleDecl, public AnnotatedDecl {
   std::string Name;
   std::string SourceName; ///< see getSourceName()
@@ -315,6 +340,9 @@ public:
   // DX-5: the declared return type as written (`int` in `): int {`), for the
   // span a `return` of the wrong type points back at. Line 0 when unknown.
   SourceLocation RetTypeLoc{0, 0, ""};
+  /// The errors the function lists after its return type; none when the
+  /// `!T` is open.
+  std::optional<WrittenErrorSet> ErrorSet;
   /// Where each of getTypeParams() is written in `<...>` (empty for a lambda,
   /// whose type parameters are its enclosing function's).
   std::vector<SourceLocation> TypeParamLocs;
@@ -373,6 +401,7 @@ public:
     Cloned->IsLambda = IsLambda;
     Cloned->BodyEnd = BodyEnd;
     Cloned->RetTypeLoc = RetTypeLoc;
+    Cloned->ErrorSet = ErrorSet;
     Cloned->TypeParamLocs = TypeParamLocs;
     Cloned->SizeParams = SizeParams;
     Cloned->SourceName = SourceName;
@@ -444,6 +473,10 @@ public:
     const std::string&              getName()     const { return Name; }
     const std::vector<std::string>& getVariants() const { return Variants; }
     const SourceLocation&           getLoc()      const { return Loc; }
+    /// The variants with their fields, as written, when at least one has any
+    /// (F-14b); empty for an enum of names alone.
+    std::vector<WrittenErrorVariant> Payloads;
+    bool                            hasPayloads() const { return !Payloads.empty(); }
     /// The enum's name token; a diagnostic about the enum points there.
     SourceLocation                  NameLoc;
     const SourceLocation&           getNameLoc()  const { return NameLoc; }
@@ -454,6 +487,7 @@ public:
         auto Cloned = std::make_unique<EnumDeclExprAST>(Loc, Name, Variants, UnderlyingType);
         Cloned->setVisibility(getVisibility());
         Cloned->NameLoc = NameLoc;
+        Cloned->Payloads = Payloads;
         return Cloned;
     }
 };
@@ -572,6 +606,9 @@ public:
   int getSize() const { return Size; }
   /// Where the written type `T[N]` is; for a diagnostic about the type.
   SourceLocation TypeLoc;
+  /// `mut a: int[] = 1..100;`: the array holds RangeStart, RangeStart + 1, ...
+  /// and InitExpr is the range as written, checked but never run.
+  std::optional<int64_t> RangeStart;
   /// `mut r: T[N];` in a `fn<T, N: size>`: the size is the size parameter
   /// N (Size is ArrayType::kSymbolicSize) until the monomorphizer sets it.
   std::string SizeParam;
@@ -595,6 +632,7 @@ public:
                                               IsImmutable);
     Cloned->SizeParam = SizeParam;
     Cloned->TypeLoc = TypeLoc;
+    Cloned->RangeStart = RangeStart;
     return Cloned;
   }
 };

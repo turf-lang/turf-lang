@@ -1,0 +1,133 @@
+// The accepted side of memory_checks_in_expressions_rejected.tr (#420).
+import test;
+import list::List;
+
+struct P { v: int, next: &?P }
+error E { Bad }
+fn fail(): !int { return E::Bad; }
+fn store(h: &P, p: &P): int {
+    h.next = p;
+    return 1;
+}
+
+fn assigned_non_null(z: &P): int {
+    mut q: &?P = heap(P::default());
+    if q == null {
+        return -1;
+    }
+    immut b: bool = (q = z) == null;
+    return q.v;
+}
+fn another_assigned(): int {
+    mut q: &?P = heap(P::default());
+    mut r: &?P = null;
+    if q != null {
+        immut b: bool = (r = null) == null;
+        return q.v + 1;
+    }
+    return -1;
+}
+fn tested_only(p: &P): int {
+    mut q: &?P = p;
+    if q == null {
+        return -1;
+    }
+    immut b: bool = q != null;
+    return q.v;
+}
+// The list is read on the way in, so the body may let go of it.
+fn sum(l: &?List<int>): int {
+    mut at: &?List<int> = l;
+    if at == null {
+        return -1;
+    }
+    mut t: int = 0;
+    for x in at {
+        t += x;
+        at = null;
+    }
+    return t;
+}
+fn step_set_in_the_body(): int {
+    mut by: int;
+    mut n: int = 0;
+    for i in 0..4 step i += by {
+        by = 2;
+        n++;
+    }
+    return n;
+}
+fn step_stores_heap(h: &P): void {
+    mut n: P = P::default();
+    n.v = 42;
+    for i in 0..2 step i += store(h, heap(n)) {
+        n.v++;
+    }
+}
+// `q` is on the heap before the `try` can fail.
+fn leaves_with_heap(h: &P): !int {
+    mut n: P = P::default();
+    n.v = 7;
+    mut q: &P = &n;
+    defer h.next = q;
+    q = heap(n);
+    return try fail();
+}
+// `q` is on the heap before the block leaves, and before the `try` can fail.
+fn returns_with_heap(h: &P): int {
+    mut n: P = P::default();
+    n.v = 8;
+    mut q: &P = &n;
+    defer h.next = q;
+    if (fail() recover run { q = heap(n); return 1; }) > 0 {
+        n.v = 1;
+    }
+    q = heap(n);
+    return 2;
+}
+fn assigned_before_the_try(h: &P): !int {
+    mut n: P = P::default();
+    n.v = 9;
+    mut q: &?P = null;
+    defer h.next = q;
+    return both((q = heap(n)) == null, try fail());
+}
+fn both(b: bool, n: int): int { return n; }
+fn deferred_if(h: &P, b: bool): void {
+    mut n: P = P::default();
+    n.v = 10;
+    mut q: &P = &n;
+    defer if b {
+        q = heap(n);
+        h.next = q;
+    } else {
+        h.next = null;
+    };
+    n.v++;
+}
+
+fn main(): int {
+    mut p: P = P::default();
+    p.v = 5;
+    test::assert(assigned_non_null(&p) == 5, "assigned a reference that is not null");
+    test::assert(another_assigned() == 1, "another variable assigned");
+    test::assert(tested_only(&p) == 5, "a test in an expression");
+    mut l: List<int> = List::default();
+    l.push(3);
+    l.push(4);
+    test::assert(sum(&l) == 7 && sum(null) == -1, "a checked list");
+    test::assert(step_set_in_the_body() == 2, "a step variable the body sets");
+    mut h: P = P::default();
+    step_stores_heap(&h);
+    test::assert(h.next != null && h.next.v == 44, "a heap reference stored by a step");
+    test::assert((leaves_with_heap(&h) recover produce 9) == 9, "the error comes out");
+    test::assert(h.next != null && h.next.v == 7, "a heap reference stored by the defer");
+    test::assert(returns_with_heap(&h) == 1 && h.next != null && h.next.v == 8, "stored as the block returns");
+    test::assert((assigned_before_the_try(&h) recover produce 9) == 9, "the error comes out");
+    test::assert(h.next != null && h.next.v == 9, "assigned before the `try`");
+    deferred_if(&h, true);
+    test::assert(h.next != null && h.next.v == 11, "stored on one side");
+    deferred_if(&h, false);
+    test::assert(h.next == null, "cleared on the other");
+    return 0;
+}

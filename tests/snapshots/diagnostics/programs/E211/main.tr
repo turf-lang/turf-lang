@@ -1,0 +1,16 @@
+// E211: an error that leaves a function must be in its error set.
+error ConfigError {
+    NotFound,
+    BadValue
+}
+
+fn read(path: string): !int error { ConfigError::NotFound } {
+    if path == "" {
+        return ConfigError::BadValue;
+    }
+    return 1;
+}
+
+fn main(): !void {
+    immut _n: int = try read("app.toml");
+}

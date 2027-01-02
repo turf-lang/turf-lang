@@ -343,6 +343,27 @@ public:
     std::cout << "WildcardPattern\n";
   }
 
+  void visitRangePattern(RangePatternExprAST &N) override {
+    printIndent(Depth_);
+    std::cout << "RangePattern(" << (N.getLow() ? "" : "no low bound")
+              << (N.getHigh() ? "" : "no high bound") << ")\n";
+    descend();
+    if (N.getLow())
+      print(N.getLow(), Depth_);
+    if (N.getHigh())
+      print(N.getHigh(), Depth_);
+    ascend();
+  }
+
+  void visitOrPattern(OrPatternExprAST &N) override {
+    printIndent(Depth_);
+    std::cout << "OrPattern\n";
+    descend();
+    for (const auto &A : N.getAlternatives())
+      print(A.get(), Depth_);
+    ascend();
+  }
+
   void visitBindingPattern(BindingPatternExprAST &N) override {
     printIndent(Depth_);
     std::cout << "BindingPattern(" << N.getName() << ")\n";
@@ -393,6 +414,12 @@ public:
               << (sem::returnType(N) ? sem::returnType(N)->getName() : "?")
               << ", params=" << sem::params(N).size()
               << (N.isPublic() ? ", pub" : "") << ")";
+    if (N.ErrorSet) {
+      std::cout << " error {";
+      for (const auto &Entry : N.ErrorSet->Entries)
+        std::cout << " " << Entry.spelling();
+      std::cout << " }";
+    }
     printFuncDefBadge(sem::resolvedDef(N).get());
     std::cout << "\n";
     descend();

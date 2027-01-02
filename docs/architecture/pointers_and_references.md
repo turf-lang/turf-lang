@@ -436,10 +436,12 @@ fn maybeVal(p: &?Node): int {
 - A **loop keeps a proof it does not disturb.** `if (p == null) { return; }`
   followed by a loop that never assigns `p` leaves `p` non-null inside the loop
   and after it; a loop that may assign `p` ends the proof.
-- A **deferred use is checked where it runs.** `defer use(q.val);` runs when its
-  block exits, so a later statement of that block that may set `q` to null
-  (anything but `&x` or a `&T` value; a later `defer` too) makes it E081
-  (`TypeChecker::rejectDeferredNullableUse()`).
+- A **deferred use is checked where it runs.** `defer use(q.val);` runs at every
+  exit of its block, and `q` has to be proven at each (`runDeferred()`). A later
+  statement of that block that may set `q` to null (anything but `&x` or a `&T`
+  value; a later `defer` too) is E081 with a note at the assignment
+  (`TypeChecker::rejectDeferredNullableUse()`), unless the deferred statement
+  tests `q` itself.
 
 Tests: `tests/39_nullable_references/` (`03_narrowing_shapes.tr`,
 `04_narrowed_cast.tr`, `08_narrowing_survives_loops.tr`,
@@ -488,7 +490,8 @@ A Stack or MayStack value that reaches one of these sinks is E086
 - an argument of a `List`/`Map`/`Set`/`Stack`/`Queue` mutator
   (`push`, `set`, `put`, `add`, `enqueue`) or a real `operator[]=` dispatch;
 - `heap()`'s own operand, and an error variant's payload (`E::P(&local)`), both
-  of which copy the value to the heap;
+  of which copy the value to the heap (also when a called function builds the
+  payload, `storedFrom()`);
 - an element of a `(&N)[]` parameter.
 
 The check looks inside values: a struct or array local that holds a Stack
@@ -517,9 +520,16 @@ fn firstFieldAddr(param: &Node): &int {
 ```
 
 **Limits, by design.** There is no borrow checker, no lifetime syntax and no
-general interprocedural summary: the pass is intraprocedural, plus one call fact
-(a function whose every `return` is one reference parameter, unchanged, passes
-that argument's provenance to its call: `return id(&local)` is an error). It
+general interprocedural summary: the pass is intraprocedural, plus one call fact.
+A function whose every `return` is one parameter, or the address of a field or
+element inside what it refers to, passes the provenance of that argument's object
+to its call: `return id(&local)`, `return local.first()` with
+`return &self.n;` in `first`, and `return at(local_array, 1)` with
+`return &xs[i];` in `at` are errors. A path that crosses a reference field
+(`&p.next.val`) is not inside the object and gives no fact. The variable of a
+`for` over a collection is classified as its `get(i)` call. The callee's
+`return`s are read through a variable given one value only, a loop variable and
+further calls, and `return null;` is ignored; a recursive call gives no fact. It
 never reports a false positive: a cast into the raw-pointer world (`to ptr`,
 `to T*`) leaves its tracking (`unsafe` is the programmer's own opt-out), an
 element written at a run-time index is not looked into, and a call result whose
@@ -864,14 +874,26 @@ missing return.
   block, meet = intersection, and two states per variable (proven, or not). It
   tracks `&?T` locals and parameters (a parameter starts "not proven"). The
   per-statement work is `NarrowingVisitor`, which computes the sets that hold when
-  a condition is true or false (`==`/`!=` against `null`, threaded through `&&` and `||` the way they short-circuit; `!` narrows nothing),
+  a condition is true or false (`==`/`!=` against `null`, threaded through `&&`
+  and `||` the way they short-circuit, and swapped by `!`). A ternary has no
+  blocks of its own in the CFG, so `visitIf()` walks each value with the set the
+  condition leaves it, meets the two, and keeps every fact nothing in it can have
+  changed (`keptAcross()`). It also
   updates a tracked variable on assignment (`null` clears it; `&expr` and a `&T`
   variable set it; another tracked variable copies its state; any other shape
   clears it), and, on the reporting walk, raises E081 for a field access or method
   call through an unproven `&?T` and E082 for an unproven `to &T` cast. The
   dataflow runs silently to a fixed point first and reports only afterwards, so an
   unconverged set never produces a user-facing diagnostic. A `recover run { }`
-  block is analysed with its own entry set.
+  block in a condition is a region of the same CFG (`CFG::regionOf()`), analysed
+  with its own entry set. A deferred statement is evaluated at its scope's exits
+  (`getStatementsWithDeferredRuns()`), and at each statement with a `try`, which
+  has no edge there (`getTryExit()`). One with blocks of its own is a region too.
+  The two sets of a condition go to a block's two edges only; a statement goes on
+  with their meet and with what it cannot have changed (`keptBy()`). A `recover`
+  block of a statement starts without what the wrapped call can have changed
+  (`TurfBasicBlock::FailedStatement`), and a `break` or `continue` out of a region
+  takes its set to where it goes (`ExitFacts`, `runForwardDataflow()`).
 - **Generics**: `TypeWalk::substitute()` as in 2.4.
 - **Codegen**: nothing (2.6).
 
@@ -883,7 +905,7 @@ missing return.
   `RefProvenance` (`Stack`, `Param`, `Heap`, `Unknown`, `MayStack`). The meet keeps
   an entry where every reached predecessor agrees, except that `Stack` on any path
   makes the place `MayStack` (`mergeProv()`); a predecessor not yet computed is
-  skipped, not met as empty, since an empty map would turn every provenance
+  skipped (`ReachedProv`), not met as empty, since an empty map would turn every provenance
   Unknown around a loop and silently disable the check. The transfer function runs
   each statement through `EscapeCheckVisitor`, an `ASTChildWalker` (so a node it
   does not special-case is recursed into rather than skipped: this pass enforces
@@ -899,8 +921,11 @@ missing return.
   `enqueue`; **a new collection or mutator needs an entry added by hand** or the
   pass will not check it. A statement list includes each `defer` where it runs,
   at its scope's exits (`getStatementsWithDeferredRuns()`, built by the CFG
-  builder's `emitDeferredRuns()`), and the dataflow reports only after reaching a
-  fixed point.
+  builder's `emitDeferredRuns()`), a `for`'s step in its step block, and what a
+  failing `try` runs (`getTryExit()`). `runEscapeDataflow()` uses the fixed point of
+  `NullabilityPass` (`runForwardDataflow()`), also for the `recover` block of a
+  condition and for a deferred statement with branches, each a region of the CFG.
+  The dataflow reports only after reaching a fixed point.
 - **Diagnostics** (`src/diagnostics/ErrorsMemory.h`, `ErrorCodes.h`):
   `DanglingReferenceEscapeError` (E086, memory-error category), parameterised by
   a short sink description so one class covers every sink.

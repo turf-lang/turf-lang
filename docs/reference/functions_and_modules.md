@@ -50,8 +50,10 @@ parameter may be called `function`.
 - Order does not matter: a function can call one declared further down the
   file, and two functions can call each other.
 - `main` takes no parameters and returns `int` (the exit status) or `void`
-  (exit status 0).
-- A function that can fail returns `!T`; see [Error handling](error_handling.md).
+  (exit status 0). It may also return `!int` or `!void`: an error it returns is
+  printed to standard error and the exit status is 1. See
+  [An error that reaches `main`](error_handling.md#an-error-that-reaches-main).
+- A function that can fail returns `!T`, and may [list its errors](error_handling.md#listing-the-errors-closed-sets): `!T error { ConfigError }`. See [Error handling](error_handling.md).
 - A function can be generic, `fn<T> ident(x: T): T`; see
   [Generics and operators](generics_and_operators.md).
 
@@ -373,9 +375,10 @@ What can be used as a value:
 
 `fn(params): R { body }` written where a value goes is a **lambda**: a
 function with no name. Its parameters and return type are written as in a
-declaration, and its body is a block with `return` statements, as any
-function's is. Its value is a function value like a named function's: store
-it, pass it, return it, or call it where it is written.
+declaration (or left out where the place gives them), and its body
+is a block with `return` statements, as any function's is. Its value is a
+function value like a named function's: store it, pass it, return it, or call
+it where it is written.
 
 ```turflang
 fn apply(f: fn(int): int, x: int): int { return f(x); }
@@ -452,6 +455,49 @@ fn main(): int {
 - **No reference to local storage.** Capturing `&local` (or a value holding
   one) is `E199`, as is capturing a `T[]` parameter: either could outlive the
   storage it points into. Use `heap(...)` and capture that reference.
+- **Types can be left out where a function type is expected.** The lambda
+  reads them from the place it is written in: a declaration, an assignment, a
+  `return`, an array element or an argument.
+
+  ```turflang
+  import list::List;
+
+  fn main(): int {
+      immut twice: fn(int): int = fn(x) { return x * 2; };
+      printline(twice(4));                                    // 8
+
+      mut prices: List<int> = List::default();
+      prices.push(20);
+      prices.push(5);
+      immut labels = prices.map(fn(p) { return "$" + (p to string); });
+      printline(labels.get(0));                               // $20
+      printline(prices.filter(fn(p) { return p > 10; }).length()); // 1
+      prices.sort(fn(a, b) { return a - b; });
+      printline(prices.get(0));                               // 5
+      return 0;
+  }
+  ```
+
+  Each type can be left out on its own (`fn(a, b: int) { ... }`), and one that
+  is written must be the expected one. In a call, the other arguments choose
+  the function and its type parameters first; if they leave more than one
+  overload, the call is `E125` until the lambda's types are written.
+- **An open return type comes from the body.** `List.map` accepts a lambda that
+  returns anything, so its result type is what the lambda's `return`s give.
+  They must all give the same type: `1` on one path and `2.5` on another is
+  `E064`. Write the return type for a lambda that returns `!T` or `null`
+  there.
+- **With no function type expected, write the types.** Nothing says what `x`
+  is here, nor what the lambda returns:
+
+  <!-- doc-example: fails E129 -->
+  ```turflang
+  fn main(): int {
+      immut twice = fn(x) { return x * 2; };
+      return twice(4);
+  }
+  ```
+
 - **No type parameters of its own.** `fn<T>(...)` is `E108`; write a named
   generic function and use its name. A lambda written inside a generic
   function can use that function's type parameters, and each instantiation of
